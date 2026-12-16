@@ -33,6 +33,7 @@ jobs:
             -e target/release/$APP \
             -d packaging/$APP_ID.desktop \
             -i packaging/$APP_ID.png \
+            --exclude-library "libxkbcommon*" \
             --output appimage
           mv ${APP_NAME}*.AppImage $APP_NAME-linux-x86_64.AppImage
       - uses: actions/upload-artifact@v4

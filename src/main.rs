@@ -14,16 +14,19 @@
 
 mod commands;
 mod doc;
+mod files;
 mod find;
 mod organize;
 mod pages;
+mod recovery;
+mod safety;
 mod sidebar;
 mod viewer;
 
 use std::path::PathBuf;
 
 use doc::{Fit, Workspace};
-use ripplet::gpui::FontWeight;
+use ripplet::gpui::{FontWeight, MouseButton, Role};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, Variant, button, icon_button};
 
@@ -62,14 +65,19 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 fn app(ws: Workspace) -> Component {
-    component_with(move |_, cx| {
+    component_with(move |window, cx| {
         pages::init();
         find::init();
         organize::init();
+        files::init();
+        recovery::init();
+        safety::init(cx);
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
         commands::register(ws, side);
         app_menus(cx, move || menus(ws));
+        recovery::start_autosave(ws);
+        window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
         move |_, _| {
             let t = use_theme();
             let center = match ws.doc() {
@@ -95,6 +103,9 @@ fn app(ws: Workspace) -> Component {
                 .child(div().flex_1().min_h_0().child(center))
                 .child(status_bar(ws))
                 .child(organize::dialog())
+                .child(files::dialog())
+                .child(recovery::dialog())
+                .child(safety::dialog(ws))
                 .child(command_palette())
                 .child(pages::finish())
         }
@@ -119,8 +130,23 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
     )
     .hint(command::format_keys("mod-shift-z"))
     .disabled(redo_label.is_none());
-    let mut file = items(&["file.open", "-", "file.save", "file.save-as", "-", "file.close", "-"]);
-    file.push(MenuItem::with_app("Quit", |_, cx| cx.quit()).hint(command::format_keys("mod-q")));
+    let file = items(&[
+        "file.open",
+        "-",
+        "file.combine",
+        "-",
+        "file.save",
+        "file.save-as",
+        "-",
+        "file.split",
+        "-",
+        "file.close",
+        "file.close-others",
+        "file.reopen-closed",
+        "file.reveal",
+        "-",
+        "file.quit",
+    ]);
     vec![
         AppMenu::new("File", file),
         AppMenu::new(
@@ -173,6 +199,8 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "pages.reverse",
                 "-",
                 "pages.select-all",
+                "-",
+                "pages.extract",
             ]),
         ),
         AppMenu::new(
@@ -248,28 +276,128 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
         )
 }
 
+/// Document tabs, each with a close button and a context menu (Close,
+/// Close others, Reopen closed tab, Reveal in File Manager). Dirty
+/// documents show a dot after their name.
 fn document_tabs(ws: Workspace) -> impl IntoElement {
     let t = use_theme();
-    let tabs: Vec<(Option<pdfcraft_engine::DocId>, String)> = ws
-        .docs
-        .get()
-        .iter()
-        .map(|d| (Some(d.id), format!("{}{}", d.name.get(), if d.dirty.get() { " •" } else { "" })))
-        .collect();
-    div().flex_none().bg(t.surface).when(!tabs.is_empty(), |d| {
+    let docs = ws.docs.get();
+    let active = ws.active.get();
+    let ids: Vec<pdfcraft_engine::DocId> = docs.iter().map(|d| d.id).collect();
+    div().flex_none().bg(t.surface).when(!docs.is_empty(), |d| {
         d.child(
-            tab_bar("docs", ws.active, tabs)
-                .document()
-                .on_close(move |id: Option<pdfcraft_engine::DocId>| {
-                    if let Some(id) = id {
-                        ws.close(id);
+            div()
+                .id("docs")
+                .debug_selector(|| "docs".into())
+                .role(Role::TabList)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+                .on_key_down(move |e: &ripplet::gpui::KeyDownEvent, window, cx| {
+                    let at = ids.iter().position(|id| Some(*id) == ws.active.get_untracked());
+                    let next = match (e.keystroke.key.as_str(), at) {
+                        ("right", Some(i)) => (i + 1) % ids.len(),
+                        ("left", Some(i)) => (i + ids.len() - 1) % ids.len(),
+                        ("home", _) => 0,
+                        ("end", _) => ids.len().saturating_sub(1),
+                        _ => return,
+                    };
+                    if let Some(id) = ids.get(next) {
+                        ws.active.set(Some(*id));
                     }
+                    window.prevent_default();
+                    cx.stop_propagation();
                 })
-                .trailing(
-                    icon_button("docs-open", Icon::Plus, "Open a PDF", false)
-                        .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+                .flex()
+                .items_end()
+                .flex_none()
+                .h(t.scaled(34.))
+                .bg(t.background)
+                .border_b_1()
+                .border_color(t.border)
+                .children(
+                    docs.iter().enumerate().map(|(i, doc)| document_tab(ws, *doc, i, active == Some(doc.id))),
+                )
+                .child(div().flex_1())
+                .child(
+                    div().h_full().flex().items_center().px_2().child(
+                        icon_button("docs-open", Icon::Plus, "Open a PDF", false)
+                            .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+                    ),
                 ),
         )
+    })
+}
+
+fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl IntoElement {
+    let t = use_theme();
+    let id = doc.id;
+    let name = doc.name.get();
+    let dirty = doc.dirty.get();
+    let path = doc.path.get();
+    let selector = format!("docs-tab-{index}");
+    let close_selector = format!("docs-close-{index}");
+    let label = format!("{name}{}", if dirty { " •" } else { "" });
+    let tab = div()
+        .id(("doc-tab", id.0 as usize))
+        .debug_selector(move || selector.clone())
+        .role(Role::Tab)
+        .aria_selected(on)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(t.scaled(34.))
+        .px_3()
+        .cursor_pointer()
+        .text_sm()
+        .when(on, |d| d.text_color(t.text).font_weight(FontWeight::MEDIUM))
+        .when(!on, |d| d.text_color(t.muted).hover(move |s| s.text_color(t.text)))
+        .border_r_1()
+        .border_color(t.border)
+        .when(on, |d| d.bg(t.surface).border_t_2().border_color(t.accent))
+        .on_click(move |_, _, _| ws.active.set(Some(id)))
+        .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+            cx.stop_propagation();
+            safety::request_close(ws, id);
+        })
+        .child(div().truncate().max_w(px(220.)).child(label))
+        .child(
+            div()
+                .id(("doc-close", id.0 as usize))
+                .debug_selector(move || close_selector.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.))
+                .rounded_sm()
+                .text_color(t.muted)
+                .hover(move |s| s.bg(t.border).text_color(t.text))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    safety::request_close(ws, id);
+                })
+                .child(icon(Icon::X).size(px(12.))),
+        );
+    let has_path = path.is_some();
+    let reveal_path = path;
+    let others = ws.docs.with_untracked(|d| d.len() > 1);
+    context_menu(("doc-tab-menu", id.0 as usize), tab, move || {
+        let reveal_path = reveal_path.clone();
+        let reveal = MenuItem::new("Reveal in File Manager", move || {
+            let args = match &reveal_path {
+                Some(path) => Args::new().with("path", path.display().to_string()),
+                None => Args::new(),
+            };
+            command::trigger("file.reveal", args);
+        })
+        .disabled(!has_path);
+        vec![
+            MenuItem::new("Close", move || safety::request_close(ws, id)).hint(command::format_keys("mod-w")),
+            MenuItem::new("Close others", move || safety::request_close_others(ws, id)).disabled(!others),
+            MenuItem::separator(),
+            command::menu_item("file.reopen-closed"),
+            reveal,
+        ]
     })
 }
 

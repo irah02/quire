@@ -112,11 +112,24 @@ impl Doc {
 
     /// Opens PDF bytes made in the app (combined, extracted) as a new,
     /// unsaved document.
-    #[allow(dead_code)]
     pub fn open_new(name: String, bytes: Vec<u8>) -> Result<Doc, String> {
         let id = with_session(|s| s.open_new(name.clone(), Arc::new(bytes)))
             .map_err(|e| format!("Couldn't open {name}: {e}"))?;
         Ok(Doc::track(id, name))
+    }
+
+    /// Reopens a document written to crash recovery. It starts unsaved, and
+    /// saves back to `path` when the document had one.
+    pub fn open_recovered(name: String, bytes: Vec<u8>, path: Option<&str>) -> Result<Doc, String> {
+        let id = with_session(|s| s.open(name.clone(), None, Arc::new(bytes), None))
+            .map_err(|e| format!("Couldn't recover {name}: {e}"))?;
+        with_session(|s| s.mark_recovered(id, path.map(str::to_string)));
+        let doc = Doc::track(id, name);
+        if let Some(path) = path {
+            doc.path.set(Some(PathBuf::from(path)));
+        }
+        doc.sync();
+        Ok(doc)
     }
 
     /// Creates the signals mirroring an engine document.
@@ -255,11 +268,13 @@ impl Doc {
             self.name.set(name.to_string_lossy().into_owned());
         }
         self.sync();
+        crate::recovery::forget(self.id);
         Ok(path)
     }
 
     /// Closes the document and frees its signals.
     pub fn close(&self) {
+        crate::recovery::forget(self.id);
         with_session(|s| s.close(self.id));
         crate::pages::forget(self.id);
         crate::find::forget(self.id);
@@ -306,7 +321,7 @@ pub fn file_size(bytes: usize) -> String {
 
 /// Writes through a temporary file and a rename, so a crash mid-write never
 /// leaves a half-written PDF where the old one was.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("pdf.quire-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
@@ -357,6 +372,9 @@ impl Workspace {
         let docs = self.docs.get_untracked();
         let Some(i) = docs.iter().position(|d| d.id == id) else { return };
         let doc = docs[i];
+        if let Some(path) = doc.path.get_untracked() {
+            crate::files::remember_closed(path);
+        }
         self.docs.update(|d| {
             d.remove(i);
         });

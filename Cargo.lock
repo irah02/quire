@@ -6360,6 +6360,7 @@ dependencies = [
  "pdfcraft-engine",
  "pdfcraft-render",
  "ripplet",
+ "serde",
  "serde_json",
 ]
 

@@ -13,6 +13,7 @@ use crate::find;
 use crate::organize;
 use crate::sidebar::{self, Sidebar};
 use crate::viewer;
+use crate::{files, recovery, safety};
 
 /// Opens files, reporting failures as toasts.
 pub fn open_paths(ws: Workspace, paths: impl IntoIterator<Item = PathBuf>) {
@@ -50,6 +51,30 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 spawn_local(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Open")).await {
                         open_paths(ws, paths);
+                    }
+                })
+                .detach();
+                Ok(json!(null))
+            }),
+    );
+    command::register(
+        Command::new("file.combine", "Combine Files…")
+            .category("File")
+            .description(
+                "Combine PDF files into a new unsaved document, in order, with one bookmark per file",
+            )
+            .keys("mod-shift-m")
+            .param(Param::json("paths", "PDF files to combine, in order, as a JSON array").optional())
+            .run_with(move |args| {
+                if let Some(paths) = args.opt::<Vec<String>>("paths")? {
+                    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+                    return files::combine(ws, &paths);
+                }
+                spawn_local(async move {
+                    if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Combine")).await
+                        && let Err(e) = files::combine(ws, &paths)
+                    {
+                        toast::error(e);
                     }
                 })
                 .detach();
@@ -108,15 +133,113 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
+        Command::new("file.split", "Split Document…")
+            .category("File")
+            .description(
+                "Split into PDF files named NAME-part-01.pdf, every N pages or before selected pages",
+            )
+            .param(
+                Param::new("dir", ParamKind::String, "Output folder (asks in a dialog when left out)")
+                    .optional(),
+            )
+            .param(Param::new("every", ParamKind::Integer, "Split every N pages").optional())
+            .param(
+                Param::new("before_selected", ParamKind::Boolean, "Split before the selected pages instead")
+                    .optional(),
+            )
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let dir = args.opt::<String>("dir")?;
+                let every = args.opt::<i64>("every")?;
+                let before_selected = args.opt::<bool>("before_selected")?.unwrap_or(false);
+                with_doc(ws, |doc| {
+                    if let Some(dir) = dir {
+                        let by = if before_selected {
+                            files::plan_from_selection(doc)?
+                        } else {
+                            let n = every.unwrap_or(1);
+                            if n < 1 {
+                                return Err("every must be at least 1".to_string());
+                            }
+                            pdfcraft_engine::SplitBy::PageCount(n as usize)
+                        };
+                        files::split_to_dir(doc, by, std::path::Path::new(&dir))
+                    } else {
+                        if every.is_some_and(|n| n < 1) {
+                            return Err("every must be at least 1".to_string());
+                        }
+                        files::prompt_split(doc, every, before_selected);
+                        Ok(json!({ "prompted": true }))
+                    }
+                })
+            }),
+    );
+    command::register(
         Command::new("file.close", "Close Document")
             .category("File")
             .keys("mod-w")
             .enabled_when(move || doc_ok(ws))
-            .run(move || {
-                if let Some(doc) = ws.doc() {
-                    ws.close(doc.id);
-                }
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    let dirty = doc.dirty.get_untracked();
+                    safety::request_close(ws, doc.id);
+                    Ok(json!({ "closed": !dirty, "prompted": dirty }))
+                })
             }),
+    );
+    command::register(
+        Command::new("file.close-others", "Close Other Documents")
+            .category("File")
+            .description("Close every document except the active one")
+            .enabled_when(move || ws.docs.with(|d| d.len() > 1))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    let dirty =
+                        ws.docs.get_untracked().iter().any(|d| d.id != doc.id && d.dirty.get_untracked());
+                    safety::request_close_others(ws, doc.id);
+                    Ok(json!({ "prompted": dirty }))
+                })
+            }),
+    );
+    command::register(
+        Command::new("file.reopen-closed", "Reopen Closed Tab")
+            .category("File")
+            .description("Reopen the last closed file-backed tab")
+            .keys("mod-shift-t")
+            .enabled_when(files::can_reopen_closed)
+            .run_with(move |_| files::reopen_closed(ws)),
+    );
+    command::register(
+        Command::new("file.reveal", "Reveal in File Manager")
+            .category("File")
+            .description("Open the folder containing the document in the file manager")
+            .param(
+                Param::new(
+                    "path",
+                    ParamKind::String,
+                    "A file or folder to reveal (defaults to the shown document)",
+                )
+                .optional(),
+            )
+            .run_with(move |args| {
+                let path = match args.opt::<String>("path")? {
+                    Some(path) => PathBuf::from(path),
+                    None => {
+                        let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                        doc.path
+                            .get_untracked()
+                            .ok_or_else(|| "The document has no file yet; save it first".to_string())?
+                    }
+                };
+                files::reveal(&path)
+            }),
+    );
+    command::register(
+        Command::new("file.quit", "Quit")
+            .category("File")
+            .description("Quit Quire, asking to save unsaved documents")
+            .keys("mod-q")
+            .run_with(move |_| safety::request_quit(ws)),
     );
 
     // ---- Edit --------------------------------------------------------------
@@ -269,6 +392,55 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     organize::select_pages(doc, &pages)
                 })
             }),
+    );
+
+    command::register(
+        Command::new("pages.extract", "Extract Pages…")
+            .category("Pages")
+            .description("Copy the selected pages into a new unsaved document")
+            .keys("mod-shift-e")
+            .param(
+                Param::json(
+                    "pages",
+                    "Page numbers to extract, from 1, as a JSON array (defaults to the selection)",
+                )
+                .optional(),
+            )
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let numbers: Option<Vec<usize>> = args.opt("pages")?;
+                with_doc(ws, |doc| files::extract(ws, doc, numbers))
+            }),
+    );
+
+    // ---- Recovery ----------------------------------------------------------
+    command::register(
+        Command::new("recovery.snapshot", "Write Recovery Snapshot")
+            .category("File")
+            .description("Write full recovery snapshots of the dirty documents now")
+            .hide_from_palette()
+            .run_with(move |_| recovery::snapshot(ws)),
+    );
+    command::register(
+        Command::new("recovery.list", "List Recovery Snapshots")
+            .category("File")
+            .description("List the recovery snapshots offered at startup")
+            .hide_from_palette()
+            .run_with(move |_| Ok(recovery::list())),
+    );
+    command::register(
+        Command::new("recovery.restore", "Restore Recovered Documents")
+            .category("File")
+            .description("Restore the offered recovery snapshots as unsaved documents")
+            .hide_from_palette()
+            .run_with(move |_| recovery::restore(ws)),
+    );
+    command::register(
+        Command::new("recovery.discard", "Discard Recovered Documents")
+            .category("File")
+            .description("Discard the offered recovery snapshots")
+            .hide_from_palette()
+            .run_with(move |_| recovery::discard()),
     );
 
     // ---- Find --------------------------------------------------------------

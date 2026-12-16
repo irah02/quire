@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mixed page sizes</title>
+<style>
+  @page { size: A4 portrait; margin: 18mm; }
+  @page wide { size: A4 landscape; margin: 18mm; }
+  @page slip { size: 100mm 70mm; margin: 8mm; }
+  body { font-family: "Noto Serif", serif; color: #1d2433; }
+  h1 { font-family: "Noto Sans", sans-serif; font-size: 26pt; margin: 0 0 6mm; }
+  .wide { page: wide; } .slip { page: slip; }
+  section { break-after: page; }
+  .bars { display: flex; gap: 4mm; align-items: flex-end; height: 70mm; }
+  .bars div { flex: 1; background: linear-gradient(#3b82f6, #1e3a8a); border-radius: 2mm 2mm 0 0; }
+</style></head><body>
+<section><h1>Portrait</h1><p>An A4 page in portrait. The next page is landscape, and the last is a small slip: a viewer should show each at its own size.</p></section>
+<section class="wide"><h1>Landscape</h1>
+  <div class="bars"><div style="height:30%"></div><div style="height:55%"></div><div style="height:80%"></div><div style="height:45%"></div><div style="height:95%"></div><div style="height:65%"></div></div></section>
+<section><h1>Portrait again</h1><p>Back to A4 portrait.</p></section>
+<section class="slip"><h1 style="font-size:14pt">Slip</h1><p style="font-size:9pt">100 × 70 mm.</p></section>
+</body></html>

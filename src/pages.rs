@@ -23,7 +23,7 @@ use ripplet::gpui::{
     BorderStyle, Bounds, Corners, Hsla, Pixels, RenderImage, Window, black, fill, outline, point, px, size,
     white,
 };
-use ripplet::paint::PixelBuffer;
+use ripplet::paint::{AsyncImages, PixelBuffer};
 use ripplet::prelude::*;
 
 use crate::doc::with_document;
@@ -45,26 +45,25 @@ struct Key {
     look: usize,
 }
 
-struct Slot {
-    image: Arc<RenderImage>,
-    last_used: u64,
-    bytes: usize,
-}
-
-#[derive(Default)]
 struct Cache {
-    images: HashMap<Key, Slot>,
+    images: AsyncImages<Key>,
     /// Requests that failed (an empty page box, a renderer error): not retried
     /// until the page's look changes.
     failed: HashSet<Key>,
-    /// This frame's requests, per document, in the order views asked.
-    wanted: HashMap<DocId, Vec<Key>>,
     /// What's queued in each document's pool now.
     queued: HashMap<DocId, Vec<Key>>,
-    frame: u64,
-    /// Evicted images, freed from the GPU at the end of the frame.
-    retired: Vec<Arc<RenderImage>>,
     rendered: u64,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Cache {
+            images: AsyncImages::new(SPARE_BYTES),
+            failed: HashSet::new(),
+            queued: HashMap::new(),
+            rendered: 0,
+        }
+    }
 }
 
 thread_local! {
@@ -97,37 +96,22 @@ pub fn pixel_width(width_pt: f32, height_pt: f32, wanted: f32) -> u32 {
 /// pixels wide (from [`pixel_width`]), this frame.
 pub fn want(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) {
     let key = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        let list = c.wanted.entry(doc).or_default();
-        if !list.contains(&key) {
-            list.push(key);
-        }
-    });
+    CACHE.with(|c| c.borrow_mut().images.want(key));
 }
 
 /// The image to paint for `page`: the one `width` pixels wide if it's
 /// ready, otherwise the same page at the nearest other size (larger
 /// preferred), if any. Marks what it returns as used this frame.
 pub fn best(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) -> Option<Arc<RenderImage>> {
+    let exact = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
     CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        let frame = c.frame;
-        let exact = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
-        let key = if c.images.contains_key(&exact) {
-            exact
-        } else {
-            *c.images.keys().filter(|k| k.doc == doc.0 && k.page == page && k.look == look).min_by_key(
-                |k| {
-                    // Prefer the closest size, and above over below.
-                    let d = k.width.abs_diff(width) as u64 * 2;
-                    if k.width >= width { d } else { d + 1 }
-                },
-            )?
-        };
-        let slot = c.images.get_mut(&key)?;
-        slot.last_used = frame;
-        Some(slot.image.clone())
+        c.borrow_mut().images.get_or_nearest(&exact, |k| {
+            // The same page as it looks now; the closest size, larger first.
+            (k.doc == doc.0 && k.page == page && k.look == look).then(|| {
+                let d = u64::from(k.width.abs_diff(width)) * 2;
+                if k.width >= width { d } else { d + 1 }
+            })
+        })
     })
 }
 
@@ -141,47 +125,26 @@ fn end_frame(window: &mut Window) {
     let start_polling = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let c = &mut *c;
-        let wanted = std::mem::take(&mut c.wanted);
-        let mut pending = false;
-        // Documents that wanted nothing this frame keep nothing queued.
-        let idle: Vec<DocId> = c.queued.keys().filter(|d| !wanted.contains_key(d)).copied().collect();
+        let mut missing: HashMap<DocId, Vec<Key>> = HashMap::new();
+        for key in c.images.finish(window) {
+            if !c.failed.contains(&key) {
+                missing.entry(DocId(key.doc)).or_default().push(key);
+            }
+        }
+        // Documents with nothing missing keep nothing queued.
+        let idle: Vec<DocId> = c.queued.keys().filter(|d| !missing.contains_key(d)).copied().collect();
         for doc in idle {
             c.queued.remove(&doc);
             with_document(doc, |d| d.renderer.set_queue(Vec::new()));
         }
-        for (doc, keys) in wanted {
-            let missing: Vec<Key> =
-                keys.into_iter().filter(|k| !c.images.contains_key(k) && !c.failed.contains(k)).collect();
-            pending |= !missing.is_empty();
-            if c.queued.get(&doc) != Some(&missing) {
-                let requests = missing.iter().map(request).collect();
+        let pending = !missing.is_empty();
+        for (doc, keys) in missing {
+            if c.queued.get(&doc) != Some(&keys) {
+                let requests = keys.iter().map(request).collect();
                 with_document(doc, |d| d.renderer.set_queue(requests));
-                c.queued.insert(doc, missing);
+                c.queued.insert(doc, keys);
             }
         }
-        // Keep what was used this frame, plus the most recently used others
-        // up to the budget.
-        let frame = c.frame;
-        let mut spare: Vec<(Key, u64, usize)> = c
-            .images
-            .iter()
-            .filter(|(_, s)| s.last_used != frame)
-            .map(|(k, s)| (*k, s.last_used, s.bytes))
-            .collect();
-        spare.sort_by_key(|(_, used, _)| std::cmp::Reverse(*used));
-        let mut kept = 0;
-        for (key, _, bytes) in spare {
-            kept += bytes;
-            if kept > SPARE_BYTES
-                && let Some(slot) = c.images.remove(&key)
-            {
-                c.retired.push(slot.image);
-            }
-        }
-        for image in c.retired.drain(..) {
-            let _ = window.drop_image(image);
-        }
-        c.frame += 1;
         pending
     });
     if start_polling && !POLLING.with(|p| p.replace(true)) {
@@ -241,11 +204,7 @@ async fn poll() {
                         continue;
                     };
                     c.rendered += 1;
-                    let frame = c.frame;
-                    c.images.insert(
-                        key,
-                        Slot { image: buffer.into_image(), last_used: frame, bytes: bytes.len() },
-                    );
+                    c.images.insert(key, buffer);
                 }
             }
             let pending = c.queued.values().any(|q| !q.is_empty());
@@ -311,16 +270,9 @@ pub fn paint_page(
 pub fn forget(doc: DocId) {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        let c = &mut *c;
-        let gone: Vec<Key> = c.images.keys().filter(|k| k.doc == doc.0).copied().collect();
-        for key in gone {
-            if let Some(slot) = c.images.remove(&key) {
-                c.retired.push(slot.image);
-            }
-        }
+        c.images.retain(|k| k.doc != doc.0);
         c.failed.retain(|k| k.doc != doc.0);
         c.queued.remove(&doc);
-        c.wanted.remove(&doc);
     });
 }
 
@@ -329,6 +281,7 @@ pub fn forget(doc: DocId) {
 pub fn stats() -> (usize, usize, u64) {
     CACHE.with(|c| {
         let c = c.borrow();
-        (c.images.len(), c.images.values().map(|s| s.bytes).sum(), c.rendered)
+        let (count, bytes) = c.images.usage();
+        (count, bytes, c.rendered)
     })
 }

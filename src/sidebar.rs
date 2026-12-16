@@ -8,10 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 
-use ripplet::gpui::{
-    Bounds, ClickEvent, FontWeight, Pixels, ScrollStrategy, Stateful, UniformListScrollHandle, Window,
-    canvas, fill, px,
-};
+use ripplet::gpui::{Bounds, ClickEvent, FontWeight, Pixels, Stateful, Window, canvas, fill, px};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 
@@ -29,8 +26,6 @@ const THUMB_W: f32 = 150.;
 const THUMB_MAX_H: f32 = 210.;
 /// Space reserved for the page label under each thumbnail.
 const LABEL_H: f32 = 18.;
-/// Vertical padding inside a thumbnail row.
-const ROW_PAD: f32 = 8.;
 
 /// Sidebar state: which panel is open (`None` hides the sidebar) and how wide
 /// the open panel is.
@@ -85,20 +80,15 @@ impl Default for Sidebar {
     }
 }
 
-/// `persisted` needs an owned value, so the stored `Option<String>` is
-/// mirrored into the signal the rest of the app uses.
+/// The open panel, stored by name; a name that's no longer a panel opens
+/// none.
 fn persisted_panel() -> Signal<Option<&'static str>> {
-    let stored = persisted("sidebar_panel", Some(THUMBNAILS.to_string()));
-    let panel = signal(panel_from_name(stored.get_untracked().as_deref()));
-    effect(move || {
-        let current = panel.get();
-        untrack(|| {
-            if stored.get_untracked().as_deref() != current {
-                stored.set(current.map(str::to_owned));
-            }
-        });
-    });
-    panel
+    persisted_with(
+        "sidebar_panel",
+        Some(THUMBNAILS),
+        |panel| panel.map(str::to_string),
+        |name: Option<String>| Some(panel_from_name(name.as_deref())),
+    )
 }
 
 fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
@@ -215,7 +205,7 @@ fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
 
 fn thumbnails_panel(doc: Doc) -> Component {
     component(move || {
-        let scroll = UniformListScrollHandle::new();
+        let list_state = ListHandle::new();
         let shown_current = RefCell::new(None::<usize>);
         let last_clicked = signal(None::<usize>);
         let rows = derived(move || doc.pages.get().as_ref().clone());
@@ -228,19 +218,17 @@ fn thumbnails_panel(doc: Doc) -> Component {
             let selected = doc.selected.get();
             let count = pages_info.len();
 
-            let max_aspect = pages_info.iter().map(|p| p.height / p.width.max(1.)).fold(0.0f32, f32::max);
-            let box_h = if max_aspect > 0. { (THUMB_W * max_aspect).clamp(84., THUMB_MAX_H) } else { 194. };
-            let row_h = box_h + LABEL_H + ROW_PAD;
-
             if count > 0 && *shown_current.borrow() != Some(current) {
-                scroll.scroll_to_item(current.min(count - 1), ScrollStrategy::Center);
+                list_state.scroll_to_reveal(current.min(count - 1));
                 *shown_current.borrow_mut() = Some(current);
             }
 
             let doc_id = doc.id;
             let edge = t.border;
             let accent = t.accent;
-            let list = virtual_list("thumbs", rows, move |i, info: &PageInfo| {
+            // Rows are as tall as their page: a landscape page among portrait
+            // ones gets a short row, not a portrait-sized gap.
+            let list = variable_list(rows, &list_state, move |i, info: &PageInfo| {
                 let (w_pt, h_pt) = (info.width, info.height);
                 let label = if info.label.is_empty() { (i + 1).to_string() } else { info.label.clone() };
                 let is_current = i == current;
@@ -248,8 +236,8 @@ fn thumbnails_panel(doc: Doc) -> Component {
                 let aspect = (h_pt / w_pt.max(1.)).max(0.05);
                 let mut draw_w = THUMB_W;
                 let mut draw_h = draw_w * aspect;
-                if draw_h > box_h {
-                    draw_h = box_h;
+                if draw_h > THUMB_MAX_H {
+                    draw_h = THUMB_MAX_H;
                     draw_w = draw_h / aspect;
                 }
                 let selector = format!("thumb-{i}");
@@ -257,7 +245,6 @@ fn thumbnails_panel(doc: Doc) -> Component {
                 div()
                     .id(("thumb-row", i))
                     .debug_selector(move || selector.clone())
-                    .h(px(row_h))
                     .w_full()
                     .px_1()
                     .py_1()
@@ -291,7 +278,7 @@ fn thumbnails_panel(doc: Doc) -> Component {
                         }
                     })
                     .child(
-                        div().h(px(box_h)).w_full().flex().items_end().justify_center().child(
+                        div().h(px(draw_h)).w_full().flex().items_end().justify_center().child(
                             canvas(
                                 |_, _, _| (),
                                 move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -332,7 +319,7 @@ fn thumbnails_panel(doc: Doc) -> Component {
                             .child(label),
                     )
             });
-            panel_frame(THUMBNAILS, div().size_full().child(list.track_scroll(&scroll).size_full()))
+            panel_frame(THUMBNAILS, div().size_full().child(list.size_full()))
         }
     })
     .key(("thumbnails", doc.id.0 as usize))

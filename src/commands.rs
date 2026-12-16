@@ -1,0 +1,293 @@
+//! Every action is a command: menus, shortcuts, the command palette and
+//! automation (`quire --mcp`) all run these.
+
+use std::path::PathBuf;
+
+use ripplet::command::{self, Command, CommandResult, Param, ParamKind};
+use ripplet::dialogs::{self, OpenDialog};
+use ripplet::prelude::*;
+use serde_json::json;
+
+use crate::doc::{Doc, Fit, Workspace};
+use crate::viewer;
+
+/// Opens files, reporting failures as toasts.
+pub fn open_paths(ws: Workspace, paths: impl IntoIterator<Item = PathBuf>) {
+    for path in paths {
+        if let Err(e) = ws.open_path(&path) {
+            toast::error(e);
+        }
+    }
+}
+
+fn doc_ok(ws: Workspace) -> bool {
+    ws.doc().is_some()
+}
+
+fn with_doc(ws: Workspace, f: impl FnOnce(Doc) -> CommandResult) -> CommandResult {
+    match ws.doc() {
+        Some(doc) => f(doc),
+        None => Err("No document is open".to_string()),
+    }
+}
+
+pub fn register(ws: Workspace) {
+    // ---- File --------------------------------------------------------------
+    command::register(
+        Command::new("file.open", "Open…")
+            .category("File")
+            .description("Open PDF files")
+            .keys("mod-o")
+            .param(Param::new("path", ParamKind::String, "A PDF to open (asks when left out)").optional())
+            .run_with(move |args| {
+                if let Ok(path) = args.get::<String>("path") {
+                    let doc = ws.open_path(std::path::Path::new(&path))?;
+                    return Ok(json!({ "pages": doc.pages.get_untracked().len() }));
+                }
+                spawn_local(async move {
+                    if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Open")).await {
+                        open_paths(ws, paths);
+                    }
+                })
+                .detach();
+                Ok(json!(null))
+            }),
+    );
+    command::register(
+        Command::new("file.save", "Save")
+            .category("File")
+            .description("Save the document, appending changes to the original file")
+            .keys("mod-s")
+            .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get()))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    if doc.path.get_untracked().is_none() {
+                        command::trigger("file.save-as", Args::new());
+                        return Ok(json!(null));
+                    }
+                    let path = doc.save(None)?;
+                    toast::success(format!("Saved {}", path.display()));
+                    Ok(json!({ "path": path }))
+                })
+            }),
+    );
+    command::register(
+        Command::new("file.save-as", "Save As…")
+            .category("File")
+            .description("Save a copy of the document under a new name")
+            .keys("mod-shift-s")
+            .param(Param::new("path", ParamKind::String, "Where to save (asks when left out)").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                with_doc(ws, |doc| {
+                    if let Ok(path) = args.get::<String>("path") {
+                        let path = doc.save(Some(std::path::Path::new(&path)))?;
+                        return Ok(json!({ "path": path }));
+                    }
+                    let dir = doc
+                        .path
+                        .get_untracked()
+                        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                        .or_else(dirs_home)
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let name = doc.name.get_untracked();
+                    spawn_local(async move {
+                        if let Some(path) = dialogs::save(dir, Some(&name)).await {
+                            match doc.save(Some(&path)) {
+                                Ok(p) => toast::success(format!("Saved {}", p.display())),
+                                Err(e) => toast::error(e),
+                            };
+                        }
+                    })
+                    .detach();
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("file.close", "Close Document")
+            .category("File")
+            .keys("mod-w")
+            .enabled_when(move || doc_ok(ws))
+            .run(move || {
+                if let Some(doc) = ws.doc() {
+                    ws.close(doc.id);
+                }
+            }),
+    );
+
+    // ---- Edit --------------------------------------------------------------
+    command::register(
+        Command::new("edit.undo", "Undo")
+            .category("Edit")
+            .keys("mod-z")
+            .yield_to_text_input()
+            .enabled_when(move || ws.doc().is_some_and(|d| d.undo.get().is_some()))
+            .run_with(move |_| with_doc(ws, |d| d.undo().map(|_| json!(null)))),
+    );
+    command::register(
+        Command::new("edit.redo", "Redo")
+            .category("Edit")
+            .keys("mod-shift-z")
+            .yield_to_text_input()
+            .enabled_when(move || ws.doc().is_some_and(|d| d.redo.get().is_some()))
+            .run_with(move |_| with_doc(ws, |d| d.redo().map(|_| json!(null)))),
+    );
+
+    // ---- View --------------------------------------------------------------
+    let zoom = move |up: bool| {
+        move || {
+            if let Some(doc) = ws.doc() {
+                viewer::zoom_to(doc, viewer::step_zoom(doc.zoom.get_untracked(), up), None);
+            }
+        }
+    };
+    command::register(
+        Command::new("view.zoom-in", "Zoom In")
+            .category("View")
+            .keys("mod-=")
+            .enabled_when(move || doc_ok(ws))
+            .run(zoom(true)),
+    );
+    command::register(
+        Command::new("view.zoom-out", "Zoom Out")
+            .category("View")
+            .keys("mod--")
+            .enabled_when(move || doc_ok(ws))
+            .run(zoom(false)),
+    );
+    let fit = move |fit: Fit| {
+        move || {
+            if let Some(doc) = ws.doc() {
+                let page = doc.current.get_untracked();
+                doc.fit.set(fit);
+                viewer::show_page(doc, page);
+            }
+        }
+    };
+    command::register(
+        Command::new("view.fit-width", "Fit Width")
+            .category("View")
+            .description("Zoom so pages fill the view's width")
+            .keys("mod-2")
+            .enabled_when(move || doc_ok(ws))
+            .run(fit(Fit::Width)),
+    );
+    command::register(
+        Command::new("view.fit-page", "Fit Page")
+            .category("View")
+            .description("Zoom so a whole page fits in the view")
+            .keys("mod-1")
+            .enabled_when(move || doc_ok(ws))
+            .run(fit(Fit::Page)),
+    );
+    command::register(
+        Command::new("view.actual-size", "Actual Size")
+            .category("View")
+            .keys("mod-0")
+            .enabled_when(move || doc_ok(ws))
+            .run(move || {
+                if let Some(doc) = ws.doc() {
+                    viewer::zoom_to(doc, 1.0, None);
+                }
+            }),
+    );
+    command::register(
+        Command::new("view.zoom", "Set Zoom")
+            .category("View")
+            .description("Zoom to a percentage")
+            .param(Param::new("percent", ParamKind::Number, "Zoom, in percent (100 = actual size)"))
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let percent: f64 = args.get("percent")?;
+                with_doc(ws, |doc| {
+                    viewer::zoom_to(doc, percent as f32 / 100., None);
+                    Ok(json!(null))
+                })
+            }),
+    );
+
+    // ---- Go ----------------------------------------------------------------
+    let go = move |to: fn(usize, usize) -> usize| {
+        move || {
+            if let Some(doc) = ws.doc() {
+                let target = to(doc.current.get_untracked(), doc.pages.with_untracked(|p| p.len()));
+                viewer::show_page(doc, target);
+            }
+        }
+    };
+    command::register(
+        Command::new("go.next-page", "Next Page")
+            .category("Go")
+            .keys("pagedown")
+            .yield_to_text_input()
+            .enabled_when(move || doc_ok(ws))
+            .run(go(|c, n| (c + 1).min(n.saturating_sub(1)))),
+    );
+    command::register(
+        Command::new("go.previous-page", "Previous Page")
+            .category("Go")
+            .keys("pageup")
+            .yield_to_text_input()
+            .enabled_when(move || doc_ok(ws))
+            .run(go(|c, _| c.saturating_sub(1))),
+    );
+    command::register(
+        Command::new("go.first-page", "First Page")
+            .category("Go")
+            .keys("home")
+            .yield_to_text_input()
+            .enabled_when(move || doc_ok(ws))
+            .run(go(|_, _| 0)),
+    );
+    command::register(
+        Command::new("go.last-page", "Last Page")
+            .category("Go")
+            .keys("end")
+            .yield_to_text_input()
+            .enabled_when(move || doc_ok(ws))
+            .run(go(|_, n| n.saturating_sub(1))),
+    );
+    command::register(
+        Command::new("go.page", "Go to Page")
+            .category("Go")
+            .description("Show a page, numbered from 1")
+            .param(Param::new("page", ParamKind::Number, "The page number, from 1"))
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let page: f64 = args.get("page")?;
+                with_doc(ws, |doc| {
+                    let n = doc.pages.get_untracked().len();
+                    let page = page as usize;
+                    if page == 0 || page > n {
+                        return Err(format!("The document has pages 1 to {n}"));
+                    }
+                    viewer::show_page(doc, page - 1);
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("document.info", "Document Info")
+            .category("Document")
+            .description("The shown document's name, page count, size and properties")
+            .hide_from_palette()
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    Ok(json!({
+                        "name": doc.name.get_untracked(),
+                        "path": doc.path.get_untracked(),
+                        "pages": doc.pages.get_untracked().iter().map(|p| json!({"label": p.label, "width": p.width, "height": p.height})).collect::<Vec<_>>(),
+                        "current_page": doc.current.get_untracked() + 1,
+                        "zoom_percent": (doc.zoom.get_untracked() * 100.).round(),
+                        "dirty": doc.dirty.get_untracked(),
+                        "properties": doc.info.get_untracked().iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
+                    }))
+                })
+            }),
+    );
+}
+
+fn dirs_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}

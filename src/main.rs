@@ -1,0 +1,286 @@
+//! Quire: a PDF workbench built with Ripplet, on the PdfCraft engine.
+//!
+//! The engine (PdfCraft's, MIT OR Apache-2.0) parses, renders, edits and
+//! saves; everything you see is Ripplet:
+//! - a custom-painted, continuously scrolling page view that renders only
+//!   the pages in view, on the engine's thread pool, at the exact device
+//!   resolution, showing the nearest render while a sharper one arrives;
+//! - per-document view state and history in signals, so switching tabs,
+//!   zooming or editing re-renders only what changed;
+//! - every action as a command: menus, shortcuts, the palette, and MCP
+//!   tools so an AI agent can read and organise PDFs (`quire --mcp`).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod doc;
+mod pages;
+mod viewer;
+
+use std::path::PathBuf;
+
+use doc::{Fit, Workspace};
+use ripplet::gpui::FontWeight;
+use ripplet::prelude::*;
+use ripplet::ui::{Theme, Variant, button, icon_button};
+
+fn main() {
+    let files = pdf_args(std::env::args().skip(1));
+    App::new("Quire")
+        .app_id("dev.ripplet.Quire")
+        .size(1320., 900.)
+        .theme(Theme::studio())
+        .automation(true)
+        .run(move || {
+            component(move || {
+                let ws = Workspace::new();
+                commands::open_paths(ws, files.iter().map(PathBuf::from));
+                move |_, _| app(ws)
+            })
+        });
+}
+
+/// The files to open: arguments that aren't automation flags (or a `--run`
+/// command and its JSON arguments).
+fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--run" {
+            args.next();
+            if args.peek().is_some_and(|a| a.trim_start().starts_with('{')) {
+                args.next();
+            }
+        } else if !arg.starts_with("--") {
+            files.push(arg);
+        }
+    }
+    files
+}
+
+fn app(ws: Workspace) -> Component {
+    component_with(move |_, cx| {
+        pages::init();
+        commands::register(ws);
+        app_menus(cx, menus);
+        move |_, _| {
+            let t = use_theme();
+            let center = match ws.doc() {
+                Some(doc) => div().size_full().child(viewer::page_view(doc)).into_any_element(),
+                None => welcome().into_any_element(),
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(t.background)
+                .text_color(t.text)
+                .text_size(t.scaled(14.))
+                .child(title_bar(ws))
+                .child(document_tabs(ws))
+                .child(div().flex_1().min_h_0().child(center))
+                .child(status_bar(ws))
+                .child(command_palette())
+                .child(pages::finish())
+        }
+    })
+}
+
+fn menus() -> Vec<AppMenu> {
+    let items = |ids: &[&str]| -> Vec<MenuItem> {
+        ids.iter().map(|id| if *id == "-" { MenuItem::separator() } else { command::menu_item(id) }).collect()
+    };
+    let mut file = items(&["file.open", "-", "file.save", "file.save-as", "-", "file.close", "-"]);
+    file.push(MenuItem::with_app("Quit", |_, cx| cx.quit()).hint(command::format_keys("mod-q")));
+    vec![
+        AppMenu::new("File", file),
+        AppMenu::new("Edit", items(&["edit.undo", "edit.redo", "-", "palette.open"])),
+        AppMenu::new(
+            "View",
+            items(&[
+                "view.zoom-in",
+                "view.zoom-out",
+                "-",
+                "view.fit-width",
+                "view.fit-page",
+                "view.actual-size",
+            ]),
+        ),
+        AppMenu::new(
+            "Go",
+            items(&["go.previous-page", "go.next-page", "-", "go.first-page", "go.last-page"]),
+        ),
+    ]
+}
+
+// ===========================================================================
+// Chrome
+// ===========================================================================
+
+fn title_bar(ws: Workspace) -> impl IntoElement {
+    let t = use_theme();
+    let title = ws.doc().map(|d| (d.name.get(), d.dirty.get()));
+    let centered =
+        div().absolute().inset_0().flex().items_center().justify_center().text_color(t.muted).children(
+            title.map(|(name, dirty)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(name)
+                    .when(dirty, |d| d.child(div().size(px(6.)).rounded_full().bg(t.accent)))
+            }),
+        );
+    div()
+        .relative()
+        .h(px(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_2()
+        .gap_2()
+        .bg(t.surface)
+        .border_b_1()
+        .border_color(t.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .pr_2()
+                .child(div().text_color(t.accent).child(icon(Icon::Book)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Quire")),
+        )
+        .child(menu_bar())
+        .child(centered)
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("search")
+                .relative()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w(px(240.))
+                .h(px(26.))
+                .px_2()
+                .rounded_md()
+                .bg(t.background)
+                .border_1()
+                .border_color(t.border)
+                .text_color(t.muted)
+                .text_xs()
+                .cursor_pointer()
+                .hover(|s| s.border_color(t.accent.opacity(0.6)))
+                .on_click(|_, _, _| command::trigger("palette.open", Args::new()))
+                .child(icon(Icon::Search).size(px(13.)))
+                .child(div().flex_1().child("Search commands"))
+                .child(command::format_keys("mod-shift-p")),
+        )
+}
+
+fn document_tabs(ws: Workspace) -> impl IntoElement {
+    let t = use_theme();
+    let tabs: Vec<(Option<pdfcraft_engine::DocId>, String)> = ws
+        .docs
+        .get()
+        .iter()
+        .map(|d| (Some(d.id), format!("{}{}", d.name.get(), if d.dirty.get() { " •" } else { "" })))
+        .collect();
+    div().flex_none().bg(t.surface).when(!tabs.is_empty(), |d| {
+        d.child(
+            tab_bar("docs", ws.active, tabs)
+                .document()
+                .on_close(move |id: Option<pdfcraft_engine::DocId>| {
+                    if let Some(id) = id {
+                        ws.close(id);
+                    }
+                })
+                .trailing(
+                    icon_button("docs-open", Icon::Plus, "Open a PDF", false)
+                        .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+                ),
+        )
+    })
+}
+
+fn status_bar(ws: Workspace) -> impl IntoElement {
+    let t = use_theme();
+    let bar = div()
+        .h(px(32.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .bg(t.surface)
+        .border_t_1()
+        .border_color(t.border)
+        .text_xs()
+        .text_color(t.muted);
+    let Some(doc) = ws.doc() else { return bar.child("No document") };
+    let pages = doc.pages.get();
+    let current = doc.current.get();
+    let label = pages.get(current).map(|p| p.label.clone()).unwrap_or_default();
+    let number = (current + 1).to_string();
+    let page_text = if label.is_empty() || label == number {
+        format!("Page {number} of {}", pages.len())
+    } else {
+        format!("Page {label} ({number} of {})", pages.len())
+    };
+    let size = pages.get(current).map(|p| format!("{:.0} × {:.0} pt", p.width, p.height)).unwrap_or_default();
+    let fit = doc.fit.get();
+    let zoom = doc.zoom.get();
+    let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
+        icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
+    };
+    bar.child(tool("status-prev", Icon::ChevronUp, "Previous page", false, "go.previous-page"))
+        .child(tool("status-next", Icon::ChevronDown, "Next page", false, "go.next-page"))
+        .child(div().text_color(t.text).child(page_text))
+        .child(div().pl_3().border_l_1().border_color(t.border).child(size))
+        .child(div().flex_1())
+        .child(tool(
+            "status-fit-width",
+            Icon::ArrowLeftRight,
+            "Fit width",
+            fit == Fit::Width,
+            "view.fit-width",
+        ))
+        .child(tool("status-fit-page", Icon::Maximize, "Fit page", fit == Fit::Page, "view.fit-page"))
+        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+        .child(tool("status-zoom-out", Icon::ZoomOut, "Zoom out", false, "view.zoom-out"))
+        .child(
+            div()
+                .id("status-zoom")
+                .debug_selector(|| "status-zoom".into())
+                .w(px(52.))
+                .text_center()
+                .text_color(t.text)
+                .child(format!("{:.0}%", zoom * 100.)),
+        )
+        .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"))
+}
+
+fn welcome() -> impl IntoElement {
+    let t = use_theme();
+    div().size_full().flex().items_center().justify_center().child(
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_4()
+            .p_8()
+            .child(div().text_color(t.accent).child(icon(Icon::Book).size(px(44.))))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Quire"))
+            .child(div().text_color(t.muted).child("Read, organise and save PDFs."))
+            .child(
+                button("welcome-open", "Open a PDF…", Variant::Primary)
+                    .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+            )
+            .child(div().text_xs().text_color(t.muted).child(format!(
+                "{} to open · {} for every command",
+                command::format_keys("mod-o"),
+                command::format_keys("mod-shift-p")
+            ))),
+    )
+}

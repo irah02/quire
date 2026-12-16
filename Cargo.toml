@@ -1,0 +1,35 @@
+[package]
+name = "quire"
+description = "Quire: a PDF workbench built with Ripplet (GPUI) on the PdfCraft engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+ripplet = { path = "../ripplet/crates/ripplet" }
+# The PdfCraft engine (MIT OR Apache-2.0), pinned to a reviewed commit.
+pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
+pdfcraft-render = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
+serde_json = "1"
+
+# GPUI and the PDF engine are slow unoptimised; keep debug builds smooth.
+[profile.dev.package."*"]
+opt-level = 2
+# Debug info for dependencies is most of the build's disk size; keep ours only.
+debug = false
+
+# The engine's own patches (PdfCraft's workspace [patch], which doesn't
+# carry over to dependents), minus its egui/winit ones.
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+lopdf = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
+vello_common = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
+vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }

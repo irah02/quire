@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quire
+GenericName=PDF Reader
+Comment=Read, search and work with PDF documents
+Exec=quire %F
+Icon=dev.ripplet.Quire
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupWMClass=dev.ripplet.Quire

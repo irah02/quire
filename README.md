@@ -35,6 +35,15 @@ A fast, native PDF reader and workbench for the desktop, built with
 Quire is young: organizing pages (rotate, reorder, delete, extract), annotations and forms are
 next. The engine already supports them.
 
+## Download
+
+Prebuilt binaries are on the [releases page](https://github.com/irah02/quire/releases):
+
+* **Windows**: `Quire-windows-x86_64.zip`, then run `quire.exe`.
+* **macOS** (Apple Silicon and Intel): `Quire-macos-universal.zip`. It isn't notarized, so the
+  first time, right-click `Quire.app`, choose Open, and confirm.
+* **Linux**: `Quire-linux-x86_64.AppImage`: `chmod +x` it and run it.
+
 ## Build
 
 Quire needs Rust 1.100 or later and, on Linux, the usual GPUI dependencies (Wayland or X11,

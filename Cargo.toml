@@ -34,3 +34,8 @@ linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "9888a585
 lopdf = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
 vello_common = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
 vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde514a7789341ca61e2ec5480180df" }
+
+# GPUI's macOS backend renders no text without `font-kit`, which Ripplet 1.1.0
+# doesn't enable. Remove once Ripplet enables it.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }

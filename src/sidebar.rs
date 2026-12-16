@@ -207,7 +207,6 @@ fn thumbnails_panel(doc: Doc) -> Component {
     component(move || {
         let list_state = ListHandle::new();
         let shown_current = RefCell::new(None::<usize>);
-        let last_clicked = signal(None::<usize>);
         let rows = derived(move || doc.pages.get().as_ref().clone());
         move |_, _| {
             let t = use_theme();
@@ -258,22 +257,20 @@ fn thumbnails_panel(doc: Doc) -> Component {
                     .on_click(move |event: &ClickEvent, _, _| {
                         let modifiers = event.modifiers();
                         if modifiers.shift {
-                            let anchor = last_clicked.get_untracked().unwrap_or(i);
+                            let anchor = doc.select_anchor.get_untracked().unwrap_or(i);
                             let (a, b) = if anchor <= i { (anchor, i) } else { (i, anchor) };
                             doc.selected.set((a..=b).collect::<BTreeSet<_>>());
-                            if last_clicked.get_untracked().is_none() {
-                                last_clicked.set(Some(i));
-                            }
+                            doc.select_anchor.set(Some(anchor));
                         } else if modifiers.control || modifiers.platform {
                             doc.selected.update(|s| {
                                 if !s.remove(&i) {
                                     s.insert(i);
                                 }
                             });
-                            last_clicked.set(Some(i));
+                            doc.select_anchor.set(Some(i));
                         } else {
                             doc.selected.set(BTreeSet::from([i]));
-                            last_clicked.set(Some(i));
+                            doc.select_anchor.set(Some(i));
                             viewer::show_page(doc, i);
                         }
                     })

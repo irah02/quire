@@ -22,6 +22,10 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Sidebar.** Page thumbnails in a virtualized list (each row as tall as its page, with
   multi-select), the bookmark outline, and document properties. Its width and the open
   panel are remembered.
+* **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
+  click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
+  delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
+  every edit is undoable and Undo/Redo in the Edit menu name the step.
 * **Tabs.** Open several documents at once, each with its own zoom, position and undo history.
 * **Commands everywhere.** Every action is a command, so it has a shortcut, a menu item and an
   entry in the command palette (Ctrl+Shift+P). Commands can also run from the command line or
@@ -32,8 +36,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
 
-Quire is young: organizing pages (rotate, reorder, delete, extract), annotations and forms are
-next. The engine already supports them.
+Quire is young: extracting pages, annotations and forms are next. The engine already supports
+them.
 
 ## Build
 
@@ -63,8 +67,8 @@ ripplet = { path = "../ripplet/crates/ripplet" }
   handles stand-in images while sharp ones render and a GPU memory budget. Quire adds the
   engine's render queues.
 * `src/viewer.rs` lays out and paints the page view on a GPUI canvas.
-* `src/sidebar.rs` and `src/find.rs` hold the sidebar and find. `src/commands.rs` holds every
-  command.
+* `src/sidebar.rs`, `src/find.rs` and `src/organize.rs` hold the sidebar, find and the page
+  organizer. `src/commands.rs` holds every command.
 
 ## Credits and license
 

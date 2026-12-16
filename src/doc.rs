@@ -88,6 +88,10 @@ pub struct Doc {
     pub current: Signal<usize>,
     /// Pages selected in thumbnails or the organizer.
     pub selected: Signal<BTreeSet<usize>>,
+    /// Anchor for shift-click page ranges in the thumbnails and organizer.
+    pub select_anchor: Signal<Option<usize>>,
+    /// Whether the page organizer grid is shown instead of the page view.
+    pub organize: Signal<bool>,
     /// A page the view should bring into view, consumed when it lays out.
     pub go_to: Signal<Option<usize>>,
 }
@@ -134,6 +138,8 @@ impl Doc {
             scroll: signal((0., 0.)),
             current: signal(0),
             selected: signal(BTreeSet::new()),
+            select_anchor: signal(None),
+            organize: signal(false),
             go_to: signal(None),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
@@ -200,10 +206,16 @@ impl Doc {
         if selected.iter().any(|&p| p >= count) {
             self.selected.set(selected.into_iter().filter(|&p| p < count).collect());
         }
+        let anchor = self.select_anchor.get_untracked();
+        if let Some(a) = anchor {
+            let next = count.checked_sub(1).map(|last| a.min(last));
+            if next != Some(a) {
+                self.select_anchor.set(next);
+            }
+        }
     }
 
     /// Applies an edit through the engine, then syncs.
-    #[allow(dead_code)]
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();

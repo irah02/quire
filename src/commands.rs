@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::doc::{Doc, Fit, Workspace};
 use crate::find;
+use crate::organize;
 use crate::sidebar::{self, Sidebar};
 use crate::viewer;
 
@@ -136,6 +137,140 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |_| with_doc(ws, |d| d.redo().map(|_| json!(null)))),
     );
 
+    // ---- Pages -------------------------------------------------------------
+    command::register(
+        Command::new("pages.rotate-left", "Rotate Left")
+            .category("Pages")
+            .description("Rotate the selected pages counterclockwise")
+            .keys("mod-[")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, |doc| organize::rotate(doc, -90))),
+    );
+    command::register(
+        Command::new("pages.rotate-right", "Rotate Right")
+            .category("Pages")
+            .description("Rotate the selected pages clockwise")
+            .keys("mod-]")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, |doc| organize::rotate(doc, 90))),
+    );
+    command::register(
+        Command::new("pages.delete", "Delete Pages")
+            .category("Pages")
+            .description("Delete the selected pages, keeping at least one page")
+            .keys("delete")
+            .yield_to_text_input()
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::delete)),
+    );
+    command::register(
+        Command::new("pages.insert-blank", "Insert Blank Page")
+            .category("Pages")
+            .description("Insert a blank page after the selection, at the selected page's size")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::insert_blank)),
+    );
+    command::register(
+        Command::new("pages.insert-from-file", "Insert Pages from File…")
+            .category("Pages")
+            .description("Insert the pages of another PDF after the selected pages")
+            .param(Param::new("path", ParamKind::String, "A PDF to insert (asks when left out)").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let path = args.opt::<String>("path")?;
+                with_doc(ws, |doc| {
+                    if let Some(path) = path {
+                        return organize::insert_from_file(doc, std::path::Path::new(&path));
+                    }
+                    spawn_local(async move {
+                        if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Insert")).await
+                            && let Some(path) = paths.first()
+                            && let Err(e) = organize::insert_from_file(doc, path)
+                        {
+                            toast::error(e);
+                        }
+                    })
+                    .detach();
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("pages.move-earlier", "Move Earlier")
+            .category("Pages")
+            .description("Move the selected pages one position earlier")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::move_earlier)),
+    );
+    command::register(
+        Command::new("pages.move-later", "Move Later")
+            .category("Pages")
+            .description("Move the selected pages one position later")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::move_later)),
+    );
+    command::register(
+        Command::new("pages.move-to", "Move to Page…")
+            .category("Pages")
+            .description("Move the selected pages to a page position")
+            .param(Param::new("to", ParamKind::Integer, "The page position to move to, from 1").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let to = args.opt::<i64>("to")?;
+                with_doc(ws, |doc| {
+                    if let Some(to) = to {
+                        organize::move_to(doc, to)
+                    } else {
+                        organize::prompt_move_to(doc);
+                        Ok(json!({ "prompted": true }))
+                    }
+                })
+            }),
+    );
+    command::register(
+        Command::new("pages.duplicate", "Duplicate Pages")
+            .category("Pages")
+            .description("Insert copies of the selected pages after them")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::duplicate)),
+    );
+    command::register(
+        Command::new("pages.reverse", "Reverse Pages")
+            .category("Pages")
+            .description("Reverse the selected pages among themselves, or the whole document")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::reverse)),
+    );
+    command::register(
+        Command::new("pages.select-all", "Select All Pages")
+            .category("Pages")
+            .description("Select every page (Ctrl/Cmd+A in the organizer)")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, organize::select_all)),
+    );
+    command::register(
+        Command::new("pages.select", "Select Pages")
+            .category("Pages")
+            .description("Select pages by their 1-based numbers")
+            .param(Param::json("pages", "Page numbers, from 1, as a JSON array"))
+            .hide_from_palette()
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let numbers: Vec<usize> = args.get("pages")?;
+                with_doc(ws, |doc| {
+                    let n = doc.page_count();
+                    let mut pages = Vec::with_capacity(numbers.len());
+                    for number in numbers {
+                        if number == 0 || number > n {
+                            return Err(format!("The document has pages 1 to {n}"));
+                        }
+                        pages.push(number - 1);
+                    }
+                    organize::select_pages(doc, &pages)
+                })
+            }),
+    );
+
     // ---- Find --------------------------------------------------------------
     command::register(
         Command::new("find.show", "Find")
@@ -208,6 +343,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
     shortcut_when("shift-f3", move || doc_ok(ws), move |_, _| command::trigger("find.previous", Args::new()));
 
     // ---- View --------------------------------------------------------------
+    command::register(
+        Command::new("view.organize", "Organize Pages")
+            .category("View")
+            .description("Show or hide the page organizer grid")
+            .keys("mod-shift-o")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, |doc| Ok(json!({ "organize": organize::toggle(doc) })))),
+    );
     let zoom = move |up: bool| {
         move || {
             if let Some(doc) = ws.doc() {
@@ -370,8 +513,12 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         "path": doc.path.get_untracked(),
                         "pages": doc.pages.get_untracked().iter().map(|p| json!({"label": p.label, "width": p.width, "height": p.height})).collect::<Vec<_>>(),
                         "current_page": doc.current.get_untracked() + 1,
+                        "selected": doc.selected.get_untracked().iter().map(|p| p + 1).collect::<Vec<_>>(),
+                        "organize": doc.organize.get_untracked(),
                         "zoom_percent": (doc.zoom.get_untracked() * 100.).round(),
                         "dirty": doc.dirty.get_untracked(),
+                        "can_undo": doc.undo.get_untracked(),
+                        "can_redo": doc.redo.get_untracked(),
                         "properties": doc.info.get_untracked().iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
                     }))
                 })

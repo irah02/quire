@@ -15,6 +15,7 @@
 mod commands;
 mod doc;
 mod find;
+mod organize;
 mod pages;
 mod sidebar;
 mod viewer;
@@ -64,14 +65,22 @@ fn app(ws: Workspace) -> Component {
     component_with(move |_, cx| {
         pages::init();
         find::init();
+        organize::init();
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
         commands::register(ws, side);
-        app_menus(cx, menus);
+        app_menus(cx, move || menus(ws));
         move |_, _| {
             let t = use_theme();
             let center = match ws.doc() {
-                Some(doc) => sidebar::sidebar(doc, side, viewer::page_view(doc)).into_any_element(),
+                Some(doc) => {
+                    let view: AnyElement = if doc.organize.get() {
+                        organize::view(doc).into_any_element()
+                    } else {
+                        viewer::page_view(doc).into_any_element()
+                    };
+                    sidebar::sidebar(doc, side, view).into_any_element()
+                }
                 None => welcome().into_any_element(),
             };
             div()
@@ -85,24 +94,51 @@ fn app(ws: Workspace) -> Component {
                 .child(document_tabs(ws))
                 .child(div().flex_1().min_h_0().child(center))
                 .child(status_bar(ws))
+                .child(organize::dialog())
                 .child(command_palette())
                 .child(pages::finish())
         }
     })
 }
 
-fn menus() -> Vec<AppMenu> {
+fn menus(ws: Workspace) -> Vec<AppMenu> {
     let items = |ids: &[&str]| -> Vec<MenuItem> {
         ids.iter().map(|id| if *id == "-" { MenuItem::separator() } else { command::menu_item(id) }).collect()
     };
+    let undo_label = ws.doc().and_then(|d| d.undo.get());
+    let redo_label = ws.doc().and_then(|d| d.redo.get());
+    let undo = MenuItem::new(
+        undo_label.as_ref().map_or_else(|| "Undo".to_string(), |label| format!("Undo {label}")),
+        || command::trigger("edit.undo", Args::new()),
+    )
+    .hint(command::format_keys("mod-z"))
+    .disabled(undo_label.is_none());
+    let redo = MenuItem::new(
+        redo_label.as_ref().map_or_else(|| "Redo".to_string(), |label| format!("Redo {label}")),
+        || command::trigger("edit.redo", Args::new()),
+    )
+    .hint(command::format_keys("mod-shift-z"))
+    .disabled(redo_label.is_none());
     let mut file = items(&["file.open", "-", "file.save", "file.save-as", "-", "file.close", "-"]);
     file.push(MenuItem::with_app("Quit", |_, cx| cx.quit()).hint(command::format_keys("mod-q")));
     vec![
         AppMenu::new("File", file),
-        AppMenu::new("Edit", items(&["edit.undo", "edit.redo", "-", "find.show", "-", "palette.open"])),
+        AppMenu::new(
+            "Edit",
+            vec![
+                undo,
+                redo,
+                MenuItem::separator(),
+                command::menu_item("find.show"),
+                MenuItem::separator(),
+                command::menu_item("palette.open"),
+            ],
+        ),
         AppMenu::new(
             "View",
             items(&[
+                "view.organize",
+                "-",
                 "view.zoom-in",
                 "view.zoom-out",
                 "-",
@@ -115,6 +151,28 @@ fn menus() -> Vec<AppMenu> {
                 "view.thumbnails",
                 "view.outline",
                 "view.properties",
+            ]),
+        ),
+        AppMenu::new(
+            "Pages",
+            items(&[
+                "view.organize",
+                "-",
+                "pages.rotate-left",
+                "pages.rotate-right",
+                "-",
+                "pages.move-earlier",
+                "pages.move-later",
+                "pages.move-to",
+                "-",
+                "pages.insert-blank",
+                "pages.insert-from-file",
+                "pages.duplicate",
+                "-",
+                "pages.delete",
+                "pages.reverse",
+                "-",
+                "pages.select-all",
             ]),
         ),
         AppMenu::new(

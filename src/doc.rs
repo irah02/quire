@@ -250,6 +250,7 @@ impl Doc {
     pub fn close(&self) {
         with_session(|s| s.close(self.id));
         crate::pages::forget(self.id);
+        crate::find::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));

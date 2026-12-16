@@ -9,6 +9,7 @@ use ripplet::prelude::*;
 use serde_json::json;
 
 use crate::doc::{Doc, Fit, Workspace};
+use crate::find;
 use crate::sidebar::{self, Sidebar};
 use crate::viewer;
 
@@ -134,6 +135,77 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || ws.doc().is_some_and(|d| d.redo.get().is_some()))
             .run_with(move |_| with_doc(ws, |d| d.redo().map(|_| json!(null)))),
     );
+
+    // ---- Find --------------------------------------------------------------
+    command::register(
+        Command::new("find.show", "Find")
+            .category("Find")
+            .description("Find text in the document")
+            .keys("mod-f")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    find::show(doc);
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("find.next", "Find Next")
+            .category("Find")
+            .description("Go to the next match")
+            .keys("mod-g")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    find::next(doc);
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("find.previous", "Find Previous")
+            .category("Find")
+            .description("Go to the previous match")
+            .keys("mod-shift-g")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    find::previous(doc);
+                    Ok(json!(null))
+                })
+            }),
+    );
+    command::register(
+        Command::new("find.close", "Close Find")
+            .category("Find")
+            .description("Close the find bar")
+            .keys("escape")
+            .enabled_when(find::is_open)
+            .run(find::close),
+    );
+    command::register(
+        Command::new("find.search", "Search Document")
+            .category("Find")
+            .description("Find all matches of a query in the shown document")
+            .param(Param::string("query", "Text to find"))
+            .param(Param::boolean("case_sensitive", "Match case").optional())
+            .param(Param::boolean("whole_words", "Match whole words only").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let query: String = args.get("query")?;
+                let case_sensitive = args.opt::<bool>("case_sensitive")?.unwrap_or(false);
+                let whole_words = args.opt::<bool>("whole_words")?.unwrap_or(false);
+                with_doc(ws, |doc| {
+                    let matches = find::search_sync(doc, &query, case_sensitive, whole_words)?;
+                    let items: Vec<_> =
+                        matches.iter().map(|m| json!({ "page": m.page + 1, "text": m.text })).collect();
+                    Ok(json!({ "matches": items, "count": matches.len() }))
+                })
+            }),
+    );
+    shortcut_when("f3", move || doc_ok(ws), move |_, _| command::trigger("find.next", Args::new()));
+    shortcut_when("shift-f3", move || doc_ok(ws), move |_, _| command::trigger("find.previous", Args::new()));
 
     // ---- View --------------------------------------------------------------
     let zoom = move |up: bool| {

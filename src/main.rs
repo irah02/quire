@@ -14,6 +14,7 @@
 
 mod commands;
 mod doc;
+mod find;
 mod pages;
 mod sidebar;
 mod viewer;
@@ -62,6 +63,8 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
 fn app(ws: Workspace) -> Component {
     component_with(move |_, cx| {
         pages::init();
+        find::init();
+        find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
         commands::register(ws, side);
         app_menus(cx, menus);
@@ -96,7 +99,7 @@ fn menus() -> Vec<AppMenu> {
     file.push(MenuItem::with_app("Quit", |_, cx| cx.quit()).hint(command::format_keys("mod-q")));
     vec![
         AppMenu::new("File", file),
-        AppMenu::new("Edit", items(&["edit.undo", "edit.redo", "-", "palette.open"])),
+        AppMenu::new("Edit", items(&["edit.undo", "edit.redo", "-", "find.show", "-", "palette.open"])),
         AppMenu::new(
             "View",
             items(&[

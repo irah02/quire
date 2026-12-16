@@ -10,7 +10,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pdfcraft_engine::DocId;
-use ripplet::gpui::{Bounds, ContentMask, Hsla, Pixels, ScrollEvent, Window, canvas, point, px, size};
+use ripplet::gpui::{
+    Bounds, ContentMask, Hsla, Pixels, ScrollEvent, Window, canvas, fill, hsla, point, px, size,
+};
 use ripplet::prelude::*;
 
 use crate::doc::{Doc, Fit, PageInfo};
@@ -137,6 +139,35 @@ pub fn zoom_to(doc: Doc, zoom: f32, anchor: Option<(f32, f32)>) {
     doc.scroll.set((target.0.clamp(0., max.0), target.1.clamp(0., max.1)));
 }
 
+/// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
+/// vertically when it was outside the view.
+pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
+    let Some(l) = layout(doc) else {
+        doc.go_to.set(Some(page));
+        return;
+    };
+    let Some(r) = l.rects.get(page).copied() else { return };
+    let zoom = l.zoom;
+    let (x0, y0) = (r[0] + rect_in_points[0] * zoom, r[1] + rect_in_points[1] * zoom);
+    let (x1, y1) = (r[0] + rect_in_points[2] * zoom, r[1] + rect_in_points[3] * zoom);
+    let (sx, sy) = doc.scroll.get_untracked();
+    let (vw, vh) = l.viewport;
+    let visible = x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh;
+    if !visible {
+        let max = l.max_scroll();
+        let ny = ((y0 + y1) / 2. - vh / 2.).clamp(0., max.1);
+        let nx = if x0 < sx || x1 > sx + vw {
+            ((x0 + x1) / 2. - vw / 2.).clamp(0., max.0)
+        } else {
+            sx.clamp(0., max.0)
+        };
+        doc.scroll.set((nx, ny));
+    }
+    if doc.current.get_untracked() != page {
+        doc.current.set(page);
+    }
+}
+
 /// The next zoom step above (or below) `zoom`.
 pub fn step_zoom(zoom: f32, up: bool) -> f32 {
     if up {
@@ -158,6 +189,7 @@ pub fn page_view(doc: Doc) -> Component {
 fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
     let t = use_theme();
     let _ = pages::tick();
+    let _ = crate::find::tick();
     let pages_info = doc.pages.get();
     let look = doc.look.get();
     let (vw, vh) = viewport.get();
@@ -235,6 +267,7 @@ fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
             .size_full(),
         )
         .child(scrollbar(doc, (vw, vh), content, sy))
+        .child(crate::find::bar(doc))
 }
 
 fn layout_of(id: DocId) -> Option<Layout> {
@@ -272,9 +305,36 @@ fn paint_pages(
                 continue;
             }
             let page = Bounds::new(point(px(ox + r[0]), px(oy + r[1])), size(px(r[2]), px(r[3])));
-            pages::paint_page(window, id, look, i, (info.width, info.height), page, edge, true);
+            let painted = pages::paint_page(window, id, look, i, (info.width, info.height), page, edge, true);
+            paint_highlights(window, id, i, painted, layout.zoom);
         }
     });
+}
+
+fn paint_highlights(window: &mut Window, id: DocId, page: usize, page_bounds: Bounds<Pixels>, zoom: f32) {
+    let rects = crate::find::highlights_on_page(id, page);
+    if rects.is_empty() {
+        return;
+    }
+    let yellow = hsla(0.14, 0.95, 0.55, 0.35);
+    let orange = hsla(0.08, 0.95, 0.55, 0.55);
+    let orange_border = hsla(0.08, 0.95, 0.55, 1.0);
+    let origin = page_bounds.origin;
+    for (rect, current) in rects {
+        let w = (rect[2] - rect[0]) * zoom;
+        let h = (rect[3] - rect[1]) * zoom;
+        if w <= 0. || h <= 0. {
+            continue;
+        }
+        let x = f32::from(origin.x) + rect[0] * zoom;
+        let y = f32::from(origin.y) + rect[1] * zoom;
+        let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        if current {
+            window.paint_quad(fill(bounds, orange).border_widths(px(1.)).border_color(orange_border));
+        } else {
+            window.paint_quad(fill(bounds, yellow));
+        }
+    }
 }
 
 /// A thin overlay scrollbar showing where the view is in the document.

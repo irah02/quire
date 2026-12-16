@@ -1,1 +1,3 @@
-target
+/target
+# Local override to build against a sibling checkout of ripplet.
+/.cargo/config.toml

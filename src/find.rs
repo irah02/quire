@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::view::use_theme;
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{PageRenderer, PageText, RenderRequest, RequestKind};
 use ripplet::gpui::{KeyBinding, KeyDownEvent, Role, Stateful};

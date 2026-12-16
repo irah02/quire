@@ -21,6 +21,7 @@ mod pages;
 mod recovery;
 mod safety;
 mod sidebar;
+mod view;
 mod viewer;
 
 use std::path::PathBuf;
@@ -30,8 +31,12 @@ use ripplet::gpui::{FontWeight, MouseButton, Role};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, Variant, button, icon_button};
 
+use crate::view::{ViewMode, use_theme};
+
 fn main() {
-    let files = pdf_args(std::env::args().skip(1));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let two_paged = args.iter().any(|arg| arg == "--two-paged");
+    let files = pdf_args(args.into_iter());
     App::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
@@ -41,7 +46,7 @@ fn main() {
             component(move || {
                 let ws = Workspace::new();
                 commands::open_paths(ws, files.iter().map(PathBuf::from));
-                move |_, _| app(ws)
+                move |_, _| app(ws, two_paged)
             })
         });
 }
@@ -64,8 +69,12 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
     files
 }
 
-fn app(ws: Workspace) -> Component {
+fn app(ws: Workspace, two_paged: bool) -> Component {
     component_with(move |window, cx| {
+        view::init(window, cx);
+        if two_paged {
+            view::apply_two_paged();
+        }
         pages::init();
         find::init();
         organize::init();
@@ -80,29 +89,34 @@ fn app(ws: Workspace) -> Component {
         window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
         move |_, _| {
             let t = use_theme();
+            provide_context(t);
+            let read_mode = view::state().read_mode.get();
             let center = match ws.doc() {
                 Some(doc) => {
-                    let view: AnyElement = if doc.organize.get() {
+                    let page: AnyElement = if doc.organize.get() {
                         organize::view(doc).into_any_element()
                     } else {
                         viewer::page_view(doc).into_any_element()
                     };
-                    sidebar::sidebar(doc, side, view).into_any_element()
+                    if read_mode { page } else { sidebar::sidebar(doc, side, page).into_any_element() }
                 }
                 None => welcome().into_any_element(),
             };
-            div()
+            let mut root = div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .bg(t.background)
                 .text_color(t.text)
-                .text_size(t.scaled(14.))
-                .child(title_bar(ws))
-                .child(document_tabs(ws))
-                .child(div().flex_1().min_h_0().child(center))
-                .child(status_bar(ws))
-                .child(organize::dialog())
+                .text_size(t.scaled(14.));
+            if !read_mode {
+                root = root.child(title_bar(ws)).child(document_tabs(ws));
+            }
+            root = root.child(div().flex_1().min_h_0().child(center));
+            if !read_mode {
+                root = root.child(status_bar(ws));
+            }
+            root.child(organize::dialog())
                 .child(files::dialog())
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
@@ -163,7 +177,14 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
         AppMenu::new(
             "View",
             items(&[
-                "view.organize",
+                "view.continuous",
+                "view.single-page",
+                "view.two-up",
+                "view.two-up-continuous",
+                "view.two-up-cover",
+                "-",
+                "view.rotate-cw",
+                "view.rotate-ccw",
                 "-",
                 "view.zoom-in",
                 "view.zoom-out",
@@ -171,6 +192,13 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "view.fit-width",
                 "view.fit-page",
                 "view.actual-size",
+                "-",
+                "view.toggle-theme",
+                "-",
+                "view.full-screen",
+                "view.read-mode",
+                "-",
+                "view.organize",
                 "-",
                 "view.sidebar",
                 "-",
@@ -428,6 +456,9 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
     let size = pages.get(current).map(|p| format!("{:.0} × {:.0} pt", p.width, p.height)).unwrap_or_default();
     let fit = doc.fit.get();
     let zoom = doc.zoom.get();
+    let state = view::state();
+    let mode = state.mode.get();
+    let light = state.light.get();
     let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
         icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
     };
@@ -435,6 +466,32 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
         .child(tool("status-next", Icon::ChevronDown, "Next page", false, "go.next-page"))
         .child(div().text_color(t.text).child(page_text))
         .child(div().pl_3().border_l_1().border_color(t.border).child(size))
+        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+        .child(tool(
+            "status-continuous",
+            Icon::Menu,
+            "Continuous view",
+            mode == ViewMode::Continuous,
+            "view.continuous",
+        ))
+        .child(tool(
+            "status-single-page",
+            Icon::Square,
+            "Single page view",
+            mode == ViewMode::SinglePage,
+            "view.single-page",
+        ))
+        .child(tool("status-two-up", Icon::Images, "Two-up view", mode == ViewMode::TwoUp, "view.two-up"))
+        .child(tool(
+            "status-rotate-ccw",
+            Icon::RotateCcw,
+            "Rotate view counterclockwise",
+            false,
+            "view.rotate-ccw",
+        ))
+        .child(tool("status-rotate-cw", Icon::RotateCw, "Rotate view clockwise", false, "view.rotate-cw"))
+        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+        .child(tool("status-theme", Icon::SunMoon, "Toggle light/dark theme", light, "view.toggle-theme"))
         .child(div().flex_1())
         .child(tool(
             "status-fit-width",

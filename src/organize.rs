@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::view::use_theme;
 use pdfcraft_engine::{Edit, FieldConflicts};
 use ripplet::gpui::{Bounds, FontWeight, MouseButton, Pixels, ScrollEvent, Window, canvas, fill, px};
 use ripplet::prelude::*;

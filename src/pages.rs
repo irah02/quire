@@ -2,9 +2,17 @@
 //! pool, cached on the GPU.
 //!
 //! Each frame, every view that shows pages (the page view, thumbnails, the
-//! organizer) asks for the images it needs with [`want`] and paints whatever
-//! is ready with [`best`], which falls back to the same page at another zoom
-//! while the exact one renders, so zooming never flashes blank pages.
+//! organizer) asks for the images it needs with [`want_at`] / [`paint_page`]
+//! and paints whatever is ready with [`best`], which falls back to the same
+//! page at another zoom while the exact one renders, so zooming never flashes
+//! blank pages.
+//!
+//! Deep zoom is tiled: when a whole page would exceed [`MAX_PIXELS`] (or the
+//! engine's side limit), only the tiles intersecting the visible part of the
+//! page are requested, using [`RenderRequest::tile`], and painted sharp at
+//! the exact device resolution. View rotation is applied to the rendered
+//! pixels before they enter the cache, so cache keys include it too.
+//!
 //! [`finish`], painted last in the window, sends the frame's missing images
 //! to the engine's render pool (replacing what's queued, so pages scrolled
 //! past are never rendered) and frees images no view used for a while.
@@ -18,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pdfcraft_engine::DocId;
-use pdfcraft_render::{RenderRequest, RequestKind};
+use pdfcraft_render::{MAX_SIDE, RenderRequest, RequestKind, Tile, device_pixels};
 use ripplet::gpui::{
     BorderStyle, Bounds, Corners, Hsla, Pixels, RenderImage, Window, black, fill, outline, point, px, size,
     white,
@@ -28,21 +36,44 @@ use ripplet::prelude::*;
 
 use crate::doc::with_document;
 
-/// The most pixels one page image may have (16 MP, 64 MB). Higher zooms show
-/// a smaller render scaled up.
+/// The most pixels one whole-page image may have (16 MP, 64 MB). Higher zooms
+/// are rendered as visible tiles.
 pub const MAX_PIXELS: f32 = 16.0e6;
+/// The edge in device pixels of a deep-zoom tile.
+const TILE: u32 = 1024;
 /// GPU memory kept for images no view used this frame.
 const SPARE_BYTES: usize = 384 << 20;
+
+/// A tile in view (rotated) device pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct TileKey {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Key {
     doc: u64,
     page: usize,
-    /// The image's width in device pixels.
-    width: u32,
-    /// The page's width in points (`f32` bits): with `width`, the exact scale.
-    pt: u32,
     look: usize,
+    /// View rotation in degrees clockwise: 0, 90, 180 or 270.
+    rotation: u16,
+    /// The whole page's raster size in the document's displayed orientation,
+    /// in device pixels at `scale`.
+    engine: (u32, u32),
+    /// Device pixels per PDF point, exact bits.
+    scale: u32,
+    /// A tile in view pixels, or `None` for the whole page.
+    tile: Option<TileKey>,
+}
+
+impl Key {
+    /// The page's raster size in view orientation (after view rotation).
+    fn view_dims(&self) -> (u32, u32) {
+        if self.rotation % 180 == 90 { (self.engine.1, self.engine.0) } else { self.engine }
+    }
 }
 
 struct Cache {
@@ -86,31 +117,118 @@ pub fn tick() -> u64 {
 /// The width in device pixels to render a `width_pt` × `height_pt` page at,
 /// for `wanted` pixels on screen: `wanted`, unless that would put the image
 /// over [`MAX_PIXELS`].
+#[allow(dead_code)]
 pub fn pixel_width(width_pt: f32, height_pt: f32, wanted: f32) -> u32 {
     let (w, h) = (width_pt.max(1.), height_pt.max(1.));
     let cap = (MAX_PIXELS * w / h).sqrt();
     wanted.min(cap).round().max(1.) as u32
 }
 
-/// Asks for `page` of `doc`, `width_pt` points wide, rendered `width` device
-/// pixels wide (from [`pixel_width`]), this frame.
-pub fn want(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) {
-    let key = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
+/// How a page raster is requested: its engine orientation size, output
+/// (view orientation) size, scale and whether it must be tiled.
+#[derive(Clone, Copy, Debug)]
+struct Geometry {
+    rotation: u16,
+    engine: (u32, u32),
+    output: (u32, u32),
+    scale: f32,
+    tiled: bool,
+}
+
+/// Geometry of a page shown `wanted_w` device pixels wide in view orientation.
+fn geometry(size_pt: (f32, f32), rotation: u16, wanted_w: f32) -> Geometry {
+    let rotation = (rotation % 360 / 90) * 90;
+    let (pw, ph) = (size_pt.0.max(1.), size_pt.1.max(1.));
+    let (dw, _) = if rotation % 180 == 90 { (ph, pw) } else { (pw, ph) };
+    let scale = (wanted_w / dw).max(f32::MIN_POSITIVE);
+    let ew = device_pixels(pw, scale);
+    let eh = device_pixels(ph, scale);
+    let output = if rotation % 180 == 90 { (eh, ew) } else { (ew, eh) };
+    let tiled = f64::from(output.0) * f64::from(output.1) > f64::from(MAX_PIXELS)
+        || u64::from(output.0.max(output.1)) > MAX_SIDE as u64;
+    Geometry { rotation, engine: (ew, eh), output, scale, tiled }
+}
+
+fn want_key(key: Key) {
     CACHE.with(|c| c.borrow_mut().images.want(key));
 }
 
-/// The image to paint for `page`: the one `width` pixels wide if it's
+fn get_key(key: &Key) -> Option<Arc<RenderImage>> {
+    CACHE.with(|c| c.borrow_mut().images.get(key))
+}
+
+/// Asks for the whole-page image of `page` shown `screen` logical pixels
+/// wide at `rotation`, this frame. Tiled pages request nothing here: only
+/// the visible tiles are requested when the page is painted.
+pub fn want_at(
+    doc: DocId,
+    look: usize,
+    page: usize,
+    size_pt: (f32, f32),
+    screen: (f32, f32),
+    rotation: u16,
+    device: f32,
+) {
+    let wanted = (screen.0 * device).round().max(1.);
+    let g = geometry(size_pt, rotation, wanted);
+    if g.tiled {
+        return;
+    }
+    want_key(Key {
+        doc: doc.0,
+        page,
+        look,
+        rotation: g.rotation,
+        engine: g.engine,
+        scale: g.scale.to_bits(),
+        tile: None,
+    });
+}
+
+/// The whole-page image to paint for `page`: the one at `key`'s size if it's
 /// ready, otherwise the same page at the nearest other size (larger
 /// preferred), if any. Marks what it returns as used this frame.
-pub fn best(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) -> Option<Arc<RenderImage>> {
-    let exact = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
+fn best(key: &Key) -> Option<Arc<RenderImage>> {
+    let target_w = key.view_dims().0;
+    let probe = *key;
     CACHE.with(|c| {
-        c.borrow_mut().images.get_or_nearest(&exact, |k| {
-            // The same page as it looks now; the closest size, larger first.
-            (k.doc == doc.0 && k.page == page && k.look == look).then(|| {
-                let d = u64::from(k.width.abs_diff(width)) * 2;
-                if k.width >= width { d } else { d + 1 }
-            })
+        c.borrow_mut().images.get_or_nearest(key, |k| {
+            // The same page as it looks now, same orientation, whole page;
+            // the closest size, larger first.
+            if k.doc != probe.doc
+                || k.page != probe.page
+                || k.look != probe.look
+                || k.rotation != probe.rotation
+                || k.tile.is_some()
+            {
+                return None;
+            }
+            let w = k.view_dims().0;
+            let d = u64::from(w.abs_diff(target_w)) * 2;
+            Some(if w >= target_w { d } else { d + 1 })
+        })
+    })
+}
+
+/// A cached whole-page image at any zoom for a page being shown as tiles; a
+/// stand-in while the sharp tiles render, never requested itself. Marks it
+/// used this frame.
+fn best_whole(key: &Key) -> Option<Arc<RenderImage>> {
+    let target_w = key.view_dims().0;
+    let probe = *key;
+    CACHE.with(|c| {
+        c.borrow_mut().images.get_or_nearest(&Key { tile: None, ..probe }, |k| {
+            if k.doc != probe.doc
+                || k.page != probe.page
+                || k.look != probe.look
+                || k.rotation != probe.rotation
+                || k.tile.is_some()
+            {
+                return None;
+            }
+            let w = k.view_dims().0;
+            let d = u64::from(w.abs_diff(target_w)) * 2;
+            Some(if w >= target_w { d } else { d + 1 })
         })
     })
 }
@@ -152,16 +270,77 @@ fn end_frame(window: &mut Window) {
     }
 }
 
+/// Maps a tile in view (rotated) pixels to the engine's unrotated tile.
+fn view_tile_to_engine(view: TileKey, engine: (u32, u32), rotation: u16) -> Tile {
+    let (ew, eh) = engine;
+    let (x, y, w, h) = match rotation % 360 {
+        90 => (view.y, eh.saturating_sub(view.x + view.w), view.h, view.w),
+        180 => (ew.saturating_sub(view.x + view.w), eh.saturating_sub(view.y + view.h), view.w, view.h),
+        270 => (ew.saturating_sub(view.y + view.h), view.x, view.h, view.w),
+        _ => (view.x, view.y, view.w, view.h),
+    };
+    Tile { x, y, w, h }
+}
+
 fn request(key: &Key) -> RenderRequest {
+    let tile = key.tile.map(|t| view_tile_to_engine(t, key.engine, key.rotation));
     RenderRequest {
         page: key.page,
         kind: RequestKind::Pixels,
-        tile: None,
-        // Exactly `width` pixels wide: the engine renders `ceil(pt * scale - 0.01)`.
-        scale: key.width as f32 / f32::from_bits(key.pt).max(1.),
-        // Echoed back: which size and look this render is for.
-        tag: (u64::from(key.width) << 32) | (key.look as u64 & 0xffff_ffff),
+        tile,
+        scale: f32::from_bits(key.scale),
+        // Echoed back: identifies this key (including its tile and rotation).
+        tag: ripplet::paint::key(key) & ((1u64 << 60) - 1),
         preview: false,
+    }
+}
+
+/// Rotates RGBA8 pixels clockwise by a quarter-turn multiple, returning the
+/// new dimensions and buffer.
+fn rotate_rgba(bytes: &[u8], width: u32, height: u32, rotation: u16) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (width as usize, height as usize);
+    let Some(len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else { return (0, 0, Vec::new()) };
+    if bytes.len() != len {
+        return (0, 0, Vec::new());
+    }
+    match rotation % 360 {
+        90 => {
+            let mut out = vec![0u8; len];
+            let out_w = h;
+            for y in 0..h {
+                for x in 0..w {
+                    let src = (y * w + x) * 4;
+                    let nx = h - 1 - y;
+                    let ny = x;
+                    let dst = (ny * out_w + nx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&bytes[src..src + 4]);
+                }
+            }
+            (height, width, out)
+        }
+        180 => {
+            let mut out = vec![0u8; len];
+            for (dst, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(bytes.as_chunks::<4>().0.iter().rev())
+            {
+                dst.copy_from_slice(&src[..]);
+            }
+            (width, height, out)
+        }
+        270 => {
+            let mut out = vec![0u8; len];
+            let out_w = h;
+            for y in 0..h {
+                for x in 0..w {
+                    let src = (y * w + x) * 4;
+                    let nx = y;
+                    let ny = w - 1 - x;
+                    let dst = (ny * out_w + nx) * 4;
+                    out[dst..dst + 4].copy_from_slice(&bytes[src..src + 4]);
+                }
+            }
+            (height, width, out)
+        }
+        _ => (width, height, bytes.to_vec()),
     }
 }
 
@@ -178,13 +357,15 @@ async fn poll() {
                     with_document(doc, |d| std::iter::from_fn(|| d.renderer.try_recv()).collect::<Vec<_>>())
                         .unwrap_or_default();
                 for page in finished {
-                    let tag = page.request.tag;
                     let Some(key) = c.queued.get(&doc).and_then(|q| {
                         q.iter()
                             .find(|k| {
-                                k.page == page.request.page
-                                    && u64::from(k.width) == tag >> 32
-                                    && (k.look as u64 & 0xffff_ffff) == tag & 0xffff_ffff
+                                let req = request(k);
+                                req.page == page.request.page
+                                    && req.tile == page.request.tile
+                                    && req.kind == page.request.kind
+                                    && req.scale.to_bits() == page.request.scale.to_bits()
+                                    && req.tag == page.request.tag
                             })
                             .copied()
                     }) else {
@@ -198,8 +379,15 @@ async fn poll() {
                         c.failed.insert(key);
                         continue;
                     }
-                    let bytes: &[u8] = page.rgba.as_ref();
-                    let Some(buffer) = PixelBuffer::from_rgba(page.width, page.height, bytes.to_vec()) else {
+                    let (out_w, out_h, rgba) =
+                        rotate_rgba(page.rgba.as_ref(), page.width, page.height, key.rotation);
+                    if let Some(tile) = key.tile
+                        && (out_w != tile.w || out_h != tile.h)
+                    {
+                        c.failed.insert(key);
+                        continue;
+                    }
+                    let Some(buffer) = PixelBuffer::from_rgba(out_w, out_h, rgba) else {
                         c.failed.insert(key);
                         continue;
                     };
@@ -237,33 +425,111 @@ pub fn paint_page(
     edge: Hsla,
     shadow: bool,
 ) -> Bounds<Pixels> {
+    paint_page_rotated(window, doc, look, page, size_pt, bounds, edge, shadow, 0)
+}
+
+/// Like [`paint_page`], with the view rotated clockwise by `rotation` degrees
+/// (0, 90, 180 or 270). A page too large for one image is drawn as visible
+/// tiles instead. Returns where the page was painted.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_page_rotated(
+    window: &mut Window,
+    doc: DocId,
+    look: usize,
+    page: usize,
+    size_pt: (f32, f32),
+    bounds: Bounds<Pixels>,
+    edge: Hsla,
+    shadow: bool,
+    rotation: u16,
+) -> Bounds<Pixels> {
     let device = window.scale_factor();
+    let wanted = (f32::from(bounds.size.width) * device).round().max(1.);
+    let g = geometry(size_pt, rotation, wanted);
     let x = (f32::from(bounds.origin.x) * device).round();
     let y = (f32::from(bounds.origin.y) * device).round();
-    let wanted = (f32::from(bounds.size.width) * device).round().max(1.);
-    let width = pixel_width(size_pt.0, size_pt.1, wanted);
-    // The height the engine will render at that width, so paper and image agree.
-    let height = if width as f32 == wanted {
-        pdfcraft_render::device_pixels(size_pt.1, width as f32 / size_pt.0.max(1.)) as f32
-    } else {
-        // Capped: the image is scaled up to fill the page anyway.
-        (f32::from(bounds.size.height) * device).round().max(1.)
-    };
-    let rect =
-        Bounds::new(point(px(x / device), px(y / device)), size(px(wanted / device), px(height / device)));
-    want(doc, look, page, size_pt.0, width);
+    let rect = Bounds::new(
+        point(px(x / device), px(y / device)),
+        size(px(g.output.0 as f32 / device), px(g.output.1 as f32 / device)),
+    );
     if shadow {
         for (spread, alpha) in [(6., 0.04), (3., 0.06), (1., 0.10)] {
             window.paint_quad(fill(rect.dilate(px(spread)), Hsla { a: alpha, ..black() }));
         }
     }
     window.paint_quad(fill(rect, white()));
-    if let Some(image) = best(doc, look, page, size_pt.0, width) {
-        let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+    let whole = Key {
+        doc: doc.0,
+        page,
+        look,
+        rotation: g.rotation,
+        engine: g.engine,
+        scale: g.scale.to_bits(),
+        tile: None,
+    };
+    if g.tiled {
+        if let Some(image) = best_whole(&whole) {
+            let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+        }
+        paint_tiles(window, whole, g, rect, (x, y), device);
+    } else {
+        want_key(whole);
+        if let Some(image) = best(&whole) {
+            let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+        }
     }
     // A hairline edge, drawn over the image so light pages stand out.
     window.paint_quad(outline(rect, edge, BorderStyle::Solid).border_widths(px(1. / device)));
     rect
+}
+
+/// Requests and paints the visible tiles of a deep-zoom page: only the part
+/// of `rect` inside the window's content mask. The page's top-left corner is
+/// at `origin` in device pixels.
+fn paint_tiles(
+    window: &mut Window,
+    whole: Key,
+    g: Geometry,
+    rect: Bounds<Pixels>,
+    origin: (f32, f32),
+    device: f32,
+) {
+    let mask = window.content_mask().bounds;
+    let visible = rect.intersect(&mask);
+    if f32::from(visible.size.width) <= 0. || f32::from(visible.size.height) <= 0. {
+        return;
+    }
+    let (ow, oh) = (g.output.0 as f32, g.output.1 as f32);
+    let left = f32::from(visible.origin.x) * device - origin.0;
+    let top = f32::from(visible.origin.y) * device - origin.1;
+    let right = f32::from(visible.origin.x + visible.size.width) * device - origin.0;
+    let bottom = f32::from(visible.origin.y + visible.size.height) * device - origin.1;
+    let vx0 = left.floor().clamp(0., ow) as u32;
+    let vy0 = top.floor().clamp(0., oh) as u32;
+    let vx1 = right.ceil().clamp(0., ow) as u32;
+    let vy1 = bottom.ceil().clamp(0., oh) as u32;
+    let mut ty = (vy0 / TILE) * TILE;
+    while ty < vy1 {
+        let th = TILE.min(g.output.1.saturating_sub(ty));
+        let mut tx = (vx0 / TILE) * TILE;
+        while tx < vx1 {
+            let tw = TILE.min(g.output.0.saturating_sub(tx));
+            if tw == 0 || th == 0 {
+                break;
+            }
+            let key = Key { tile: Some(TileKey { x: tx, y: ty, w: tw, h: th }), ..whole };
+            want_key(key);
+            if let Some(image) = get_key(&key) {
+                let bx = (origin.0 + tx as f32) / device;
+                let by = (origin.1 + ty as f32) / device;
+                let tile_rect =
+                    Bounds::new(point(px(bx), px(by)), size(px(tw as f32 / device), px(th as f32 / device)));
+                let _ = window.paint_image(tile_rect, tile_rect, Corners::default(), image, 0, false);
+            }
+            tx += TILE;
+        }
+        ty += TILE;
+    }
 }
 
 /// Drops a closed document's images (freed at the end of the next frame).
@@ -284,4 +550,40 @@ pub fn stats() -> (usize, usize, u64) {
         let (count, bytes) = c.images.usage();
         (count, bytes, c.rendered)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotating_pixels_matches_quarter_turns() {
+        // 2x1: red, green pixels.
+        let rgba = [255, 0, 0, 255, 0, 255, 0, 255];
+        let (w, h, out) = rotate_rgba(&rgba, 2, 1, 90);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(&out[0..4], &[255, 0, 0, 255], "red ends on top");
+        assert_eq!(&out[4..8], &[0, 255, 0, 255], "green ends below");
+        let (w, h, out) = rotate_rgba(&rgba, 2, 1, 180);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&out[0..4], &[0, 255, 0, 255]);
+        let (w, h, out) = rotate_rgba(&rgba, 2, 1, 270);
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(&out[0..4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn view_tiles_map_back_to_engine_tiles() {
+        let engine = (2000, 3000);
+        for rotation in [0u16, 90, 180, 270] {
+            let (vw, vh) = if rotation % 180 == 90 { (engine.1, engine.0) } else { engine };
+            let view = TileKey { x: 100, y: 200, w: 300, h: 400 };
+            let tile = view_tile_to_engine(view, engine, rotation);
+            assert!(tile.x + tile.w <= engine.0, "rotation {rotation}: x fits");
+            assert!(tile.y + tile.h <= engine.1, "rotation {rotation}: y fits");
+            let rotated = if rotation % 180 == 90 { (tile.h, tile.w) } else { (tile.w, tile.h) };
+            assert_eq!(rotated, (view.w, view.h), "rotation {rotation}: rotated tile size");
+            assert!(view.x + view.w <= vw && view.y + view.h <= vh);
+        }
+    }
 }

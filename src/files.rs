@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::view::use_theme;
 use pdfcraft_engine::SplitBy;
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;

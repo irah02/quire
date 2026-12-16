@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::view::use_theme;
 use pdfcraft_engine::DocId;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};

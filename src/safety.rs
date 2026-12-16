@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use crate::view::use_theme;
 use pdfcraft_engine::DocId;
 use ripplet::dialogs;
 use ripplet::gpui::AsyncApp;

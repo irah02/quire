@@ -1,10 +1,12 @@
-//! The page view: every page in one continuous, zoomable column.
+//! The page view: pages laid out continuously, one at a time, or as facing
+//! two-up spreads, at a zoom and a view-only rotation.
 //!
 //! It is one canvas element, painted directly: no element per page, so a
 //! thousand-page document costs the same per frame as a one-page one. Only
 //! the pages in (or near) view are requested from the renderer, at the
 //! view's exact device resolution; until a render arrives, the page shows
-//! the nearest render it has, scaled.
+//! the nearest render it has, scaled. Pages too large for one image are
+//! painted from visible tiles.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,8 +19,9 @@ use ripplet::prelude::*;
 
 use crate::doc::{Doc, Fit, PageInfo};
 use crate::pages;
+use crate::view::{self, ViewLayout, ViewMode, use_theme};
 
-/// Space around the column, and between pages.
+/// Space around the pages, and between pages and rows.
 const PAD: f32 = 28.;
 const GAP: f32 = 18.;
 pub const MIN_ZOOM: f32 = 0.1;
@@ -29,6 +32,38 @@ pub const ZOOM_STEPS: &[f32] = &[
     16.0,
 ];
 
+/// A page's size in points after the view's rotation (a quarter turn swaps
+/// its sides).
+pub fn displayed_size(page: &PageInfo, rotation: u16) -> (f32, f32) {
+    let (w, h) = (page.width.max(1.), page.height.max(1.));
+    if rotation % 180 == 90 { (h, w) } else { (w, h) }
+}
+
+/// The visual rows of a layout: one page each, or facing pairs. With the
+/// cover option the first page is alone, followed by (1, 2), (3, 4)…
+fn page_rows(count: usize, view: &ViewLayout) -> Vec<(usize, usize)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    match view.mode {
+        ViewMode::Continuous | ViewMode::SinglePage => (0..count).map(|i| (i, i + 1)).collect(),
+        ViewMode::TwoUp => {
+            let mut rows = Vec::new();
+            let mut i = 0;
+            if view.cover {
+                rows.push((0, 1));
+                i = 1;
+            }
+            while i < count {
+                let end = (i + 2).min(count);
+                rows.push((i, end));
+                i = end;
+            }
+            rows
+        }
+    }
+}
+
 /// Where each page goes at a zoom, in content coordinates (logical pixels).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
@@ -37,38 +72,236 @@ pub struct Layout {
     pub content: (f32, f32),
     /// Each page's rectangle: x, y, width, height.
     pub rects: Vec<[f32; 4]>,
+    /// Page ranges of the visual rows, in reading order.
+    pub rows: Vec<(usize, usize)>,
+    /// Vertical extent (top, bottom) of each row in content coordinates.
+    pub row_bounds: Vec<(f32, f32)>,
+    /// Scroll offset that brings each row to the top of the view.
+    pub row_scroll: Vec<f32>,
+    pub mode: ViewMode,
+    /// Whether the layout scrolls continuously.
+    pub continuous: bool,
+    /// Two-up view: the cover page is alone.
+    pub cover: bool,
+    /// View-only rotation in degrees clockwise.
+    pub rotation: u16,
 }
 
 impl Layout {
+    /// The continuous, unrotated layout Quire has always used.
+    #[allow(dead_code)]
     pub fn new(pages: &[PageInfo], zoom: f32, viewport: (f32, f32)) -> Layout {
-        let widest = pages.iter().map(|p| p.width).fold(0f32, f32::max) * zoom;
-        let content_w = (widest + 2. * PAD).max(viewport.0);
-        let mut y = PAD;
-        let rects = pages
-            .iter()
-            .map(|p| {
-                let (w, h) = (p.width * zoom, p.height * zoom);
-                let r = [(content_w - w) / 2., y, w, h];
-                y += h + GAP;
-                r
-            })
-            .collect();
-        let content_h = (y - GAP + PAD).max(viewport.1);
-        Layout { zoom, viewport, content: (content_w, content_h), rects }
+        Layout::new_with(pages, zoom, viewport, ViewLayout::default())
     }
 
-    /// The zoom a fit mode comes to for this view.
+    /// Lays out `pages` for the chosen view mode, cover option and rotation.
+    pub fn new_with(pages: &[PageInfo], zoom: f32, viewport: (f32, f32), view: ViewLayout) -> Layout {
+        let (vw, vh) = (viewport.0.max(0.), viewport.1.max(0.));
+        let rotation = view::normalize_rotation(view.rotation);
+        let mode = view.mode;
+        let continuous = match mode {
+            ViewMode::Continuous => true,
+            ViewMode::SinglePage => false,
+            ViewMode::TwoUp => view.two_up_continuous,
+        };
+        let rows = page_rows(pages.len(), &view);
+        let dims: Vec<(f32, f32)> = pages
+            .iter()
+            .map(|p| {
+                let (w, h) = displayed_size(p, rotation);
+                (w * zoom, h * zoom)
+            })
+            .collect();
+        let widest = dims.iter().map(|d| d.0).fold(0f32, f32::max);
+        let max_row_w = rows
+            .iter()
+            .map(|&(start, end)| {
+                dims[start..end].iter().map(|d| d.0).sum::<f32>()
+                    + GAP * (end - start).saturating_sub(1) as f32
+            })
+            .fold(0f32, f32::max);
+        let content_w = if mode == ViewMode::TwoUp {
+            (max_row_w + 2. * PAD).max(vw)
+        } else {
+            (widest + 2. * PAD).max(vw)
+        };
+        let mut rects = vec![[0f32; 4]; pages.len()];
+        let mut row_bounds = Vec::with_capacity(rows.len());
+        let mut row_scroll = Vec::with_capacity(rows.len());
+        let content_h;
+        match mode {
+            ViewMode::Continuous => {
+                let mut y = PAD;
+                for (i, (w, h)) in dims.iter().copied().enumerate() {
+                    rects[i] = [(content_w - w) / 2., y, w, h];
+                    row_bounds.push((y, y + h));
+                    row_scroll.push(y - PAD / 2.);
+                    y += h + GAP;
+                }
+                content_h = if pages.is_empty() { vh } else { (y - GAP + PAD).max(vh) };
+            }
+            ViewMode::SinglePage => {
+                let mut slot_top = 0f32;
+                for &(start, _end) in &rows {
+                    let i = start;
+                    let (w, h) = dims[i];
+                    let fits = h + 2. * PAD <= vh;
+                    let slot_h = if fits { vh } else { h + 2. * PAD };
+                    let base_y = if fits { slot_top + (vh - h) / 2. } else { slot_top + PAD };
+                    rects[i] = [(content_w - w) / 2., base_y, w, h];
+                    row_bounds.push((slot_top, slot_top + slot_h));
+                    row_scroll.push(slot_top);
+                    slot_top += slot_h;
+                }
+                content_h = slot_top.max(vh);
+            }
+            ViewMode::TwoUp => {
+                let paged = !view.two_up_continuous;
+                if paged {
+                    let mut slot_top = 0f32;
+                    for (row_idx, &(start, end)) in rows.iter().enumerate() {
+                        let row: Vec<usize> = (start..end).collect();
+                        let row_w = row.iter().map(|&i| dims[i].0).sum::<f32>()
+                            + GAP * row.len().saturating_sub(1) as f32;
+                        let row_h = row.iter().map(|&i| dims[i].1).fold(0f32, f32::max);
+                        let fits = row_h + 2. * PAD <= vh;
+                        let slot_h = if fits { vh } else { row_h + 2. * PAD };
+                        let base_y = if fits { slot_top + (vh - row_h) / 2. } else { slot_top + PAD };
+                        let start_x = if view.cover && row_idx == 0 && rows.len() > 1 {
+                            (content_w - PAD - row_w).max(PAD)
+                        } else {
+                            ((content_w - row_w) / 2.).max(PAD)
+                        };
+                        let mut x = start_x;
+                        for &i in &row {
+                            let (w, h) = dims[i];
+                            rects[i] = [x, base_y + (row_h - h) / 2., w, h];
+                            x += w + GAP;
+                        }
+                        row_bounds.push((slot_top, slot_top + slot_h));
+                        row_scroll.push(slot_top);
+                        slot_top += slot_h;
+                    }
+                    content_h = slot_top.max(vh);
+                } else {
+                    let mut y = PAD;
+                    for (row_idx, &(start, end)) in rows.iter().enumerate() {
+                        let row: Vec<usize> = (start..end).collect();
+                        let row_w = row.iter().map(|&i| dims[i].0).sum::<f32>()
+                            + GAP * row.len().saturating_sub(1) as f32;
+                        let row_h = row.iter().map(|&i| dims[i].1).fold(0f32, f32::max);
+                        let start_x = if view.cover && row_idx == 0 && rows.len() > 1 {
+                            (content_w - PAD - row_w).max(PAD)
+                        } else {
+                            ((content_w - row_w) / 2.).max(PAD)
+                        };
+                        let mut x = start_x;
+                        for &i in &row {
+                            let (w, h) = dims[i];
+                            rects[i] = [x, y + (row_h - h) / 2., w, h];
+                            x += w + GAP;
+                        }
+                        row_bounds.push((y, y + row_h));
+                        row_scroll.push(y - PAD / 2.);
+                        y += row_h + GAP;
+                    }
+                    content_h = if pages.is_empty() { vh } else { (y - GAP + PAD).max(vh) };
+                }
+            }
+        }
+        let mut layout = Layout {
+            zoom,
+            viewport: (vw, vh),
+            content: (content_w, content_h),
+            rects,
+            rows,
+            row_bounds,
+            row_scroll,
+            mode,
+            continuous,
+            cover: view.cover,
+            rotation,
+        };
+        let max_y = layout.max_scroll().1;
+        for scroll in &mut layout.row_scroll {
+            *scroll = scroll.clamp(0., max_y);
+        }
+        layout
+    }
+
+    /// The layout choices this layout was built with.
+    pub fn view_layout(&self) -> ViewLayout {
+        ViewLayout {
+            mode: self.mode,
+            two_up_continuous: self.continuous,
+            cover: self.cover,
+            rotation: self.rotation,
+        }
+    }
+
+    /// The zoom a fit mode comes to for the continuous, unrotated view.
+    #[allow(dead_code)]
     pub fn zoom_for(fit: Fit, pages: &[PageInfo], current: usize, viewport: (f32, f32)) -> f32 {
-        let widest = pages.iter().map(|p| p.width).fold(1f32, f32::max);
-        let by_width = (viewport.0 - 2. * PAD) / widest;
+        Layout::zoom_for_view(fit, pages, current, viewport, &ViewLayout::default())
+    }
+
+    /// The zoom a fit mode comes to for this view, respecting two-up rows
+    /// and the view rotation.
+    pub fn zoom_for_view(
+        fit: Fit,
+        pages: &[PageInfo],
+        current: usize,
+        viewport: (f32, f32),
+        view: &ViewLayout,
+    ) -> f32 {
+        let rotation = view::normalize_rotation(view.rotation);
+        let dims: Vec<(f32, f32)> = pages.iter().map(|p| displayed_size(p, rotation)).collect();
+        let rows = page_rows(pages.len(), view);
         let zoom = match fit {
             Fit::Zoom(z) => z,
-            Fit::Width => by_width,
-            Fit::Page => {
-                let page = pages.get(current).or(pages.first());
-                let (w, h) = page.map_or((612., 792.), |p| (p.width, p.height));
-                ((viewport.0 - 2. * PAD) / w).min((viewport.1 - 2. * PAD) / h)
-            }
+            Fit::Width => match view.mode {
+                ViewMode::TwoUp => {
+                    let mut min = f32::INFINITY;
+                    for &(start, end) in &rows {
+                        let n = (end - start).max(1) as f32;
+                        let sum_w: f32 = dims[start..end].iter().map(|d| d.0).sum::<f32>().max(1.);
+                        let avail = (viewport.0 - 2. * PAD - GAP * (n - 1.)).max(1.);
+                        min = min.min(avail / sum_w);
+                    }
+                    if min.is_finite() { min } else { 1. }
+                }
+                _ => {
+                    let widest = dims.iter().map(|d| d.0).fold(1f32, f32::max);
+                    (viewport.0 - 2. * PAD) / widest
+                }
+            },
+            Fit::Page => match view.mode {
+                ViewMode::TwoUp => {
+                    let current = current.min(pages.len().saturating_sub(1));
+                    let range = rows
+                        .iter()
+                        .copied()
+                        .find(|(start, end)| current >= *start && current < *end)
+                        .or_else(|| rows.first().copied());
+                    match range {
+                        Some((start, end)) if start < end => {
+                            let n = (end - start) as f32;
+                            let sum_w: f32 = dims[start..end].iter().map(|d| d.0).sum::<f32>().max(1.);
+                            let max_h: f32 =
+                                dims[start..end].iter().map(|d| d.1).fold(0f32, f32::max).max(1.);
+                            let by_w = (viewport.0 - 2. * PAD - GAP * (n - 1.)).max(1.) / sum_w;
+                            let by_h = (viewport.1 - 2. * PAD).max(1.) / max_h;
+                            by_w.min(by_h)
+                        }
+                        _ => 1.,
+                    }
+                }
+                _ => {
+                    let page = pages.get(current).or(pages.first());
+                    let (w, h) = page.map_or((612., 792.), |p| displayed_size(p, rotation));
+                    ((viewport.0 - 2. * PAD) / w).min((viewport.1 - 2. * PAD) / h)
+                }
+            },
         };
         zoom.clamp(MIN_ZOOM, MAX_ZOOM)
     }
@@ -78,17 +311,63 @@ impl Layout {
         ((self.content.0 - self.viewport.0).max(0.), (self.content.1 - self.viewport.1).max(0.))
     }
 
-    /// The page under the middle of the view at this scroll.
-    pub fn page_at(&self, scroll_y: f32) -> usize {
-        let middle = scroll_y + self.viewport.1 / 2.;
-        let i = self.rects.partition_point(|r| r[1] + r[3] + GAP / 2. < middle);
-        i.min(self.rects.len().saturating_sub(1))
+    /// The visual row containing `page`.
+    pub fn row_of(&self, page: usize) -> usize {
+        if self.rows.is_empty() {
+            return 0;
+        }
+        let page = page.min(self.rects.len().saturating_sub(1));
+        self.rows.iter().position(|(start, end)| page >= *start && page < *end).unwrap_or(self.rows.len() - 1)
     }
 
-    /// The scroll that puts the top of `page` near the top of the view.
+    /// The page under the middle of the view at this scroll: the first page
+    /// of the row for two-up spreads.
+    pub fn page_at(&self, scroll_y: f32) -> usize {
+        if self.rows.is_empty() {
+            return 0;
+        }
+        let middle = scroll_y + self.viewport.1 / 2.;
+        if self.mode == ViewMode::SinglePage || (self.mode == ViewMode::TwoUp && !self.continuous) {
+            let row = self
+                .row_bounds
+                .iter()
+                .position(|(top, bottom)| middle >= *top && middle < *bottom)
+                .unwrap_or_else(|| {
+                    self.row_bounds.partition_point(|(_, bottom)| *bottom <= middle).min(self.rows.len() - 1)
+                });
+            return self.rows.get(row).map_or(0, |r| r.0);
+        }
+        let row = self.row_bounds.partition_point(|(_, bottom)| *bottom + GAP / 2. < middle);
+        let row = row.min(self.rows.len() - 1);
+        self.rows.get(row).map_or(0, |r| r.0)
+    }
+
+    /// The page at a point in content coordinates, if any (two-up aware).
+    pub fn page_at_point(&self, x: f32, y: f32) -> Option<usize> {
+        self.rects.iter().position(|r| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
+    }
+
+    /// The scroll that puts the top of `page` (its whole row in two-up near
+    /// the top of the view; the exact row slot when paged).
     pub fn scroll_to(&self, page: usize) -> f32 {
-        let y = self.rects.get(page).map_or(0., |r| r[1] - PAD / 2.);
-        y.clamp(0., self.max_scroll().1)
+        let row = self.row_of(page);
+        let max = self.max_scroll().1;
+        let target = self
+            .row_scroll
+            .get(row)
+            .copied()
+            .unwrap_or_else(|| self.rects.get(page).map_or(0., |r| r[1] - PAD / 2.));
+        target.clamp(0., max)
+    }
+
+    /// The first page of the next (`forward`) or previous row from `current`.
+    pub fn step(&self, current: usize, forward: bool) -> usize {
+        if self.rows.is_empty() {
+            return 0;
+        }
+        let row = self.row_of(current);
+        let next = if forward { (row + 1).min(self.rows.len() - 1) } else { row.saturating_sub(1) };
+        self.rows.get(next).map_or(0, |r| r.0)
     }
 }
 
@@ -115,28 +394,106 @@ pub fn show_page(doc: Doc, page: usize) {
     }
 }
 
+/// The page the next or previous page command should show, stepping by a
+/// whole row in two-up view and by a page otherwise.
+pub fn step_page(doc: Doc, forward: bool) -> usize {
+    let n = doc.page_count();
+    if n == 0 {
+        return 0;
+    }
+    let current = doc.current.get_untracked().min(n - 1);
+    match layout(doc) {
+        Some(l) => l.step(current, forward),
+        None if forward => (current + 1).min(n - 1),
+        None => current.saturating_sub(1),
+    }
+}
+
+/// Relays the view out after a mode, rotation, cover or fit change, keeping
+/// the current page in view. Updates the cached layout, zoom and scroll
+/// immediately so commands run in sequence see the new geometry.
+pub fn layout_changed(doc: Doc) {
+    let current = doc.current.get_untracked();
+    let Some(old) = layout(doc) else {
+        doc.go_to.set(Some(current));
+        return;
+    };
+    let (vw, vh) = old.viewport;
+    if vw <= 0. || vh <= 0. {
+        doc.go_to.set(Some(current));
+        return;
+    }
+    let pages = doc.pages.get_untracked();
+    let view = view::layout_untracked();
+    let fit = doc.fit.get_untracked();
+    let zoom = Layout::zoom_for_view(fit, &pages, current, (vw, vh), &view);
+    let layout = Layout::new_with(&pages, zoom, (vw, vh), view);
+    let page = current.min(layout.rects.len().saturating_sub(1));
+    let max = layout.max_scroll();
+    let (sx, _) = doc.scroll.get_untracked();
+    let sy = layout.scroll_to(page);
+    LAYOUTS.with(|l| l.borrow_mut().insert(doc.id, layout));
+    untrack(|| {
+        doc.go_to.set(None);
+        doc.zoom.set(zoom);
+        doc.scroll.set((sx.clamp(0., max.0), sy));
+    });
+}
+
 /// Zooms to `zoom`, keeping the content point under `anchor` (a point in the
 /// view, logical pixels) where it is.
 pub fn zoom_to(doc: Doc, zoom: f32, anchor: Option<(f32, f32)>) {
     let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     let Some(old) = layout(doc) else {
-        doc.fit.set(Fit::Zoom(zoom));
+        untrack(|| {
+            doc.fit.set(Fit::Zoom(zoom));
+            doc.zoom.set(zoom);
+        });
         return;
     };
     let (ax, ay) = anchor.unwrap_or((old.viewport.0 / 2., old.viewport.1 / 2.));
     let (sx, sy) = doc.scroll.get_untracked();
-    // Anchor in page terms: which page, and where on it (in points).
+    // Anchor in page terms: which page (hit-tested, so two-up picks the
+    // page actually under the pointer), and where on it (in points).
     let content = (sx + ax, sy + ay);
-    let page = old.page_at(content.1 - old.viewport.1 / 2.);
+    let page = old
+        .page_at_point(content.0, content.1)
+        .unwrap_or_else(|| old.page_at(content.1 - old.viewport.1 / 2.));
     let r = old.rects.get(page).copied().unwrap_or([0., 0., 1., 1.]);
     let on_page = ((content.0 - r[0]) / old.zoom, (content.1 - r[1]) / old.zoom);
     let pages = doc.pages.get_untracked();
-    let new = Layout::new(&pages, zoom, old.viewport);
+    let new = Layout::new_with(&pages, zoom, old.viewport, old.view_layout());
     let nr = new.rects.get(page).copied().unwrap_or([0., 0., 1., 1.]);
     let target = (nr[0] + on_page.0 * zoom - ax, nr[1] + on_page.1 * zoom - ay);
     let max = new.max_scroll();
-    doc.fit.set(Fit::Zoom(zoom));
-    doc.scroll.set((target.0.clamp(0., max.0), target.1.clamp(0., max.1)));
+    let scroll = (target.0.clamp(0., max.0), target.1.clamp(0., max.1));
+    LAYOUTS.with(|l| l.borrow_mut().insert(doc.id, new));
+    untrack(|| {
+        doc.fit.set(Fit::Zoom(zoom));
+        doc.zoom.set(zoom);
+        doc.scroll.set(scroll);
+    });
+}
+
+/// Maps a point in page points (document displayed orientation, top-left
+/// origin) into view points after the view rotation (clockwise).
+fn rotate_point(x: f32, y: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32, f32) {
+    match rotation % 360 {
+        90 => (page_h - y, x),
+        180 => (page_w - x, page_h - y),
+        270 => (y, page_w - x),
+        _ => (x, y),
+    }
+}
+
+/// Maps a rectangle in page points into the rotated view's page points.
+fn rotate_rect(rect: [f32; 4], page_w: f32, page_h: f32, rotation: u16) -> [f32; 4] {
+    if rotation.is_multiple_of(360) {
+        return rect;
+    }
+    let (x0, y0) = rotate_point(rect[0], rect[1], page_w, page_h, rotation);
+    let (x1, y1) = rotate_point(rect[2], rect[3], page_w, page_h, rotation);
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
 /// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
@@ -147,9 +504,15 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
         return;
     };
     let Some(r) = l.rects.get(page).copied() else { return };
+    let rect = doc
+        .pages
+        .with_untracked(|pages| {
+            pages.get(page).map(|p| rotate_rect(rect_in_points, p.width, p.height, l.rotation))
+        })
+        .unwrap_or(rect_in_points);
     let zoom = l.zoom;
-    let (x0, y0) = (r[0] + rect_in_points[0] * zoom, r[1] + rect_in_points[1] * zoom);
-    let (x1, y1) = (r[0] + rect_in_points[2] * zoom, r[1] + rect_in_points[3] * zoom);
+    let (x0, y0) = (r[0] + rect[0] * zoom, r[1] + rect[1] * zoom);
+    let (x1, y1) = (r[0] + rect[2] * zoom, r[1] + rect[3] * zoom);
     let (sx, sy) = doc.scroll.get_untracked();
     let (vw, vh) = l.viewport;
     let visible = x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh;
@@ -195,8 +558,9 @@ fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
     let (vw, vh) = viewport.get();
     let fit = doc.fit.get();
     let current = doc.current.get_untracked();
-    let zoom = if vw > 0. { Layout::zoom_for(fit, &pages_info, current, (vw, vh)) } else { 1. };
-    let layout = Layout::new(&pages_info, zoom, (vw, vh));
+    let view = view::layout();
+    let zoom = if vw > 0. { Layout::zoom_for_view(fit, &pages_info, current, (vw, vh), &view) } else { 1. };
+    let layout = Layout::new_with(&pages_info, zoom, (vw, vh), view);
     let max = layout.max_scroll();
     let (mut sx, mut sy) = doc.scroll.get();
     if vw > 0. {
@@ -316,19 +680,38 @@ fn paint_pages(
             }
             let info = &pages_info[i];
             if bottom < view_top || top > view_bottom {
-                // Near the view: render ahead, at the size it will be shown.
-                let width = pages::pixel_width(info.width, info.height, (r[2] * device).round());
-                pages::want(id, look, i, info.width, width);
+                // Near the view: render ahead, at the size it will be shown
+                // (whole pages only; deep-zoom tiles wait until visible).
+                pages::want_at(id, look, i, (info.width, info.height), (r[2], r[3]), layout.rotation, device);
                 continue;
             }
             let page = Bounds::new(point(px(ox + r[0]), px(oy + r[1])), size(px(r[2]), px(r[3])));
-            let painted = pages::paint_page(window, id, look, i, (info.width, info.height), page, edge, true);
-            paint_highlights(window, id, i, painted, layout.zoom);
+            let painted = pages::paint_page_rotated(
+                window,
+                id,
+                look,
+                i,
+                (info.width, info.height),
+                page,
+                edge,
+                true,
+                layout.rotation,
+            );
+            paint_highlights(window, id, i, painted, layout.zoom, layout.rotation, (info.width, info.height));
         }
     });
 }
 
-fn paint_highlights(window: &mut Window, id: DocId, page: usize, page_bounds: Bounds<Pixels>, zoom: f32) {
+#[allow(clippy::too_many_arguments)]
+fn paint_highlights(
+    window: &mut Window,
+    id: DocId,
+    page: usize,
+    page_bounds: Bounds<Pixels>,
+    zoom: f32,
+    rotation: u16,
+    page_size: (f32, f32),
+) {
     let rects = crate::find::highlights_on_page(id, page);
     if rects.is_empty() {
         return;
@@ -338,6 +721,7 @@ fn paint_highlights(window: &mut Window, id: DocId, page: usize, page_bounds: Bo
     let orange_border = hsla(0.08, 0.95, 0.55, 1.0);
     let origin = page_bounds.origin;
     for (rect, current) in rects {
+        let rect = rotate_rect(rect, page_size.0, page_size.1, rotation);
         let w = (rect[2] - rect[0]) * zoom;
         let h = (rect[3] - rect[1]) * zoom;
         if w <= 0. || h <= 0. {
@@ -380,4 +764,76 @@ fn scrollbar(doc: Doc, viewport: (f32, f32), content: (f32, f32), scroll_y: f32)
             .hover(|s| s.bg(t.muted.opacity(0.6))),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::PageInfo;
+
+    fn page(w: f32, h: f32) -> PageInfo {
+        PageInfo { width: w, height: h, label: String::new() }
+    }
+
+    const VIEW: (f32, f32) = (1000., 800.);
+
+    #[test]
+    fn two_up_rows_fit_and_cover_sits_on_the_right() {
+        let pages = vec![page(300., 400.); 5];
+        let view = ViewLayout { mode: ViewMode::TwoUp, two_up_continuous: true, cover: false, rotation: 0 };
+        let laid = Layout::new_with(&pages, 1., VIEW, view);
+        assert_eq!(laid.rows, vec![(0, 2), (2, 4), (4, 5)]);
+        assert_eq!(laid.rects[0][1], laid.rects[1][1]);
+        assert!(laid.rects[0][0] + laid.rects[0][2] < laid.rects[1][0], "gap between facing pages");
+        let y = laid.rects[0][1] + 10.;
+        let (x0, x1) = (laid.rects[0][0] + 10., laid.rects[1][0] + 10.);
+        assert_eq!(laid.page_at_point(x0, y), Some(0));
+        assert_eq!(laid.page_at_point(x1, y), Some(1));
+
+        let covered = ViewLayout { cover: true, ..view };
+        let laid = Layout::new_with(&pages, 1., VIEW, covered);
+        assert_eq!(laid.rows, vec![(0, 1), (1, 3), (3, 5)]);
+        assert!(laid.rects[0][0] > laid.content.0 / 2., "the cover is alone on the right");
+        assert_eq!(laid.rects[1][1], laid.rects[2][1], "pages 2 and 3 face each other");
+        assert_eq!(laid.page_at(laid.scroll_to(2)), 1, "spread starts at page 2");
+    }
+
+    #[test]
+    fn rotation_swaps_layout_and_fit() {
+        let pages = vec![page(300., 400.)];
+        let view = ViewLayout { rotation: 90, ..ViewLayout::default() };
+        let laid = Layout::new_with(&pages, 1., VIEW, view);
+        assert_eq!((laid.rects[0][2], laid.rects[0][3]), (400., 300.));
+        let rotated = Layout::zoom_for_view(Fit::Width, &pages, 0, (1000., 800.), &view);
+        let upright = Layout::zoom_for_view(Fit::Width, &pages, 0, (1000., 800.), &ViewLayout::default());
+        assert!(rotated < upright, "a landscape-turned page is wider");
+        let fit = Layout::zoom_for_view(Fit::Page, &pages, 0, (1000., 800.), &view);
+        assert!((400. * fit <= 1000. - 2. * PAD + 0.01) && (300. * fit <= 800. - 2. * PAD + 0.01));
+    }
+
+    #[test]
+    fn single_page_flips_one_page_at_a_time() {
+        let pages = vec![page(300., 400.), page(300., 400.), page(300., 400.)];
+        let view = ViewLayout { mode: ViewMode::SinglePage, ..ViewLayout::default() };
+        let laid = Layout::new_with(&pages, 1., VIEW, view);
+        assert_eq!(laid.page_at(laid.scroll_to(0)), 0);
+        assert_eq!(laid.page_at(laid.scroll_to(1)), 1);
+        assert_eq!(laid.step(1, true), 2);
+        assert_eq!(laid.step(1, false), 0);
+        assert_eq!(laid.page_at(laid.scroll_to(2)), 2);
+    }
+
+    #[test]
+    fn two_up_cover_fit_page_fits_the_spread() {
+        let pages = vec![page(300., 400.); 3];
+        let view = ViewLayout { mode: ViewMode::TwoUp, two_up_continuous: false, cover: true, rotation: 0 };
+        let fit = Layout::zoom_for_view(Fit::Page, &pages, 1, VIEW, &view);
+        let laid = Layout::new_with(&pages, fit, VIEW, view);
+        let top = laid.scroll_to(1);
+        for &i in &[1usize, 2] {
+            let r = laid.rects[i];
+            assert!(r[0] >= 0. && r[0] + r[2] <= VIEW.0 + 0.01);
+            assert!(r[1] >= top && r[1] + r[3] <= top + VIEW.1 + 0.01);
+        }
+    }
 }

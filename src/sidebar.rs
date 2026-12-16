@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 
+use crate::view::use_theme;
 use ripplet::gpui::{Bounds, ClickEvent, FontWeight, Pixels, Stateful, Window, canvas, fill, px};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;

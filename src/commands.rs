@@ -12,6 +12,7 @@ use crate::doc::{Doc, Fit, Workspace};
 use crate::find;
 use crate::organize;
 use crate::sidebar::{self, Sidebar};
+use crate::view::{self, ViewMode};
 use crate::viewer;
 use crate::{files, recovery, safety};
 
@@ -516,6 +517,163 @@ pub fn register(ws: Workspace, side: Sidebar) {
 
     // ---- View --------------------------------------------------------------
     command::register(
+        Command::new("view.continuous", "Continuous View")
+            .category("View")
+            .description("Show one page across, scrolling continuously")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::set_mode(ViewMode::Continuous);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.single-page", "Single Page View")
+            .category("View")
+            .description("Show one page at a time; Page Up/Down flips pages")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::set_mode(ViewMode::SinglePage);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.two-up", "Two-Up View")
+            .category("View")
+            .description(
+                "Show facing pages side by side; continuous or one spread at a time, optionally with the cover page alone",
+            )
+            .param(
+                Param::boolean("continuous", "Scroll continuously (false: one spread at a time)")
+                    .optional(),
+            )
+            .param(Param::boolean("cover", "Show the cover page alone on the right").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let continuous = args.opt::<bool>("continuous")?;
+                let cover = args.opt::<bool>("cover")?.or(args.opt::<bool>("cover_page")?);
+                let state = view::state();
+                if let Some(continuous) = continuous {
+                    state.two_up_continuous.set(continuous);
+                }
+                if let Some(cover) = cover {
+                    state.two_up_cover.set(cover);
+                }
+                view::set_mode(ViewMode::TwoUp);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.two-up-continuous", "Continuous Two-Up")
+            .category("View")
+            .description("Toggle continuous scrolling in two-up view")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                let state = view::state();
+                let on = !state.two_up_continuous.get_untracked();
+                state.two_up_continuous.set(on);
+                view::set_mode(ViewMode::TwoUp);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.two-up-cover", "Cover Page Alone")
+            .category("View")
+            .description("Show the first page alone on the right in two-up view")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                let state = view::state();
+                let on = !state.two_up_cover.get_untracked();
+                state.two_up_cover.set(on);
+                view::set_mode(ViewMode::TwoUp);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.rotate-cw", "Rotate View Clockwise")
+            .category("View")
+            .description("Rotate the view clockwise without changing the document")
+            .keys("mod-r")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::rotate_view(true);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.rotate-ccw", "Rotate View Counterclockwise")
+            .category("View")
+            .description("Rotate the view counterclockwise without changing the document")
+            .keys("mod-alt-r")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::rotate_view(false);
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.toggle-theme", "Toggle Light/Dark Theme")
+            .category("View")
+            .description("Switch between Quire's dark studio theme and its light theme")
+            .keys("mod-shift-l")
+            .run_with(move |_| {
+                view::toggle_theme();
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.full-screen", "Full Screen")
+            .category("View")
+            .description("Toggle the window's full screen")
+            .keys("f11")
+            .run_with(move |_| {
+                view::toggle_full_screen();
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.read-mode", "Read Mode")
+            .category("View")
+            .description("Hide the title bar, menus, tabs, status bar and sidebar; Esc exits")
+            .keys("mod-shift-r")
+            .run_with(move |_| {
+                view::toggle_read_mode();
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.exit-read-mode", "Exit Read Mode")
+            .category("View")
+            .description("Leave read mode")
+            .keys("escape")
+            .hide_from_palette()
+            .enabled_when(move || view::is_read_mode() && !find::is_open() && !safety::prompt_open())
+            .run_with(move |_| {
+                view::exit_read_mode();
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
         Command::new("view.organize", "Organize Pages")
             .category("View")
             .description("Show or hide the page organizer grid")
@@ -547,9 +705,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
     let fit = move |fit: Fit| {
         move || {
             if let Some(doc) = ws.doc() {
-                let page = doc.current.get_untracked();
                 doc.fit.set(fit);
-                viewer::show_page(doc, page);
+                viewer::layout_changed(doc);
             }
         }
     };
@@ -622,13 +779,21 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }
         }
     };
+    let step = move |forward: bool| {
+        move || {
+            if let Some(doc) = ws.doc() {
+                let target = viewer::step_page(doc, forward);
+                viewer::show_page(doc, target);
+            }
+        }
+    };
     command::register(
         Command::new("go.next-page", "Next Page")
             .category("Go")
             .keys("pagedown")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
-            .run(go(|c, n| (c + 1).min(n.saturating_sub(1)))),
+            .run(step(true)),
     );
     command::register(
         Command::new("go.previous-page", "Previous Page")
@@ -636,7 +801,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .keys("pageup")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
-            .run(go(|c, _| c.saturating_sub(1))),
+            .run(step(false)),
     );
     command::register(
         Command::new("go.first-page", "First Page")
@@ -688,6 +853,16 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         "selected": doc.selected.get_untracked().iter().map(|p| p + 1).collect::<Vec<_>>(),
                         "organize": doc.organize.get_untracked(),
                         "zoom_percent": (doc.zoom.get_untracked() * 100.).round(),
+                        "mode": view::layout_untracked().mode.as_str(),
+                        "layout": view::layout_untracked().mode.as_str(),
+                        "two_up": view::layout_untracked().mode == ViewMode::TwoUp,
+                        "two_up_continuous": view::layout_untracked().two_up_continuous,
+                        "two_up_cover": view::layout_untracked().cover,
+                        "rotation": view::layout_untracked().rotation,
+                        "theme": if view::state().light.get_untracked() { "light" } else { "dark" },
+                        "light": view::state().light.get_untracked(),
+                        "read_mode": view::state().read_mode.get_untracked(),
+                        "full_screen": view::state().full_screen.get_untracked(),
                         "dirty": doc.dirty.get_untracked(),
                         "can_undo": doc.undo.get_untracked(),
                         "can_redo": doc.redo.get_untracked(),

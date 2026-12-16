@@ -19,7 +19,10 @@ use std::time::Duration;
 
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{RenderRequest, RequestKind};
-use ripplet::gpui::{RenderImage, Window};
+use ripplet::gpui::{
+    BorderStyle, Bounds, Corners, Hsla, Pixels, RenderImage, Window, black, fill, outline, point, px, size,
+    white,
+};
 use ripplet::paint::PixelBuffer;
 use ripplet::prelude::*;
 
@@ -35,8 +38,10 @@ const SPARE_BYTES: usize = 384 << 20;
 struct Key {
     doc: u64,
     page: usize,
-    /// Device pixels per point, in hundredths.
-    scale: u32,
+    /// The image's width in device pixels.
+    width: u32,
+    /// The page's width in points (`f32` bits): with `width`, the exact scale.
+    pt: u32,
     look: usize,
 }
 
@@ -79,17 +84,19 @@ pub fn tick() -> u64 {
     TICK.with(|t| t.get()).map_or(0, |s| s.get())
 }
 
-/// Device pixels per point, quantised to hundredths (so tiny zoom changes
-/// reuse an image), and capped so the image stays under [`MAX_PIXELS`].
-pub fn render_scale(width_pt: f32, height_pt: f32, scale: f32) -> u32 {
-    let area = (width_pt * height_pt).max(1.);
-    let cap = (MAX_PIXELS / area).sqrt();
-    ((scale.min(cap) * 100.).round() as u32).max(1)
+/// The width in device pixels to render a `width_pt` × `height_pt` page at,
+/// for `wanted` pixels on screen: `wanted`, unless that would put the image
+/// over [`MAX_PIXELS`].
+pub fn pixel_width(width_pt: f32, height_pt: f32, wanted: f32) -> u32 {
+    let (w, h) = (width_pt.max(1.), height_pt.max(1.));
+    let cap = (MAX_PIXELS * w / h).sqrt();
+    wanted.min(cap).round().max(1.) as u32
 }
 
-/// Asks for `page` of `doc` at `scale` (from [`render_scale`]) this frame.
-pub fn want(doc: DocId, look: usize, page: usize, scale: u32) {
-    let key = Key { doc: doc.0, page, scale, look };
+/// Asks for `page` of `doc`, `width_pt` points wide, rendered `width` device
+/// pixels wide (from [`pixel_width`]), this frame.
+pub fn want(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) {
+    let key = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let list = c.wanted.entry(doc).or_default();
@@ -99,22 +106,22 @@ pub fn want(doc: DocId, look: usize, page: usize, scale: u32) {
     });
 }
 
-/// The image to paint for `page`: the one at `scale` if it's ready,
-/// otherwise the same page at the nearest other scale (sharper preferred),
-/// if any. Marks what it returns as used this frame.
-pub fn best(doc: DocId, look: usize, page: usize, scale: u32) -> Option<Arc<RenderImage>> {
+/// The image to paint for `page`: the one `width` pixels wide if it's
+/// ready, otherwise the same page at the nearest other size (larger
+/// preferred), if any. Marks what it returns as used this frame.
+pub fn best(doc: DocId, look: usize, page: usize, width_pt: f32, width: u32) -> Option<Arc<RenderImage>> {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let frame = c.frame;
-        let exact = Key { doc: doc.0, page, scale, look };
+        let exact = Key { doc: doc.0, page, width, pt: width_pt.to_bits(), look };
         let key = if c.images.contains_key(&exact) {
             exact
         } else {
             *c.images.keys().filter(|k| k.doc == doc.0 && k.page == page && k.look == look).min_by_key(
                 |k| {
-                    // Prefer the closest scale, and above over below.
-                    let d = k.scale.abs_diff(scale) as u64 * 2;
-                    if k.scale >= scale { d } else { d + 1 }
+                    // Prefer the closest size, and above over below.
+                    let d = k.width.abs_diff(width) as u64 * 2;
+                    if k.width >= width { d } else { d + 1 }
                 },
             )?
         };
@@ -122,11 +129,6 @@ pub fn best(doc: DocId, look: usize, page: usize, scale: u32) -> Option<Arc<Rend
         slot.last_used = frame;
         Some(slot.image.clone())
     })
-}
-
-/// Whether the exact image for `page` at `scale` is ready.
-pub fn ready(doc: DocId, look: usize, page: usize, scale: u32) -> bool {
-    CACHE.with(|c| c.borrow().images.contains_key(&Key { doc: doc.0, page, scale, look }))
 }
 
 /// Ends a frame: queues the missing images and frees stale ones. Paint it
@@ -192,11 +194,11 @@ fn request(key: &Key) -> RenderRequest {
         page: key.page,
         kind: RequestKind::Pixels,
         tile: None,
-        scale: key.scale as f32 / 100.,
-        // Echoed back: which scale and look this render is for.
-        tag: (u64::from(key.scale) << 32) | (key.look as u64 & 0xffff_ffff),
+        // Exactly `width` pixels wide: the engine renders `ceil(pt * scale - 0.01)`.
+        scale: key.width as f32 / f32::from_bits(key.pt).max(1.),
+        // Echoed back: which size and look this render is for.
+        tag: (u64::from(key.width) << 32) | (key.look as u64 & 0xffff_ffff),
         preview: false,
-        ..Default::default()
     }
 }
 
@@ -218,7 +220,7 @@ async fn poll() {
                         q.iter()
                             .find(|k| {
                                 k.page == page.request.page
-                                    && u64::from(k.scale) == tag >> 32
+                                    && u64::from(k.width) == tag >> 32
                                     && (k.look as u64 & 0xffff_ffff) == tag & 0xffff_ffff
                             })
                             .copied()
@@ -260,6 +262,51 @@ async fn poll() {
     }
 }
 
+/// Paints a page into `bounds` (logical pixels): a soft shadow, the paper,
+/// and the page image, pixel for pixel. The page's top-left corner is snapped
+/// to a device pixel and the image is requested exactly as many pixels wide
+/// as the page is on screen, so the GPU never resamples it (which would
+/// soften text). Returns where the page was painted.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_page(
+    window: &mut Window,
+    doc: DocId,
+    look: usize,
+    page: usize,
+    size_pt: (f32, f32),
+    bounds: Bounds<Pixels>,
+    edge: Hsla,
+    shadow: bool,
+) -> Bounds<Pixels> {
+    let device = window.scale_factor();
+    let x = (f32::from(bounds.origin.x) * device).round();
+    let y = (f32::from(bounds.origin.y) * device).round();
+    let wanted = (f32::from(bounds.size.width) * device).round().max(1.);
+    let width = pixel_width(size_pt.0, size_pt.1, wanted);
+    // The height the engine will render at that width, so paper and image agree.
+    let height = if width as f32 == wanted {
+        pdfcraft_render::device_pixels(size_pt.1, width as f32 / size_pt.0.max(1.)) as f32
+    } else {
+        // Capped: the image is scaled up to fill the page anyway.
+        (f32::from(bounds.size.height) * device).round().max(1.)
+    };
+    let rect =
+        Bounds::new(point(px(x / device), px(y / device)), size(px(wanted / device), px(height / device)));
+    want(doc, look, page, size_pt.0, width);
+    if shadow {
+        for (spread, alpha) in [(6., 0.04), (3., 0.06), (1., 0.10)] {
+            window.paint_quad(fill(rect.dilate(px(spread)), Hsla { a: alpha, ..black() }));
+        }
+    }
+    window.paint_quad(fill(rect, white()));
+    if let Some(image) = best(doc, look, page, size_pt.0, width) {
+        let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+    }
+    // A hairline edge, drawn over the image so light pages stand out.
+    window.paint_quad(outline(rect, edge, BorderStyle::Solid).border_widths(px(1. / device)));
+    rect
+}
+
 /// Drops a closed document's images (freed at the end of the next frame).
 pub fn forget(doc: DocId) {
     CACHE.with(|c| {
@@ -278,6 +325,7 @@ pub fn forget(doc: DocId) {
 }
 
 /// (images cached, bytes, pages rendered so far): for the status bar and tests.
+#[allow(dead_code)]
 pub fn stats() -> (usize, usize, u64) {
     CACHE.with(|c| {
         let c = c.borrow();

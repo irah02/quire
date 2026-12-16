@@ -108,6 +108,7 @@ impl Doc {
 
     /// Opens PDF bytes made in the app (combined, extracted) as a new,
     /// unsaved document.
+    #[allow(dead_code)]
     pub fn open_new(name: String, bytes: Vec<u8>) -> Result<Doc, String> {
         let id = with_session(|s| s.open_new(name.clone(), Arc::new(bytes)))
             .map_err(|e| format!("Couldn't open {name}: {e}"))?;
@@ -202,6 +203,7 @@ impl Doc {
     }
 
     /// Applies an edit through the engine, then syncs.
+    #[allow(dead_code)]
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();

@@ -9,6 +9,7 @@ use ripplet::prelude::*;
 use serde_json::json;
 
 use crate::doc::{Doc, Fit, Workspace};
+use crate::sidebar::{self, Sidebar};
 use crate::viewer;
 
 /// Opens files, reporting failures as toasts.
@@ -31,7 +32,7 @@ fn with_doc(ws: Workspace, f: impl FnOnce(Doc) -> CommandResult) -> CommandResul
     }
 }
 
-pub fn register(ws: Workspace) {
+pub fn register(ws: Workspace, side: Sidebar) {
     // ---- File --------------------------------------------------------------
     command::register(
         Command::new("file.open", "Open…")
@@ -206,6 +207,24 @@ pub fn register(ws: Workspace) {
                 })
             }),
     );
+    command::register(
+        Command::new("view.sidebar", "Toggle Sidebar")
+            .category("View")
+            .description("Show or hide the sidebar")
+            .keys("mod-b")
+            .run(move || side.toggle_sidebar()),
+    );
+    let panel_command = |id: &'static str,
+                         label: &'static str,
+                         panel: &'static str,
+                         description: &'static str| {
+        command::register(
+            Command::new(id, label).category("View").description(description).run(move || side.toggle(panel)),
+        );
+    };
+    panel_command("view.thumbnails", "Thumbnails", sidebar::THUMBNAILS, "Show or hide page thumbnails");
+    panel_command("view.outline", "Outline", sidebar::OUTLINE, "Show or hide the document outline");
+    panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
 
     // ---- Go ----------------------------------------------------------------
     let go = move |to: fn(usize, usize) -> usize| {

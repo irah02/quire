@@ -1,0 +1,478 @@
+//! The left sidebar: an icon rail beside the Thumbnails, Outline and
+//! Properties panels.
+//!
+//! Thumbnails are a virtual list painted through the shared page cache, so a
+//! thousand-page document only renders the rows in view. The open panel and
+//! the sidebar width survive restarts.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
+
+use ripplet::gpui::{
+    Bounds, ClickEvent, FontWeight, Pixels, ScrollStrategy, Stateful, UniformListScrollHandle, Window,
+    canvas, fill, px,
+};
+use ripplet::prelude::*;
+use ripplet::ui::icon_button;
+
+use crate::doc::{Bookmark, Doc, PageInfo};
+use crate::pages;
+use crate::viewer;
+
+pub const THUMBNAILS: &str = "thumbnails";
+pub const OUTLINE: &str = "outline";
+pub const PROPERTIES: &str = "properties";
+
+/// How wide a thumbnail is drawn, in logical pixels.
+const THUMB_W: f32 = 150.;
+/// Tallest a thumbnail may be; very tall pages shrink their width to fit.
+const THUMB_MAX_H: f32 = 210.;
+/// Space reserved for the page label under each thumbnail.
+const LABEL_H: f32 = 18.;
+/// Vertical padding inside a thumbnail row.
+const ROW_PAD: f32 = 8.;
+
+/// Sidebar state: which panel is open (`None` hides the sidebar) and how wide
+/// the open panel is.
+#[derive(Clone, Copy)]
+pub struct Sidebar {
+    pub panel: Signal<Option<&'static str>>,
+    pub width: Signal<f32>,
+    /// The last panel shown, so `view.sidebar` reopens it.
+    last: Signal<Option<&'static str>>,
+}
+
+impl Sidebar {
+    /// Creates the persisted sidebar state. Call once in the app's setup.
+    pub fn new() -> Self {
+        let panel = persisted_panel();
+        let width = persisted("sidebar_width", 240.0f32);
+        let last = signal(panel.get_untracked().or(Some(THUMBNAILS)));
+        effect(move || {
+            if let Some(name) = panel.get() {
+                untrack(|| {
+                    if last.get_untracked() != Some(name) {
+                        last.set(Some(name));
+                    }
+                });
+            }
+        });
+        Sidebar { panel, width, last }
+    }
+
+    /// Shows `name`, or hides the panel when it is already the open one.
+    pub fn toggle(&self, name: &'static str) {
+        let show = self.panel.get_untracked() != Some(name);
+        self.panel.set(show.then_some(name));
+        if show {
+            self.last.set(Some(name));
+        }
+    }
+
+    /// Hides the sidebar, or reopens the last panel shown.
+    pub fn toggle_sidebar(&self) {
+        if self.panel.get_untracked().is_some() {
+            self.panel.set(None);
+        } else {
+            self.panel.set(Some(self.last.get_untracked().unwrap_or(THUMBNAILS)));
+        }
+    }
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `persisted` needs an owned value, so the stored `Option<String>` is
+/// mirrored into the signal the rest of the app uses.
+fn persisted_panel() -> Signal<Option<&'static str>> {
+    let stored = persisted("sidebar_panel", Some(THUMBNAILS.to_string()));
+    let panel = signal(panel_from_name(stored.get_untracked().as_deref()));
+    effect(move || {
+        let current = panel.get();
+        untrack(|| {
+            if stored.get_untracked().as_deref() != current {
+                stored.set(current.map(str::to_owned));
+            }
+        });
+    });
+    panel
+}
+
+fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
+    match name? {
+        THUMBNAILS => Some(THUMBNAILS),
+        OUTLINE => Some(OUTLINE),
+        PROPERTIES => Some(PROPERTIES),
+        _ => None,
+    }
+}
+
+/// The rail, the open panel and the page view laid out side by side.
+pub fn sidebar(doc: Doc, side: Sidebar, page_view: impl IntoElement) -> impl IntoElement {
+    let t = use_theme();
+    let viewer: AnyElement = div().size_full().child(page_view).into_any_element();
+    let main: AnyElement = match side.panel.get() {
+        Some(name) => split("sidebar", side.width, panel(doc, name), viewer)
+            .min(160.)
+            .max(420.)
+            .reset_to(240.)
+            .into_any_element(),
+        None => viewer,
+    };
+    div()
+        .id("sidebar-layout")
+        .debug_selector(|| "sidebar".into())
+        .size_full()
+        .flex()
+        .min_h_0()
+        .bg(t.background)
+        .child(rail(side))
+        .child(div().flex().flex_1().min_w_0().min_h_0().child(main))
+}
+
+/// The narrow strip of panel buttons on the far left.
+fn rail(side: Sidebar) -> impl IntoElement {
+    let t = use_theme();
+    let current = side.panel.get();
+    let button = |name: &'static str, label: &'static str, ic: Icon| {
+        let on = current == Some(name);
+        icon_button(SharedString::from(format!("rail-{name}")), ic, label, on)
+            .on_click(move |_, _, _| side.toggle(name))
+    };
+    div()
+        .id("sidebar-rail")
+        .debug_selector(|| "sidebar-rail".into())
+        .w(px(36.))
+        .h_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .py_2()
+        .bg(t.surface)
+        .border_r_1()
+        .border_color(t.border)
+        .child(button(THUMBNAILS, "Thumbnails", Icon::Images))
+        .child(button(OUTLINE, "Outline", Icon::Bookmark))
+        .child(button(PROPERTIES, "Properties", Icon::Info))
+}
+
+fn panel(doc: Doc, name: &'static str) -> AnyElement {
+    match name {
+        OUTLINE => outline_panel(doc).into_any_element(),
+        PROPERTIES => properties_panel(doc).into_any_element(),
+        _ => thumbnails_panel(doc).into_any_element(),
+    }
+}
+
+/// A panel's frame: a compact caps-like header over its content.
+fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
+    let t = use_theme();
+    let title = match name {
+        OUTLINE => "OUTLINE",
+        PROPERTIES => "PROPERTIES",
+        _ => "THUMBNAILS",
+    };
+    let panel_id = SharedString::from(format!("panel-{name}"));
+    let selector = panel_id.clone();
+    div()
+        .id(panel_id)
+        .debug_selector(move || selector.to_string())
+        .size_full()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden()
+        .bg(t.surface)
+        .text_color(t.text)
+        .child(
+            div()
+                .h(t.scaled(30.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px_3()
+                .border_b_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .text_size(t.scaled(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(title),
+                ),
+        )
+        .child(div().flex_1().min_h_0().child(body))
+}
+
+// ===========================================================================
+// Thumbnails
+// ===========================================================================
+
+fn thumbnails_panel(doc: Doc) -> Component {
+    component(move || {
+        let scroll = UniformListScrollHandle::new();
+        let shown_current = RefCell::new(None::<usize>);
+        let last_clicked = signal(None::<usize>);
+        let rows = derived(move || doc.pages.get().as_ref().clone());
+        move |_, _| {
+            let t = use_theme();
+            let _ = pages::tick();
+            let pages_info = doc.pages.get();
+            let look = doc.look.get();
+            let current = doc.current.get();
+            let selected = doc.selected.get();
+            let count = pages_info.len();
+
+            let max_aspect = pages_info.iter().map(|p| p.height / p.width.max(1.)).fold(0.0f32, f32::max);
+            let box_h = if max_aspect > 0. { (THUMB_W * max_aspect).clamp(84., THUMB_MAX_H) } else { 194. };
+            let row_h = box_h + LABEL_H + ROW_PAD;
+
+            if count > 0 && *shown_current.borrow() != Some(current) {
+                scroll.scroll_to_item(current.min(count - 1), ScrollStrategy::Center);
+                *shown_current.borrow_mut() = Some(current);
+            }
+
+            let doc_id = doc.id;
+            let edge = t.border;
+            let accent = t.accent;
+            let list = virtual_list("thumbs", rows, move |i, info: &PageInfo| {
+                let (w_pt, h_pt) = (info.width, info.height);
+                let label = if info.label.is_empty() { (i + 1).to_string() } else { info.label.clone() };
+                let is_current = i == current;
+                let is_selected = selected.contains(&i);
+                let aspect = (h_pt / w_pt.max(1.)).max(0.05);
+                let mut draw_w = THUMB_W;
+                let mut draw_h = draw_w * aspect;
+                if draw_h > box_h {
+                    draw_h = box_h;
+                    draw_w = draw_h / aspect;
+                }
+                let selector = format!("thumb-{i}");
+                let label_color = if is_current { t.text } else { t.muted };
+                div()
+                    .id(("thumb-row", i))
+                    .debug_selector(move || selector.clone())
+                    .h(px(row_h))
+                    .w_full()
+                    .px_1()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(is_selected, |d| d.bg(t.accent.opacity(0.18)))
+                    .when(!is_selected, |d| d.hover(move |s| s.bg(t.border.opacity(0.35))))
+                    .on_click(move |event: &ClickEvent, _, _| {
+                        let modifiers = event.modifiers();
+                        if modifiers.shift {
+                            let anchor = last_clicked.get_untracked().unwrap_or(i);
+                            let (a, b) = if anchor <= i { (anchor, i) } else { (i, anchor) };
+                            doc.selected.set((a..=b).collect::<BTreeSet<_>>());
+                            if last_clicked.get_untracked().is_none() {
+                                last_clicked.set(Some(i));
+                            }
+                        } else if modifiers.control || modifiers.platform {
+                            doc.selected.update(|s| {
+                                if !s.remove(&i) {
+                                    s.insert(i);
+                                }
+                            });
+                            last_clicked.set(Some(i));
+                        } else {
+                            doc.selected.set(BTreeSet::from([i]));
+                            last_clicked.set(Some(i));
+                            viewer::show_page(doc, i);
+                        }
+                    })
+                    .child(
+                        div().h(px(box_h)).w_full().flex().items_end().justify_center().child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                                    let bounds = pages::paint_page(
+                                        window,
+                                        doc_id,
+                                        look,
+                                        i,
+                                        (w_pt, h_pt),
+                                        bounds,
+                                        edge,
+                                        false,
+                                    );
+                                    if is_selected {
+                                        window.paint_quad(fill(bounds, accent.opacity(0.14)));
+                                    }
+                                    if is_current {
+                                        window.paint_quad(
+                                            fill(bounds, ripplet::gpui::transparent_black())
+                                                .border_widths(px(2.))
+                                                .border_color(accent),
+                                        );
+                                    }
+                                },
+                            )
+                            .w(px(draw_w))
+                            .h(px(draw_h)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .h(px(LABEL_H))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(t.scaled(12.))
+                            .text_color(label_color)
+                            .child(label),
+                    )
+            });
+            panel_frame(THUMBNAILS, div().size_full().child(list.track_scroll(&scroll).size_full()))
+        }
+    })
+    .key(("thumbnails", doc.id.0 as usize))
+}
+
+// ===========================================================================
+// Outline
+// ===========================================================================
+
+fn outline_panel(doc: Doc) -> Component {
+    component(move || {
+        let selected = signal(None::<Vec<usize>>);
+        let expanded = signal(HashSet::<Vec<usize>>::new());
+        // Selecting a bookmark (with the mouse or the keyboard) follows its page.
+        effect(move || {
+            if let Some(path) = selected.get() {
+                let page = doc.outline.with_untracked(|items| page_at(items, &path));
+                if let Some(page) = page {
+                    untrack(|| viewer::show_page(doc, page));
+                }
+            }
+        });
+        move |_, _| {
+            let t = use_theme();
+            let outline = doc.outline.get();
+            if outline.is_empty() {
+                return panel_frame(
+                    OUTLINE,
+                    div()
+                        .id("outline-empty")
+                        .debug_selector(|| "outline-empty".into())
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .child(
+                            div()
+                                .text_size(t.scaled(13.))
+                                .text_color(t.muted)
+                                .text_center()
+                                .child("This document has no bookmarks"),
+                        ),
+                );
+            }
+            let tree = tree_view("outline", move || bookmark_items(&doc.outline.get()), selected, expanded)
+                .on_activate(move |path: Vec<usize>| {
+                    let page = doc.outline.with_untracked(|items| page_at(items, &path));
+                    if let Some(page) = page {
+                        viewer::show_page(doc, page);
+                    }
+                });
+            panel_frame(OUTLINE, div().size_full().p_1().child(tree))
+        }
+    })
+    .key(("outline", doc.id.0 as usize))
+}
+
+fn bookmark_items(items: &[Bookmark]) -> Vec<TreeItem<Vec<usize>>> {
+    let mut out = Vec::new();
+    bookmark_items_at(items, &mut Vec::new(), &mut out);
+    out
+}
+
+fn bookmark_items_at(items: &[Bookmark], path: &mut Vec<usize>, out: &mut Vec<TreeItem<Vec<usize>>>) {
+    for (i, bookmark) in items.iter().enumerate() {
+        path.push(i);
+        let key = path.clone();
+        let mut children = Vec::new();
+        bookmark_items_at(&bookmark.children, path, &mut children);
+        path.pop();
+        out.push(TreeItem::new(key, bookmark.title.clone()).children(children));
+    }
+}
+
+fn page_at(items: &[Bookmark], path: &[usize]) -> Option<usize> {
+    let (first, rest) = path.split_first()?;
+    let bookmark = items.get(*first)?;
+    if rest.is_empty() { bookmark.page } else { page_at(&bookmark.children, rest) }
+}
+
+// ===========================================================================
+// Properties
+// ===========================================================================
+
+fn properties_panel(doc: Doc) -> Component {
+    component(move || {
+        move |_, _| {
+            let t = use_theme();
+            let info = doc.info.get();
+            let pages = doc.pages.get();
+            let current = doc.current.get();
+            let page_count = doc.page_count();
+            let page_size = pages
+                .get(current)
+                .map(|p| format!("{:.0} × {:.0} pt", p.width, p.height))
+                .unwrap_or_else(|| "—".to_string());
+            let mut rows: Vec<AnyElement> = Vec::new();
+            rows.push(property_row(("prop", 0), "Pages", page_count.to_string()).into_any_element());
+            rows.push(property_row(("prop", 1), "Page size", page_size).into_any_element());
+            if !info.is_empty() {
+                rows.push(div().h(px(1.)).w_full().flex_none().bg(t.border).into_any_element());
+            }
+            for (i, (label, value)) in info.iter().enumerate() {
+                rows.push(property_row(("prop", i + 2), label.clone(), value.clone()).into_any_element());
+            }
+            panel_frame(
+                PROPERTIES,
+                div()
+                    .id("properties-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(rows),
+            )
+        }
+    })
+    .key(("properties", doc.id.0 as usize))
+}
+
+fn property_row(
+    key: (&'static str, usize),
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+) -> Div {
+    let t = use_theme();
+    div()
+        .flex()
+        .items_start()
+        .gap_3()
+        .child(div().w(px(88.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(t.scaled(13.))
+                .text_color(t.text)
+                .child(selectable_text(value).key(key)),
+        )
+}

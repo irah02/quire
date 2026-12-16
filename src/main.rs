@@ -15,6 +15,7 @@
 mod commands;
 mod doc;
 mod pages;
+mod sidebar;
 mod viewer;
 
 use std::path::PathBuf;
@@ -61,12 +62,13 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
 fn app(ws: Workspace) -> Component {
     component_with(move |_, cx| {
         pages::init();
-        commands::register(ws);
+        let side = sidebar::Sidebar::new();
+        commands::register(ws, side);
         app_menus(cx, menus);
         move |_, _| {
             let t = use_theme();
             let center = match ws.doc() {
-                Some(doc) => div().size_full().child(viewer::page_view(doc)).into_any_element(),
+                Some(doc) => sidebar::sidebar(doc, side, viewer::page_view(doc)).into_any_element(),
                 None => welcome().into_any_element(),
             };
             div()
@@ -104,6 +106,12 @@ fn menus() -> Vec<AppMenu> {
                 "view.fit-width",
                 "view.fit-page",
                 "view.actual-size",
+                "-",
+                "view.sidebar",
+                "-",
+                "view.thumbnails",
+                "view.outline",
+                "view.properties",
             ]),
         ),
         AppMenu::new(

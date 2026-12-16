@@ -10,9 +10,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pdfcraft_engine::DocId;
-use ripplet::gpui::{
-    Bounds, ContentMask, Corners, Hsla, Pixels, ScrollEvent, Window, canvas, fill, point, px, size,
-};
+use ripplet::gpui::{Bounds, ContentMask, Hsla, Pixels, ScrollEvent, Window, canvas, point, px, size};
 use ripplet::prelude::*;
 
 use crate::doc::{Doc, Fit, PageInfo};
@@ -267,20 +265,14 @@ fn paint_pages(
                 continue;
             }
             let info = &pages_info[i];
-            let scale = pages::render_scale(info.width, info.height, layout.zoom * device);
-            pages::want(id, look, i, scale);
             if bottom < view_top || top > view_bottom {
+                // Near the view: render ahead, at the size it will be shown.
+                let width = pages::pixel_width(info.width, info.height, (r[2] * device).round());
+                pages::want(id, look, i, info.width, width);
                 continue;
             }
             let page = Bounds::new(point(px(ox + r[0]), px(oy + r[1])), size(px(r[2]), px(r[3])));
-            // A soft shadow, then the paper.
-            for (spread, alpha) in [(6., 0.04), (3., 0.06), (1., 0.10)] {
-                window.paint_quad(fill(page.dilate(px(spread)), Hsla { a: alpha, ..ripplet::gpui::black() }));
-            }
-            window.paint_quad(fill(page, ripplet::gpui::white()).border_widths(px(0.5)).border_color(edge));
-            if let Some(image) = pages::best(id, look, i, scale) {
-                let _ = window.paint_image(page, page, Corners::default(), image, 0, false);
-            }
+            pages::paint_page(window, id, look, i, (info.width, info.height), page, edge, true);
         }
     });
 }

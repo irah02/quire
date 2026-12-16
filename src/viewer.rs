@@ -200,6 +200,23 @@ fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
     let max = layout.max_scroll();
     let (mut sx, mut sy) = doc.scroll.get();
     if vw > 0. {
+        // A resize that changes the zoom (fit width/page) keeps the same
+        // spot of the same page at the top of the view; a raw pixel offset
+        // would land somewhere else at the new zoom.
+        if let Some(prev) = layout_of(doc.id)
+            && prev.viewport != (vw, vh)
+            && prev.viewport.0 > 0.
+            && (prev.zoom - zoom).abs() > 1e-4
+            && prev.rects.len() == layout.rects.len()
+            && !layout.rects.is_empty()
+        {
+            let page = prev.rects.partition_point(|r| r[1] + r[3] < sy).min(prev.rects.len() - 1);
+            let (old, new) = (prev.rects[page], layout.rects[page]);
+            let within = ((sy - old[1]) / old[3].max(1.)).clamp(-0.5, 1.);
+            sy = new[1] + within * new[3];
+            sx *= zoom / prev.zoom;
+            untrack(|| doc.scroll.set((sx, sy)));
+        }
         if let Some(page) = doc.go_to.get() {
             sy = layout.scroll_to(page);
             untrack(|| {

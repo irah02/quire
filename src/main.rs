@@ -46,6 +46,7 @@ mod pages;
 mod prepress;
 mod print;
 mod properties;
+mod quickbar;
 mod recovery;
 mod redact;
 mod safety;
@@ -144,6 +145,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         properties::init();
         properties::watch_active(ws);
         annot::init();
+        quickbar::init();
         bookmarks::init();
         annot::watch_active(ws);
         fillsign::init();

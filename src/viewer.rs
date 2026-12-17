@@ -982,6 +982,12 @@ fn render(
         if e.button != MouseButton::Left {
             return;
         }
+        // The quick-action bar hides while the button is down.
+        match e.phase {
+            DragPhase::Start => crate::quickbar::set_pressed(true),
+            DragPhase::End => crate::quickbar::set_pressed(false),
+            _ => {}
+        }
         let Some(l) = layout_of(doc.id) else { return };
         let local = (f32::from(e.local.x), f32::from(e.local.y));
         let (sx, sy) = doc.scroll.get_untracked();
@@ -1648,8 +1654,18 @@ fn render(
 
     let menu = context_menu("page-view-menu", area, || {
         vec![
+            command::menu_item("selection.highlight"),
+            command::menu_item("selection.underline"),
+            command::menu_item("selection.strikeout"),
+            command::menu_item("selection.comment"),
+            command::menu_item("redact.mark-selection"),
+            MenuItem::separator(),
             command::menu_item("annot.edit"),
+            command::menu_item("annot.reply"),
             command::menu_item("annot.delete"),
+            MenuItem::separator(),
+            command::menu_item("edit.undo"),
+            command::menu_item("edit.redo"),
             MenuItem::separator(),
             command::menu_item("edit.copy"),
             command::menu_item("edit.select-all"),
@@ -1667,6 +1683,7 @@ fn render(
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
         .child(crate::edit_text::overlay(doc, &layout, (sx, sy)))
         .child(crate::find::bar(doc))
+        .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
         .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::strip()));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {

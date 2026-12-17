@@ -800,19 +800,39 @@ pub fn annotation_at(
     let info = pages.get(page)?;
     let [vx, vy] = content_to_view(layout, page, info, content_x, content_y)?;
     let annotations = doc.annotations.get_untracked();
+    // Lines and arrows count only near the stroke (a few pixels at any
+    // zoom), so the text under a diagonal arrow's box stays selectable.
+    let reach = (6.0 / layout.zoom.max(0.05)).max(2.0);
     let mut best: Option<(usize, usize)> = None;
     for a in annotations.iter().filter(|a| a.page == page && a.is_comment()) {
         let rect = annotation_view_rect(a, info);
-        if vx >= rect[0] - 2.0
-            && vx <= rect[2] + 2.0
-            && vy >= rect[1] - 2.0
-            && vy <= rect[3] + 2.0
+        let inside = vx >= rect[0] - 2.0 && vx <= rect[2] + 2.0 && vy >= rect[1] - 2.0 && vy <= rect[3] + 2.0;
+        if inside
+            && (!matches!(a.subtype.as_str(), "Line" | "PolyLine") || near_stroke(a, info, [vx, vy], reach))
             && best.is_none_or(|(_, index)| a.index > index)
         {
             best = Some((a.page, a.index));
         }
     }
     best
+}
+
+/// Whether view point `p` lies within `reach` of a line's or polyline's
+/// segments (its `points`, in user space). Without points, anywhere in the box.
+fn near_stroke(a: &AnnotInfo, info: &PageInfo, p: [f32; 2], reach: f32) -> bool {
+    if a.points.len() < 2 {
+        return true;
+    }
+    let pts: Vec<[f32; 2]> = a.points.iter().map(|q| info.user_to_view(q[0], q[1])).collect();
+    pts.windows(2).any(|w| segment_distance(p, w[0], w[1]) <= reach)
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0. { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0., 1.) } else { 0. };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }
 
 /// Moves the view so `page` (and the annotation's box) is visible, and
@@ -837,6 +857,25 @@ pub fn focus_annotation(doc: Doc, page: usize, index: usize) {
 // ===========================================================================
 // Text markup from the selection
 // ===========================================================================
+
+/// Whether an eraser stroke (view points) passes within `reach` of any of a
+/// text markup's quads.
+fn stroke_touches(points: &[[f32; 2]], a: &AnnotInfo, info: &PageInfo, reach: f32) -> bool {
+    let rects: Vec<[f32; 4]> = a.quads.iter().map(|q| quad_view_rect(info, q)).collect();
+    let near = |p: &[f32; 2]| {
+        rects.iter().any(|r| {
+            p[0] >= r[0] - reach && p[0] <= r[2] + reach && p[1] >= r[1] - reach && p[1] <= r[3] + reach
+        })
+    };
+    // Check along each segment too, so a fast stroke can't skip over a line.
+    points.windows(2).any(|w| {
+        let steps = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / reach.max(1.)).ceil().max(1.) as usize;
+        (0..=steps).any(|i| {
+            let t = i as f32 / steps as f32;
+            near(&[w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t])
+        })
+    }) || points.first().is_some_and(near)
+}
 
 /// The selected text across pages as one text-markup annotation per page.
 pub fn apply_markup(doc: Doc, tool: AnnotTool) -> Result<Vec<String>, String> {
@@ -1335,28 +1374,45 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             }
             let path: Vec<[f64; 2]> = points.iter().map(|p| view_point_to_user(&info, *p)).collect();
             let radius = f64::from(ui().width.get_untracked().max(4.0));
-            let targets: Vec<usize> = doc
-                .annotations
-                .get_untracked()
+            let annotations = doc.annotations.get_untracked();
+            let targets: Vec<usize> = annotations
                 .iter()
                 .filter(|a| a.page == draft.page && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight"))
                 .map(|a| a.index)
                 .collect();
-            if targets.is_empty() {
+            // Text highlights, underlines and strike-outs the stroke crosses
+            // go as a whole (they have no strokes to rub out).
+            let reach = radius as f32;
+            let mut markups: Vec<usize> = annotations
+                .iter()
+                .filter(|a| {
+                    a.page == draft.page
+                        && !a.locked
+                        && matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+                        && stroke_touches(&points, a, &info, reach)
+                })
+                .map(|a| a.index)
+                .collect();
+            if targets.is_empty() && markups.is_empty() {
                 return Ok(Some(json!({ "erased": 0 })));
             }
-            let edits: Vec<Edit> = targets
+            let mut edits: Vec<Edit> = targets
                 .iter()
                 .map(|&index| Edit::EraseInk { page: draft.page, index, path: path.clone(), radius })
                 .collect();
+            // Erasing ink never removes an annotation, so these indices hold;
+            // delete from the highest so the others don't shift.
+            markups.sort_unstable_by(|a, b| b.cmp(a));
+            edits.extend(markups.iter().map(|&index| Edit::DeleteAnnotation { page: draft.page, index }));
+            let erased = targets.len() + markups.len();
             if edits.len() == 1 {
                 if let Some(edit) = edits.into_iter().next() {
                     doc.apply(edit)?;
                 }
             } else {
-                doc.apply(Edit::Batch { label: "Erase drawing".to_string(), edits })?;
+                doc.apply(Edit::Batch { label: "Erase".to_string(), edits })?;
             }
-            Ok(Some(json!({ "erased": targets.len(), "page": draft.page + 1 })))
+            Ok(Some(json!({ "erased": erased, "page": draft.page + 1 })))
         }
         AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut | AnnotTool::Squiggly => Ok(None),
     }
@@ -3400,6 +3456,15 @@ mod tests {
 
     fn page(w: f32, h: f32) -> PageInfo {
         PageInfo { width: w, height: h, label: String::new(), crop: [0., 0., w, h], rotation: 0 }
+    }
+
+    #[test]
+    fn segment_distance_measures_to_the_nearest_point_of_the_segment() {
+        use super::segment_distance;
+        assert!((segment_distance([5., 3.], [0., 0.], [10., 0.]) - 3.).abs() < 1e-5);
+        assert!((segment_distance([-4., 3.], [0., 0.], [10., 0.]) - 5.).abs() < 1e-5, "past the start");
+        assert!((segment_distance([13., 4.], [0., 0.], [10., 0.]) - 5.).abs() < 1e-5, "past the end");
+        assert!((segment_distance([1., 1.], [1., 1.], [1., 1.])).abs() < 1e-5, "a point");
     }
 
     #[test]

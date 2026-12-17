@@ -1718,6 +1718,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
 
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);
+    crate::quickbar::register_commands(ws);
 
     // ---- Fill & Sign and digital signatures --------------------------------
     fillsign::register_commands(ws);

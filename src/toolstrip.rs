@@ -53,6 +53,21 @@ fn pill() -> Component {
                         .on_click(move |_, _, _| command::trigger(cmd, Args::new())),
                 );
             }
+            // Undo and redo, apart from the tools.
+            pill = pill.child(div().w(px(20.)).h(px(1.)).my_1().bg(t.muted.opacity(0.45)));
+            for (id, ic, tip, cmd) in [
+                ("strip-undo", Icon::Undo2, "Undo (Ctrl+Z)", "edit.undo"),
+                ("strip-redo", Icon::Redo2, "Redo (Ctrl+Shift+Z)", "edit.redo"),
+            ] {
+                let enabled = command::is_enabled(cmd);
+                pill = pill.child(div().when(!enabled, |d| d.opacity(0.4)).child(
+                    icon_button(id, ic, tip, false).on_click(move |_, _, _| {
+                        if command::is_enabled(cmd) {
+                            command::trigger(cmd, Args::new());
+                        }
+                    }),
+                ));
+            }
             pill
         }
     })

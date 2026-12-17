@@ -300,7 +300,7 @@ impl AnnotTool {
 // ===========================================================================
 
 /// Converts an engine colour (0–1 floats) to a GPUI colour.
-fn rgb_to_hsla(c: Rgb) -> Hsla {
+pub(crate) fn rgb_to_hsla(c: Rgb) -> Hsla {
     ripplet::gpui::Rgba {
         r: c[0].clamp(0.0, 1.0) as f32,
         g: c[1].clamp(0.0, 1.0) as f32,
@@ -311,7 +311,7 @@ fn rgb_to_hsla(c: Rgb) -> Hsla {
 }
 
 /// Converts a GPUI colour to an engine colour (0–1 floats).
-fn hsla_to_rgb(c: Hsla) -> Rgb {
+pub(crate) fn hsla_to_rgb(c: Hsla) -> Rgb {
     let rgba = c.to_rgb();
     [f64::from(rgba.r), f64::from(rgba.g), f64::from(rgba.b)]
 }
@@ -324,7 +324,7 @@ fn color_hex(c: Rgb) -> String {
 
 /// Parses automation colour input: `#rrggbb` / `#rgb`, or an array of three
 /// numbers (0–1 floats, or 0–255 integers).
-fn parse_color(value: &Value) -> Result<Rgb, String> {
+pub(crate) fn parse_color(value: &Value) -> Result<Rgb, String> {
     match value {
         Value::String(text) => {
             let hex = text.trim().trim_start_matches('#');
@@ -489,7 +489,7 @@ pub fn watch_active(ws: Workspace) {
 }
 
 /// The login name new comments are authored under.
-fn author() -> String {
+pub(crate) fn author() -> String {
     for var in ["USER", "USERNAME", "LOGNAME"] {
         if let Ok(value) = std::env::var(var) {
             let value = value.trim();
@@ -1111,7 +1111,11 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
 }
 
 /// The JSON of the annotation just added on `page`, relative to `before`.
-fn added_result(doc: Doc, page: usize, before: &HashSet<(usize, usize)>) -> Result<Option<Value>, String> {
+pub(crate) fn added_result(
+    doc: Doc,
+    page: usize,
+    before: &HashSet<(usize, usize)>,
+) -> Result<Option<Value>, String> {
     let annotations = doc.annotations.get_untracked();
     let pages = doc.pages.get_untracked();
     let Some(a) =

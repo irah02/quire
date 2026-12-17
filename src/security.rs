@@ -252,7 +252,7 @@ pub fn notice_bar(ws: Workspace) -> AnyElement {
     if can_unlock {
         bar = bar.child(
             button("notice-unlock", "Unlock…", Variant::Ghost)
-                .on_click(|_, _, _| command::trigger("document.unlock", Args::new())),
+                .on_click(|_, _, _| command::trigger("protect.unlock", Args::new())),
         );
     }
     bar = bar.child(button("notice-security", "Security…", Variant::Ghost).on_click(|_, _, _| {
@@ -282,13 +282,22 @@ pub fn open_path(ws: Workspace, path: &Path) {
 // Password prompt
 // ===========================================================================
 
+/// What to run after the owner password unlocks a restricted document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnlockThen {
+    /// Open the Protect Using Password dialog.
+    Protect,
+    /// Remove the document's security.
+    Remove,
+}
+
 /// What confirming the password prompt does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PromptKind {
     /// Open a protected file.
     OpenFile,
     /// Enter the owner password of an open document to lift its restrictions.
-    Unlock(DocId),
+    Unlock(DocId, Option<UnlockThen>),
 }
 
 #[derive(Clone, Copy)]
@@ -322,6 +331,25 @@ pub fn init(ws: Workspace) {
             password: signal(String::new()),
             error: signal(String::new()),
             confirm_label: signal("Open".to_string()),
+        });
+    });
+    PROTECT_DIALOG.with(|slot| {
+        *slot.borrow_mut() = Some(ProtectDialog {
+            open: signal(false),
+            viewing: signal(true),
+            password: signal(String::new()),
+            confirm: signal(String::new()),
+            advanced: signal(false),
+            both: signal(false),
+            second: signal(String::new()),
+            second_confirm: signal(String::new()),
+            algorithm: signal(Algorithm::Aes256),
+            encrypt_metadata: signal(true),
+            printing: signal(Printing::High),
+            changes: signal(Changes::None),
+            copy: signal(false),
+            accessibility: signal(true),
+            error: signal(String::new()),
         });
     });
 }
@@ -366,9 +394,15 @@ fn show_next() {
 
 /// Shows the owner-password prompt for an open restricted document.
 pub fn prompt_unlock(doc: Doc) {
+    prompt_unlock_then(doc, None);
+}
+
+/// Shows the owner-password prompt for an open restricted document, and runs
+/// `then` once the password is accepted.
+pub fn prompt_unlock_then(doc: Doc, then: Option<UnlockThen>) {
     let Some(prompt) = prompt() else { return };
     let name = doc.name.get_untracked();
-    prompt.kind.set(Some(PromptKind::Unlock(doc.id)));
+    prompt.kind.set(Some(PromptKind::Unlock(doc.id, then)));
     prompt.path.set(name.clone());
     prompt.hint.set(format!(
         "Enter the owner (permissions) password for {name} to lift its editing and printing restrictions."
@@ -397,7 +431,7 @@ fn confirm_password() {
     let Some(kind) = prompt.kind.get_untracked() else { return };
     match kind {
         PromptKind::OpenFile => confirm_open(prompt, &password),
-        PromptKind::Unlock(id) => confirm_unlock(prompt, id, &password),
+        PromptKind::Unlock(id, then) => confirm_unlock(prompt, id, then, &password),
     }
 }
 
@@ -426,7 +460,7 @@ fn confirm_open(prompt: PasswordPrompt, password: &str) {
     }
 }
 
-fn confirm_unlock(prompt: PasswordPrompt, id: DocId, password: &str) {
+fn confirm_unlock(prompt: PasswordPrompt, id: DocId, then: Option<UnlockThen>, password: &str) {
     let Some(ws) = workspace() else { return };
     let Some(doc) = ws.docs.get_untracked().into_iter().find(|d| d.id == id) else {
         cancel_password();
@@ -439,6 +473,15 @@ fn confirm_unlock(prompt: PasswordPrompt, id: DocId, password: &str) {
             prompt.error.set(String::new());
             prompt.open.set(false);
             toast::success("Restrictions lifted");
+            match then {
+                Some(UnlockThen::Protect) => {
+                    command::trigger("protect.password", Args::new());
+                }
+                Some(UnlockThen::Remove) => {
+                    command::trigger("protect.remove", Args::new());
+                }
+                None => {}
+            }
         }
         Err(e) if e == "the password is incorrect" => {
             prompt.password.set(String::new());
@@ -462,7 +505,7 @@ fn confirm_unlock(prompt: PasswordPrompt, id: DocId, password: &str) {
 pub fn dialog() -> AnyElement {
     let Some(prompt) = prompt() else { return div().into_any_element() };
     let title = match prompt.kind.get() {
-        Some(PromptKind::Unlock(_)) => "Owner Password",
+        Some(PromptKind::Unlock(..)) => "Owner Password",
         _ => "Password Required",
     };
     modal(prompt.open, title, move || password_body(prompt)).into_any_element()
@@ -504,6 +547,415 @@ fn password_body(prompt: PasswordPrompt) -> impl IntoElement {
                         .on_click(move |_, _, _| confirm_password()),
                 ),
         )
+}
+
+// ===========================================================================
+// Protect Using Password dialog
+// ===========================================================================
+
+/// The protect dialog's signals while open.
+#[derive(Clone, Copy)]
+struct ProtectDialog {
+    open: Signal<bool>,
+    viewing: Signal<bool>,
+    password: Signal<String>,
+    confirm: Signal<String>,
+    advanced: Signal<bool>,
+    both: Signal<bool>,
+    second: Signal<String>,
+    second_confirm: Signal<String>,
+    algorithm: Signal<Algorithm>,
+    encrypt_metadata: Signal<bool>,
+    printing: Signal<Printing>,
+    changes: Signal<Changes>,
+    copy: Signal<bool>,
+    accessibility: Signal<bool>,
+    error: Signal<String>,
+}
+
+thread_local! {
+    static PROTECT_DIALOG: RefCell<Option<ProtectDialog>> = const { RefCell::new(None) };
+    static PROTECT_DOC: RefCell<Option<Doc>> = const { RefCell::new(None) };
+}
+
+fn protect_dialog() -> Option<ProtectDialog> {
+    PROTECT_DIALOG.with(|slot| *slot.borrow())
+}
+
+/// Opens Protect Using Password for `doc` with empty fields.
+pub fn open_protect(doc: Doc) {
+    PROTECT_DOC.with(|d| *d.borrow_mut() = Some(doc));
+    let Some(dialog) = protect_dialog() else { return };
+    untrack(|| {
+        dialog.viewing.set(true);
+        dialog.password.set(String::new());
+        dialog.confirm.set(String::new());
+        dialog.advanced.set(false);
+        dialog.both.set(false);
+        dialog.second.set(String::new());
+        dialog.second_confirm.set(String::new());
+        dialog.algorithm.set(Algorithm::Aes256);
+        dialog.encrypt_metadata.set(true);
+        dialog.printing.set(Printing::High);
+        dialog.changes.set(Changes::None);
+        dialog.copy.set(false);
+        dialog.accessibility.set(true);
+        dialog.error.set(String::new());
+    });
+    dialog.open.set(true);
+}
+
+/// Closes the protect dialog when the active document changes or closes.
+pub fn watch_active(ws: Workspace) {
+    effect(move || {
+        let active = ws.active.get();
+        let Some(dialog) = protect_dialog() else { return };
+        if dialog.open.get_untracked()
+            && PROTECT_DOC.with(|d| d.borrow().is_some_and(|doc| Some(doc.id) != active))
+        {
+            close_protect(dialog);
+        }
+    });
+}
+
+fn close_protect(dialog: ProtectDialog) {
+    PROTECT_DOC.with(|d| *d.borrow_mut() = None);
+    untrack(|| {
+        dialog.open.set(false);
+        dialog.password.set(String::new());
+        dialog.confirm.set(String::new());
+        dialog.second.set(String::new());
+        dialog.second_confirm.set(String::new());
+        dialog.error.set(String::new());
+    });
+}
+
+/// Why Apply is disabled, if it is.
+fn protect_problem(dialog: ProtectDialog) -> Option<String> {
+    let viewing = dialog.viewing.get_untracked();
+    let password = dialog.password.get_untracked();
+    let confirm = dialog.confirm.get_untracked();
+    let both = dialog.both.get_untracked();
+    let second = dialog.second.get_untracked();
+    let second_confirm = dialog.second_confirm.get_untracked();
+    let algorithm = dialog.algorithm.get_untracked();
+    let ascii_only =
+        |pw: &str| algorithm != Algorithm::Aes256 && !pw.chars().all(|c| (' '..='~').contains(&c));
+    if password.is_empty() {
+        Some("Type a password.".to_string())
+    } else if password != confirm {
+        Some("The passwords don't match.".to_string())
+    } else if ascii_only(&password) || (both && ascii_only(&second)) {
+        Some("This compatibility level supports only plain ASCII passwords.".to_string())
+    } else if both && second.is_empty() {
+        Some(
+            if viewing { "Type a permissions password." } else { "Type a document open password." }
+                .to_string(),
+        )
+    } else if both && second != second_confirm {
+        Some(
+            if viewing {
+                "The permissions passwords don't match."
+            } else {
+                "The document open passwords don't match."
+            }
+            .to_string(),
+        )
+    } else if both && second == password {
+        Some("The document open password and the permissions password must be different.".to_string())
+    } else {
+        None
+    }
+}
+
+fn confirm_protect(dialog: ProtectDialog) {
+    if let Some(problem) = protect_problem(dialog) {
+        dialog.error.set(problem);
+        return;
+    }
+    let Some(doc) = PROTECT_DOC.with(|d| *d.borrow()) else {
+        close_protect(dialog);
+        return;
+    };
+    let viewing = dialog.viewing.get_untracked();
+    let both = dialog.both.get_untracked();
+    let password = dialog.password.get_untracked();
+    let second = dialog.second.get_untracked();
+    let (open_password, permissions_password) = match (viewing, both) {
+        (true, false) => (Some(password), None),
+        (false, false) => (None, Some(password)),
+        (true, true) => (Some(password), Some(second)),
+        (false, true) => (Some(second), Some(password)),
+    };
+    let algorithm = dialog.algorithm.get_untracked();
+    let restrictions_apply = !viewing || both;
+    let mut protection = Protection {
+        open_password,
+        permissions_password,
+        algorithm,
+        encrypt_metadata: dialog.encrypt_metadata.get_untracked(),
+        printing: dialog.printing.get_untracked(),
+        changes: dialog.changes.get_untracked(),
+        copy: dialog.copy.get_untracked(),
+        accessibility: dialog.accessibility.get_untracked(),
+    };
+    let rc4 = matches!(algorithm, Algorithm::Rc4_40 | Algorithm::Rc4_128);
+    if rc4 {
+        protection.encrypt_metadata = true;
+    }
+    if !restrictions_apply {
+        protection.printing = Printing::High;
+        protection.changes = Changes::None;
+        protection.copy = false;
+        protection.accessibility = true;
+    }
+    if algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
+        protection.printing = Printing::None;
+    }
+    match doc.apply(Edit::Protect(protection)) {
+        Ok(()) => {
+            close_protect(dialog);
+            toast::success("Password protection will be applied when you save");
+        }
+        Err(e) => {
+            dialog.error.set(e);
+        }
+    }
+}
+
+/// The app-wide Protect Using Password modal, shown while open.
+pub fn protect_dialog_ui() -> AnyElement {
+    let Some(dialog) = protect_dialog() else {
+        return div().into_any_element();
+    };
+    modal(dialog.open, "Protect Using Password", move || protect_body(dialog)).into_any_element()
+}
+
+fn protect_field_label(label: &'static str) -> impl IntoElement {
+    let t = use_theme();
+    div().text_size(t.scaled(12.)).text_color(t.muted).child(label)
+}
+
+fn protect_body(dialog: ProtectDialog) -> impl IntoElement {
+    let t = use_theme();
+    let viewing = dialog.viewing.get();
+    let advanced = dialog.advanced.get();
+    let both = dialog.both.get();
+    let algorithm = dialog.algorithm.get();
+    let encrypt_metadata = dialog.encrypt_metadata.get();
+    let printing = dialog.printing.get();
+    let changes = dialog.changes.get();
+    let password = dialog.password.get();
+    let confirm = dialog.confirm.get();
+    let second = dialog.second.get();
+    let second_confirm = dialog.second_confirm.get();
+    let error = dialog.error.get();
+    let problem =
+        if !password.is_empty() || !confirm.is_empty() || !second.is_empty() || !second_confirm.is_empty() {
+            protect_problem(dialog)
+        } else {
+            None
+        };
+    let restricts = !viewing || both;
+    let rc4 = matches!(algorithm, Algorithm::Rc4_40 | Algorithm::Rc4_128);
+    let mut body = div()
+        .w(px(470.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(protect_field_label("Requires user to enter a password for:"))
+        .child(segmented("protect-viewing", dialog.viewing, [(true, "Viewing"), (false, "Editing")]))
+        .child(
+            div().flex().flex_col().gap_1().child(protect_field_label("Type Password")).child(
+                text_input(dialog.password)
+                    .key("protect-password")
+                    .password()
+                    .text_size(t.scaled(13.))
+                    .placeholder("Password")
+                    .on_submit(move |_| confirm_protect(dialog)),
+            ),
+        )
+        .child(
+            div().flex().flex_col().gap_1().child(protect_field_label("Confirm Password")).child(
+                text_input(dialog.confirm)
+                    .key("protect-confirm")
+                    .password()
+                    .text_size(t.scaled(13.))
+                    .placeholder("Re-type password")
+                    .on_submit(move |_| confirm_protect(dialog)),
+            ),
+        )
+        .child(checkbox("protect-advanced", dialog.advanced, "Advanced Options"));
+    if advanced {
+        let mut options = div().flex().flex_col().gap_3().pt_1();
+        options = options.child(
+            div().flex().flex_col().gap_1().child(protect_field_label("Compatibility")).child(select(
+                "protect-algorithm",
+                dialog.algorithm,
+                vec![
+                    (Algorithm::Aes256, SharedString::from("Acrobat X and later (256-bit AES)")),
+                    (Algorithm::Aes128, SharedString::from("Acrobat 7.0 and later (128-bit AES)")),
+                    (Algorithm::Rc4_128, SharedString::from("Acrobat 5.0 and later (128-bit RC4)")),
+                    (Algorithm::Rc4_40, SharedString::from("Acrobat 3.0 and later (40-bit RC4)")),
+                ],
+            )),
+        );
+        let encrypt_options: Vec<(bool, SharedString)> = if rc4 {
+            vec![(true, SharedString::from("All document contents"))]
+        } else {
+            vec![
+                (true, SharedString::from("All document contents")),
+                (false, SharedString::from("All document contents except metadata")),
+            ]
+        };
+        options = options.child(
+            div().flex().flex_col().gap_1().child(protect_field_label("Encrypt")).child(select(
+                "protect-encrypt",
+                dialog.encrypt_metadata,
+                encrypt_options,
+            )),
+        );
+        let both_label = if viewing {
+            "Restrict editing and printing of the document"
+        } else {
+            "Require a password to open the document"
+        };
+        options = options.child(checkbox("protect-both", dialog.both, both_label));
+        if both {
+            let (first_label, second_label) = if viewing {
+                ("Change Permissions Password", "Re-type Permissions Password")
+            } else {
+                ("Document Open Password", "Re-type Document Open Password")
+            };
+            options = options
+                .child(
+                    div().flex().flex_col().gap_1().child(protect_field_label(first_label)).child(
+                        text_input(dialog.second)
+                            .key("protect-second")
+                            .password()
+                            .text_size(t.scaled(13.))
+                            .placeholder(first_label),
+                    ),
+                )
+                .child(
+                    div().flex().flex_col().gap_1().child(protect_field_label(second_label)).child(
+                        text_input(dialog.second_confirm)
+                            .key("protect-second-confirm")
+                            .password()
+                            .text_size(t.scaled(13.))
+                            .placeholder(second_label),
+                    ),
+                );
+        }
+        if restricts {
+            options = options
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(protect_field_label("Printing allowed"))
+                        .child(select(
+                            "protect-printing",
+                            dialog.printing,
+                            vec![
+                                (Printing::None, SharedString::from("None")),
+                                (
+                                    Printing::Low,
+                                    SharedString::from("Low Resolution (150 dpi)"),
+                                ),
+                                (Printing::High, SharedString::from("High Resolution")),
+                            ],
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(protect_field_label("Changes allowed"))
+                        .child(select(
+                            "protect-changes",
+                            dialog.changes,
+                            vec![
+                                (Changes::None, SharedString::from("None")),
+                                (
+                                    Changes::Pages,
+                                    SharedString::from("Inserting, deleting, and rotating pages"),
+                                ),
+                                (
+                                    Changes::FillSign,
+                                    SharedString::from(
+                                        "Filling in form fields and signing existing signature fields",
+                                    ),
+                                ),
+                                (
+                                    Changes::CommentFillSign,
+                                    SharedString::from(
+                                        "Commenting, filling in form fields, and signing existing signature fields",
+                                    ),
+                                ),
+                                (
+                                    Changes::AnyExceptExtract,
+                                    SharedString::from("Any except extracting pages"),
+                                ),
+                            ],
+                        )),
+                )
+                .child(checkbox(
+                    "protect-copy",
+                    dialog.copy,
+                    "Enable copying of text, images, and other content",
+                ))
+                .child(checkbox(
+                    "protect-accessibility",
+                    dialog.accessibility,
+                    "Enable text access for screen reader devices for the visually impaired",
+                ));
+        }
+        let _ = (encrypt_metadata, printing, changes);
+        body = body.child(
+            div()
+                .id("protect-advanced-body")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .pr_1()
+                .child(options),
+        );
+    }
+    let note = if both {
+        "The document needs its open password to open, and its permissions password to change the restrictions. Both are applied when you save."
+    } else if viewing {
+        "Anyone opening the document will need this password. It's applied when you save."
+    } else {
+        "The document opens without a password; this password is needed to change the restrictions. It's applied when you save."
+    };
+    body = body.child(div().text_size(t.scaled(12.)).text_color(t.muted).child(note));
+    if let Some(problem) = problem {
+        body = body.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(problem));
+    } else if !error.is_empty() {
+        body = body.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error));
+    }
+    let ready = protect_problem(dialog).is_none();
+    let mut apply =
+        button("protect-apply", "Apply", Variant::Primary).on_click(move |_, _, _| confirm_protect(dialog));
+    if !ready {
+        apply = apply.opacity(0.55);
+    }
+    body.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap_2()
+            .child(
+                button("protect-cancel", "Cancel", Variant::Ghost)
+                    .on_click(move |_, _, _| close_protect(dialog)),
+            )
+            .child(apply),
+    )
 }
 
 // ===========================================================================
@@ -575,28 +1027,53 @@ pub fn protect_command(doc: Doc, args: &Args) -> Result<Value, String> {
         None => args.opt::<String>("owner_password")?,
     };
     let mut protection = Protection { open_password, permissions_password, ..Protection::default() };
-    if let Some(text) = args.opt::<String>("printing")? {
+    let printing = args.opt::<String>("printing")?;
+    let changes = args.opt::<String>("changes")?;
+    let copy = args.opt::<bool>("copy")?;
+    let accessibility = args.opt::<bool>("accessibility")?;
+    let restrictions_given =
+        printing.is_some() || changes.is_some() || copy.is_some() || accessibility.is_some();
+    if restrictions_given && protection.permissions_password.is_none() {
+        return Err("printing, changes, copy and accessibility need a permissions password".to_string());
+    }
+    if let Some(text) = printing {
         protection.printing = parse_printing(&text)?;
     }
-    if let Some(text) = args.opt::<String>("changes")? {
+    if let Some(text) = changes {
         protection.changes = parse_changes(&text)?;
     }
-    if let Some(copy) = args.opt::<bool>("copy")? {
+    if let Some(copy) = copy {
         protection.copy = copy;
     }
-    if let Some(accessibility) = args.opt::<bool>("accessibility")? {
+    if let Some(accessibility) = accessibility {
         protection.accessibility = accessibility;
     }
-    if let Some(text) = args.opt::<String>("algorithm")? {
+    let algorithm = match args.opt::<String>("algorithm")? {
+        Some(text) => Some(text),
+        None => args.opt::<String>("compatibility")?,
+    };
+    if let Some(text) = algorithm {
         protection.algorithm = parse_algorithm(&text)?;
     }
     if let Some(encrypt_metadata) = args.opt::<bool>("encrypt_metadata")? {
         protection.encrypt_metadata = encrypt_metadata;
     }
+    if matches!(protection.algorithm, Algorithm::Rc4_40 | Algorithm::Rc4_128) {
+        protection.encrypt_metadata = true;
+    }
+    if protection.algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
+        protection.printing = Printing::None;
+    }
     doc.apply(Edit::Protect(protection))?;
+    let mut security = snapshot_json(doc);
+    if let Some(obj) = security.as_object_mut() {
+        obj.insert("pending".into(), json!(true));
+        obj.insert("protected".into(), json!(true));
+    }
     Ok(json!({
         "pending": true,
-        "security": snapshot_json(doc),
+        "protected": true,
+        "security": security,
     }))
 }
 

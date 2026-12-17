@@ -129,6 +129,34 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
         ),
         ("Forms", vec![Cmd("view.fields"), Cmd("view.highlight-fields"), Sep, Cmd("form.reset")]),
         (
+            "Sign",
+            vec![
+                Cmd("sign.fill.text"),
+                Cmd("sign.fill.check"),
+                Cmd("sign.fill.cross"),
+                Cmd("sign.fill.dot"),
+                Cmd("sign.fill.line"),
+                Cmd("sign.fill.date"),
+                Cmd("sign.fill.signature"),
+                Cmd("sign.fill.initials"),
+                Sep,
+                Cmd("sign.fill.signature.change"),
+                Cmd("sign.fill.initials.change"),
+                Cmd("sign.fill.signature.remove"),
+                Cmd("sign.fill.initials.remove"),
+            ],
+        ),
+        (
+            "Protect",
+            vec![
+                Cmd("protect.password"),
+                Cmd("protect.unlock"),
+                Cmd("protect.remove"),
+                Sep,
+                Cmd("protect.properties"),
+            ],
+        ),
+        (
             "Comment",
             vec![
                 Cmd("tool.comment"),

@@ -17,6 +17,7 @@ mod annot;
 mod commands;
 mod doc;
 mod files;
+mod fillsign;
 mod find;
 mod forms;
 mod home;
@@ -103,12 +104,15 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         properties::watch_active(ws);
         annot::init();
         annot::watch_active(ws);
+        fillsign::init();
+        fillsign::watch_active(ws);
         redact::init();
         sanitize::init();
         print::init();
         forms::init();
         forms::bind_keys(cx);
         security::init(ws);
+        security::watch_active(ws);
         home::init();
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
@@ -159,10 +163,12 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
                 .child(annot::dialog())
+                .child(fillsign::dialog())
                 .child(redact::dialog())
                 .child(sanitize::dialog())
                 .child(print::dialog())
                 .child(security::dialog())
+                .child(security::protect_dialog_ui())
                 .children(home::dialogs(ws))
                 .child(command_palette())
                 .child(pages::finish())

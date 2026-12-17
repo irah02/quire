@@ -63,6 +63,9 @@ pub enum Tool {
     Comment,
     /// The Redact tool: dragging marks rectangular areas for redaction.
     Redact,
+    /// Fill & Sign: clicking places typed text, marks, dates or a saved
+    /// signature on the page.
+    FillSign,
 }
 
 impl Tool {
@@ -73,6 +76,7 @@ impl Tool {
             Tool::Hand => "hand",
             Tool::Comment => "comment",
             Tool::Redact => "redact",
+            Tool::FillSign => "fill-sign",
         }
     }
 }
@@ -238,6 +242,9 @@ pub fn tool() -> Tool {
 
 /// Sets the page tool, returning the new tool.
 pub fn set_tool(tool: Tool) -> Tool {
+    if tool != Tool::FillSign {
+        crate::fillsign::leave_tool();
+    }
     state().tool.set(tool);
     tool
 }

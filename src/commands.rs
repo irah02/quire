@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::annot;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
+use crate::fillsign;
 use crate::find;
 use crate::forms;
 use crate::home;
@@ -1197,21 +1198,89 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("document.unlock", "Unlock with Owner Password…")
-            .category("Document")
+        Command::new("protect.unlock", "Enter permissions password…")
+            .category("Protect")
             .description("Enter the owner (permissions) password to lift this document's restrictions")
             .param(Param::string("password", "The owner (permissions) password").optional())
             .enabled_when(move || ws.doc().is_some_and(|d| d.security.get().can_unlock))
-            .run_with(move |args| {
+            .run_with(move |args| with_doc(ws, |doc| protect_unlock(doc, args))),
+    );
+    command::register(
+        Command::new("protect.password", "Protect using password…")
+            .category("Protect")
+            .description(
+                "Open the Protect Using Password dialog, or apply open/permissions passwords and permissions from arguments; applied when saved",
+            )
+            .param(Param::string("open_password", "Password needed to open the document").optional())
+            .param(Param::string("user_password", "Alias for open_password").optional())
+            .param(
+                Param::string(
+                    "permissions_password",
+                    "Owner password needed to change security and lift restrictions",
+                )
+                .optional(),
+            )
+            .param(Param::string("owner_password", "Alias for permissions_password").optional())
+            .param(Param::string("printing", "Printing: none, low or high").optional())
+            .param(
+                Param::string(
+                    "changes",
+                    "Changes: none, pages, fill-sign, comment-fill-sign or any-except-extract",
+                )
+                .optional(),
+            )
+            .param(Param::boolean("copy", "Allow copying text and images").optional())
+            .param(Param::boolean("accessibility", "Allow accessibility text access").optional())
+            .param(Param::string("algorithm", "Encryption: aes-256, aes-128, rc4-128 or rc4-40").optional())
+            .param(Param::string("compatibility", "Alias for algorithm").optional())
+            .param(Param::boolean("encrypt_metadata", "Encrypt metadata (default true)").optional())
+            .enabled_when(move || {
+                ws.doc().is_some_and(|d| {
+                    let security = d.security.get();
+                    security.allows_security_change || security.can_unlock
+                })
+            })
+            .run_with(move |args| with_doc(ws, |doc| protect_password(doc, args))),
+    );
+    command::register(
+        Command::new("protect.remove", "Remove security")
+            .category("Protect")
+            .description("Remove password protection from the document; applied when saved")
+            .enabled_when(move || {
+                ws.doc().is_some_and(|d| {
+                    let security = d.security.get();
+                    security.encrypted && (security.allows_security_change || security.can_unlock)
+                })
+            })
+            .run_with(move |_| with_doc(ws, protect_remove)),
+    );
+    command::register(
+        Command::new("protect.properties", "Security properties…")
+            .category("Protect")
+            .description(
+                "Show the document's Security properties: encryption, permissions and security actions",
+            )
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
                 with_doc(ws, |doc| {
-                    if let Some(password) = args.opt::<String>("password")? {
-                        security::unlock_command(doc, &password)
-                    } else {
-                        security::prompt_unlock(doc);
-                        Ok(json!({ "prompted": true }))
+                    properties::open(doc, properties::Tab::Security);
+                    let mut snapshot = properties::snapshot_json(doc);
+                    if let Some(obj) = snapshot.as_object_mut() {
+                        obj.insert("open".into(), json!(true));
+                        obj.insert("tab".into(), json!("security"));
                     }
+                    Ok(snapshot)
                 })
             }),
+    );
+    command::register(
+        Command::new("document.unlock", "Unlock with Owner Password…")
+            .category("Document")
+            .description("Enter the owner (permissions) password to lift this document's restrictions")
+            .hide_from_palette()
+            .param(Param::string("password", "The owner (permissions) password").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.security.get().can_unlock))
+            .run_with(move |args| with_doc(ws, |doc| protect_unlock(doc, args))),
     );
     command::register(
         Command::new("document.protect", "Protect with Password")
@@ -1238,6 +1307,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .param(Param::boolean("copy", "Allow copying text and images").optional())
             .param(Param::boolean("accessibility", "Allow accessibility text access").optional())
             .param(Param::string("algorithm", "Encryption: aes-256, aes-128, rc4-128 or rc4-40").optional())
+            .param(Param::string("compatibility", "Alias for algorithm").optional())
             .param(Param::boolean("encrypt_metadata", "Encrypt metadata (default true)").optional())
             .enabled_when(move || ws.doc().is_some_and(|d| d.security.get().allows_security_change))
             .run_with(move |args| with_doc(ws, |doc| security::protect_command(doc, args))),
@@ -1246,6 +1316,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("document.remove-protection", "Remove Security")
             .category("Document")
             .description("Remove password protection from the document; applied when saved")
+            .hide_from_palette()
             .enabled_when(move || {
                 ws.doc().is_some_and(|d| {
                     let security = d.security.get();
@@ -1331,11 +1402,95 @@ pub fn register(ws: Workspace, side: Sidebar) {
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);
 
+    // ---- Fill & Sign -------------------------------------------------------
+    fillsign::register_commands(ws);
+
     // ---- Redaction, sanitize, print and optimize --------------------------
     redact::register_commands(ws);
     sanitize::register_commands(ws);
     crate::print::register_commands(ws);
     optimize::register_commands(ws);
+}
+
+/// The `protect.password` command: applies protection from arguments, or
+/// prompts for the owner password / opens the Protect Using Password dialog.
+fn protect_password(doc: Doc, args: &Args) -> CommandResult {
+    let has_args = args.opt::<String>("open_password")?.is_some()
+        || args.opt::<String>("user_password")?.is_some()
+        || args.opt::<String>("permissions_password")?.is_some()
+        || args.opt::<String>("owner_password")?.is_some()
+        || args.opt::<String>("printing")?.is_some()
+        || args.opt::<String>("changes")?.is_some()
+        || args.opt::<bool>("copy")?.is_some()
+        || args.opt::<bool>("accessibility")?.is_some()
+        || args.opt::<String>("algorithm")?.is_some()
+        || args.opt::<String>("compatibility")?.is_some()
+        || args.opt::<bool>("encrypt_metadata")?.is_some();
+    if has_args {
+        return security::protect_command(doc, args);
+    }
+    if command::from_automation() {
+        return Err(
+            "pass open_password and/or permissions_password to protect from automation; the dialog only opens interactively"
+                .to_string(),
+        );
+    }
+    let security_info = doc.security.get_untracked();
+    if security_info.can_unlock {
+        security::prompt_unlock_then(doc, Some(security::UnlockThen::Protect));
+        return Ok(json!({ "prompted": true, "unlock_required": true }));
+    }
+    if !security_info.allows_security_change {
+        return Err("This document's security settings don't allow changes".to_string());
+    }
+    security::open_protect(doc);
+    let mut snapshot = security::snapshot_json(doc);
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert("open".into(), json!(true));
+        obj.insert("prompted".into(), json!(true));
+    }
+    Ok(snapshot)
+}
+
+/// The `protect.remove` command: asks for the owner password first when the
+/// document is restricted, then removes protection.
+fn protect_remove(doc: Doc) -> CommandResult {
+    let security_info = doc.security.get_untracked();
+    if !security_info.encrypted {
+        return Err("The document isn't protected".to_string());
+    }
+    if security_info.can_unlock {
+        if command::from_automation() {
+            return Err(
+                "The document is restricted: unlock it first with protect.unlock and its permissions password"
+                    .to_string(),
+            );
+        }
+        security::prompt_unlock_then(doc, Some(security::UnlockThen::Remove));
+        return Ok(json!({ "prompted": true, "unlock_required": true }));
+    }
+    let mut snapshot = security::remove_protection_command(doc)?;
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert("removed".into(), json!(true));
+    }
+    toast::success("Security will be removed when you save");
+    Ok(snapshot)
+}
+
+/// The `protect.unlock` command: with a password unlocks directly, without
+/// one shows the owner-password prompt.
+fn protect_unlock(doc: Doc, args: &Args) -> CommandResult {
+    if let Some(password) = args.opt::<String>("password")? {
+        return security::unlock_command(doc, &password);
+    }
+    if !doc.security.get_untracked().can_unlock {
+        return Err("The document is not restricted".to_string());
+    }
+    if command::from_automation() {
+        return Err("pass password to unlock from automation".to_string());
+    }
+    security::prompt_unlock(doc);
+    Ok(json!({ "prompted": true }))
 }
 
 /// Parses an optional rectangle argument `[x0, y0, x1, y1]`.

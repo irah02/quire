@@ -712,6 +712,28 @@ fn render(
                     window.refresh();
                     return;
                 }
+                if tool_now == view::Tool::FillSign {
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        if let Err(err) = crate::fillsign::click_off_page(doc) {
+                            toast::error(err);
+                        }
+                        set_drag_mode(DragMode::None);
+                        window.refresh();
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    if let Err(err) = crate::fillsign::page_clicked(doc, page, info, view_pt) {
+                        toast::error(err);
+                    }
+                    set_drag_mode(DragMode::None);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::Comment {
                     if let Some(reason) = doc.read_only.get_untracked() {
                         toast::error(reason);
@@ -998,12 +1020,15 @@ fn render(
         .bg(backdrop)
         .child(menu)
         .child(crate::forms::overlay(doc, &layout, (sx, sy)))
+        .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
         .child(crate::find::bar(doc));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
         root = root.child(annot::toolbar(doc));
     } else if tool == view::Tool::Redact {
         root = root.child(crate::redact::toolbar(doc));
+    } else if tool == view::Tool::FillSign {
+        root = root.child(crate::fillsign::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1047,6 +1072,15 @@ fn update_cursor(
     let cy = my - origin.1 + scroll.1;
     if tool == view::Tool::Redact {
         window.set_window_cursor_style(CursorStyle::Crosshair);
+        return;
+    }
+    if tool == view::Tool::FillSign {
+        let style = if matches!(crate::fillsign::active_tool(), crate::fillsign::FillTool::Text) {
+            CursorStyle::IBeam
+        } else {
+            CursorStyle::Crosshair
+        };
+        window.set_window_cursor_style(style);
         return;
     }
     if tool == view::Tool::Comment {

@@ -30,6 +30,14 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Home screen.** With no document open, Quire shows its mark, a big Open button, recent files
   (with their last-opened times and missing files greyed out) and an All Tools catalogue of every
   command grouped by category. Drop PDFs onto the window or page view to open them.
+* **Fill & Sign.** Type text onto a page, place checkmarks, crosses, dots, lines and today's
+  date, and sign or initial with a drawn or typed signature saved in the app's data folder and
+  reusable across documents. The Signature and Protect menus expose every tool, and the toolbar
+  shows the saved signature and initials for change or removal.
+* **Password protection.** Protect a document with open and permissions passwords, choose
+  encryption (AES-256, AES-128, RC4-128 or RC4-40), printing, changes, copying and accessibility
+  permissions, unlock a restricted document with its owner password, remove security and inspect
+  Security properties. Protection is applied by the engine when the document is saved.
 * **Menus and tools.** File ▸ Open Recent lists the recent files; every command appears with its
   shortcut in the menus, the palette and the All Tools catalogue.
 * **Commands everywhere.** Every action is a command, so it has a shortcut, a menu item and an

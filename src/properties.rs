@@ -14,7 +14,6 @@ use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
 use crate::doc::{Doc, Workspace, file_size};
-use crate::security;
 use crate::view::use_theme;
 
 /// One editable Description entry, as read from `/Info` (and XMP).
@@ -494,7 +493,7 @@ fn description_body(dialog: PropertiesDialog) -> impl IntoElement {
             note = note.child(button("properties-unlock", "Unlock…", Variant::Ghost).on_click(
                 move |_, _, _| {
                     close(dialog);
-                    security::prompt_unlock(doc);
+                    command::trigger("protect.unlock", Args::new());
                 },
             ));
         }
@@ -610,16 +609,26 @@ fn security_body(dialog: PropertiesDialog) -> impl IntoElement {
     };
     let security = doc.security.get();
     if !security.encrypted && security.method.is_none() {
-        return div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(property_row(("security", "method"), "Security method", "No security"))
-            .child(property_row(
-                ("security", "restrictions"),
-                "Restrictions",
-                "None — everything is allowed",
-            ));
+        let mut rows: Vec<AnyElement> = vec![
+            property_row(("security", "method"), "Security method", "No security").into_any_element(),
+            property_row(("security", "restrictions"), "Restrictions", "None — everything is allowed")
+                .into_any_element(),
+        ];
+        if security.allows_security_change {
+            rows.push(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button("security-protect", "Protect using password…", Variant::Primary).on_click(
+                        move |_, _, _| {
+                            close(dialog);
+                            command::trigger("protect.password", Args::new());
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        return div().flex().flex_col().gap_2().children(rows);
     }
     let method = security.method.clone().unwrap_or_else(|| "Unknown".to_string());
     let mut rows: Vec<AnyElement> = vec![
@@ -665,20 +674,28 @@ fn security_body(dialog: PropertiesDialog) -> impl IntoElement {
     let mut actions: Vec<AnyElement> = Vec::new();
     if security.can_unlock {
         actions.push(
-            button("security-unlock", "Unlock with Owner Password…", Variant::Primary)
+            button("security-unlock", "Unlock…", Variant::Primary)
                 .on_click(move |_, _, _| {
                     close(dialog);
-                    security::prompt_unlock(doc);
+                    command::trigger("protect.unlock", Args::new());
                 })
                 .into_any_element(),
         );
     }
-    if security.allows_security_change && security.encrypted {
+    if security.allows_security_change {
         actions.push(
-            button("security-remove", "Remove Security", Variant::Ghost)
+            button("security-change", "Change settings…", Variant::Ghost)
                 .on_click(move |_, _, _| {
                     close(dialog);
-                    command::trigger("document.remove-protection", Args::new());
+                    command::trigger("protect.password", Args::new());
+                })
+                .into_any_element(),
+        );
+        actions.push(
+            button("security-remove", "Remove security", Variant::Ghost)
+                .on_click(move |_, _, _| {
+                    close(dialog);
+                    command::trigger("protect.remove", Args::new());
                 })
                 .into_any_element(),
         );

@@ -27,8 +27,8 @@ pub const MAX_RECENT: usize = 12;
 
 /// Preferred order of the command categories in the catalogue.
 const CATEGORY_ORDER: &[&str] = &[
-    "File", "Edit", "View", "Go", "Pages", "Document", "Comment", "Find", "Forms", "Redact", "Text",
-    "Recovery",
+    "File", "Edit", "View", "Go", "Pages", "Document", "Comment", "Sign", "Protect", "Find", "Forms",
+    "Redact", "Text", "Recovery",
 ];
 
 /// One recently opened file, as persisted in the app's state file.

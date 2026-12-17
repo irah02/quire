@@ -43,3 +43,6 @@ vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde
 # doesn't enable. Remove once Ripplet enables it.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+
+[build-dependencies]
+embed-resource = "3"

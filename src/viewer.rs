@@ -1590,16 +1590,20 @@ fn render(
         })
         .child(
             canvas(
-                move |bounds, _, _| {
+                move |bounds, window, _| {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     ORIGIN
                         .with(|o| *o.borrow_mut() = (f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                     if viewport.get_untracked() != size {
                         viewport.set(size);
                     }
-                    bounds
+                    // The page cursor applies only where the pages are the
+                    // topmost thing: the tool strip and popups over them keep
+                    // their own.
+                    window.insert_hitbox(bounds, ripplet::gpui::HitboxBehavior::Normal)
                 },
-                move |_, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut ripplet::gpui::App| {
+                move |_, hitbox: ripplet::gpui::Hitbox, window: &mut Window, cx: &mut ripplet::gpui::App| {
+                    let bounds = hitbox.bounds;
                     let started = std::time::Instant::now();
                     pages::take_blank();
                     paint_pages(
@@ -1624,7 +1628,7 @@ fn render(
                     );
                     update_cursor(
                         window,
-                        bounds,
+                        &hitbox,
                         doc,
                         &pages_info,
                         &canvas_layout,
@@ -1694,12 +1698,13 @@ fn is_space_key(key: &str) -> bool {
     key == " " || key == "space"
 }
 
-/// Sets the mouse cursor for the page view: an I-beam over text, or the hand
-/// cursors while panning.
+/// Sets the mouse cursor where the pages are topmost: hands and resize arrows
+/// over annotations a press would move or resize, the tool's own cursor
+/// (crosshair, I-beam), an I-beam over text, or the hands while panning.
 #[allow(clippy::too_many_arguments)]
 fn update_cursor(
     window: &mut Window,
-    bounds: Bounds<Pixels>,
+    hitbox: &ripplet::gpui::Hitbox,
     doc: Doc,
     pages: &[PageInfo],
     layout: &Layout,
@@ -1709,8 +1714,10 @@ fn update_cursor(
     panning: bool,
 ) {
     let mouse = window.mouse_position();
+    let mut set = |style: CursorStyle| window.set_cursor_style(style, hitbox);
     let mx = f32::from(mouse.x);
     let my = f32::from(mouse.y);
+    let bounds = hitbox.bounds;
     let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     if mx < origin.0
         || my < origin.1
@@ -1721,25 +1728,37 @@ fn update_cursor(
     }
     if tool == view::Tool::Hand || space_down || panning {
         let style = if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand };
-        window.set_window_cursor_style(style);
+        set(style);
         return;
     }
     let cx = mx - origin.0 + scroll.0;
     let cy = my - origin.1 + scroll.1;
+    // Annotations that a press would move or resize: hands and arrows.
+    let drag_any = match tool {
+        view::Tool::Select | view::Tool::FillSign => Some(true),
+        view::Tool::Comment => Some(false),
+        _ => None,
+    };
+    if let Some(any) = drag_any
+        && let Some(style) = annot::drag_cursor(doc, layout, pages, cx, cy, any)
+    {
+        set(style);
+        return;
+    }
     if tool == view::Tool::PrepareForm {
-        window.set_window_cursor_style(crate::forms_author::cursor_at(doc, layout, pages, cx, cy));
+        set(crate::forms_author::cursor_at(doc, layout, pages, cx, cy));
         return;
     }
     if tool == view::Tool::EditText {
-        window.set_window_cursor_style(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
+        set(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
         return;
     }
     if tool == view::Tool::MarqueeZoom {
-        window.set_window_cursor_style(CursorStyle::Crosshair);
+        set(CursorStyle::Crosshair);
         return;
     }
     if tool == view::Tool::Redact || tool == view::Tool::Measure || tool == view::Tool::Camera {
-        window.set_window_cursor_style(CursorStyle::Crosshair);
+        set(CursorStyle::Crosshair);
         return;
     }
     if tool == view::Tool::FillSign {
@@ -1748,7 +1767,7 @@ fn update_cursor(
         } else {
             CursorStyle::Crosshair
         };
-        window.set_window_cursor_style(style);
+        set(style);
         return;
     }
     if tool == view::Tool::Comment {
@@ -1758,31 +1777,32 @@ fn update_cursor(
         } else {
             CursorStyle::Crosshair
         };
-        window.set_window_cursor_style(style);
+        set(style);
         return;
     }
     if tool == view::Tool::AddText {
-        window.set_window_cursor_style(CursorStyle::IBeam);
+        set(CursorStyle::IBeam);
         return;
     }
     if tool == view::Tool::Sign {
-        window.set_window_cursor_style(CursorStyle::Crosshair);
+        set(CursorStyle::Crosshair);
         return;
     }
     if tool == view::Tool::Link || tool == view::Tool::Snapshot {
-        window.set_window_cursor_style(CursorStyle::Crosshair);
+        set(CursorStyle::Crosshair);
         return;
     }
     if tool == view::Tool::ColumnSelect {
-        window.set_window_cursor_style(CursorStyle::IBeam);
+        set(CursorStyle::IBeam);
         return;
     }
     if tool == view::Tool::Select && annot::annotation_at(doc, layout, pages, cx, cy).is_some() {
-        window.set_window_cursor_style(CursorStyle::PointingHand);
+        // Locked annotations: still clickable to select.
+        set(CursorStyle::PointingHand);
         return;
     }
     if selection::over_text(doc, layout, pages, cx, cy) {
-        window.set_window_cursor_style(CursorStyle::IBeam);
+        set(CursorStyle::IBeam);
     }
 }
 

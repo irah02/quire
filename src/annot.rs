@@ -3403,6 +3403,19 @@ mod tests {
     }
 
     #[test]
+    fn handles_get_arrows_that_match_their_direction() {
+        use ripplet::gpui::CursorStyle;
+        assert_eq!(super::handle_cursor(0), CursorStyle::ResizeUpLeftDownRight);
+        assert_eq!(super::handle_cursor(4), CursorStyle::ResizeUpLeftDownRight);
+        assert_eq!(super::handle_cursor(2), CursorStyle::ResizeUpRightDownLeft);
+        assert_eq!(super::handle_cursor(6), CursorStyle::ResizeUpRightDownLeft);
+        assert_eq!(super::handle_cursor(1), CursorStyle::ResizeUpDown);
+        assert_eq!(super::handle_cursor(5), CursorStyle::ResizeUpDown);
+        assert_eq!(super::handle_cursor(3), CursorStyle::ResizeLeftRight);
+        assert_eq!(super::handle_cursor(7), CursorStyle::ResizeLeftRight);
+    }
+
+    #[test]
     fn view_and_user_space_round_trip() {
         let p = page(200., 300.);
         let [ux, uy] = p.view_to_user_f64(10., 20.);
@@ -3536,6 +3549,66 @@ pub fn gesture_start(
     let rect = annotation_view_rect(a, info);
     GESTURE.set(Some(Gesture { key, handle: None, rect, start: pt, now: pt }));
     true
+}
+
+/// The cursor for an annotation drag at a content point: while a drag runs,
+/// a closed hand (moving) or the handle's resize arrows; otherwise resize
+/// arrows over the selected annotation's handles and an open hand over one
+/// that can be moved (with `any`, over any annotation, as `gesture_start`
+/// would grab). `None` where a press would not start a drag.
+pub fn drag_cursor(
+    doc: Doc,
+    layout: &Layout,
+    pages: &[PageInfo],
+    content_x: f32,
+    content_y: f32,
+    any: bool,
+) -> Option<ripplet::gpui::CursorStyle> {
+    use ripplet::gpui::CursorStyle;
+    if let Some(g) = GESTURE.get() {
+        return Some(g.handle.map_or(CursorStyle::ClosedHand, handle_cursor));
+    }
+    if doc.read_only.get_untracked().is_some() {
+        return None;
+    }
+    let page = layout.page_at_point(content_x, content_y)?;
+    let info = pages.get(page)?;
+    let pt = content_to_view(layout, page, info, content_x, content_y)?;
+    let annotations = doc.annotations.get_untracked();
+    let find = |key: (usize, usize)| annotations.iter().find(|a| a.page == key.0 && a.index == key.1);
+    let tolerance = 6.0 / layout.zoom.max(0.05);
+    if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
+        && let Some(a) = find(key)
+        && !a.locked
+    {
+        let rect = annotation_view_rect(a, info);
+        if resizable(&a.subtype) {
+            for (i, h) in handle_points(rect).iter().enumerate() {
+                if (pt[0] - h[0]).abs() <= tolerance && (pt[1] - h[1]).abs() <= tolerance {
+                    return Some(handle_cursor(i as u8));
+                }
+            }
+        }
+        if pt[0] >= rect[0] - 2. && pt[0] <= rect[2] + 2. && pt[1] >= rect[1] - 2. && pt[1] <= rect[3] + 2. {
+            return Some(CursorStyle::OpenHand);
+        }
+    }
+    if !any {
+        return None;
+    }
+    let key = annotation_at(doc, layout, pages, content_x, content_y)?;
+    (!find(key)?.locked).then_some(CursorStyle::OpenHand)
+}
+
+/// The resize arrows for a selection handle (0 = top-left, clockwise).
+fn handle_cursor(handle: u8) -> ripplet::gpui::CursorStyle {
+    use ripplet::gpui::CursorStyle;
+    match handle {
+        0 | 4 => CursorStyle::ResizeUpLeftDownRight,
+        2 | 6 => CursorStyle::ResizeUpRightDownLeft,
+        1 | 5 => CursorStyle::ResizeUpDown,
+        _ => CursorStyle::ResizeLeftRight,
+    }
 }
 
 /// Follows the pointer during a gesture. Constant time: it only stores the

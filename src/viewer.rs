@@ -13,12 +13,14 @@ use std::collections::HashMap;
 
 use pdfcraft_engine::DocId;
 use ripplet::gpui::{
-    Bounds, ContentMask, Hsla, Pixels, ScrollEvent, Window, canvas, fill, hsla, point, px, size,
+    Bounds, ContentMask, CursorStyle, FocusHandle, Hsla, KeyDownEvent, KeyUpEvent, MouseButton, Pixels,
+    ScrollEvent, Window, canvas, fill, hsla, point, px, size,
 };
 use ripplet::prelude::*;
 
 use crate::doc::{Doc, Fit, PageInfo};
 use crate::pages;
+use crate::selection::{self, Selection};
 use crate::view::{self, ViewLayout, ViewMode, use_theme};
 
 /// Space around the pages, and between pages and rows.
@@ -371,11 +373,43 @@ impl Layout {
     }
 }
 
+/// What a pointer drag on the page view is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragMode {
+    None,
+    Select,
+    Word,
+    Line,
+    Pan,
+}
+
 thread_local! {
     /// Each document's last layout, for commands that scroll by pages.
     static LAYOUTS: RefCell<HashMap<DocId, Layout>> = RefCell::new(HashMap::new());
     /// Where the view sits in the window, for pointer-anchored zoom.
     static ORIGIN: RefCell<(f32, f32)> = const { RefCell::new((0., 0.)) };
+    /// The page view's focus handle, for space-drag and keyboard focus.
+    static PAGE_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+    /// The drag currently in progress on the page view.
+    static DRAG_MODE: RefCell<DragMode> = const { RefCell::new(DragMode::None) };
+}
+
+/// Creates the page view's focus handle. Call once in the app's setup.
+pub fn init(cx: &mut ripplet::gpui::App) {
+    let focus = cx.focus_handle().tab_stop(true);
+    PAGE_FOCUS.with(|f| *f.borrow_mut() = Some(focus));
+}
+
+fn page_focus() -> FocusHandle {
+    PAGE_FOCUS.with(|f| f.borrow().clone().expect("viewer::init was not called"))
+}
+
+fn drag_mode() -> DragMode {
+    DRAG_MODE.with(|d| *d.borrow())
+}
+
+fn set_drag_mode(mode: DragMode) {
+    DRAG_MODE.with(|d| *d.borrow_mut() = mode);
 }
 
 /// The document's last layout, if it was shown.
@@ -487,7 +521,7 @@ fn rotate_point(x: f32, y: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32
 }
 
 /// Maps a rectangle in page points into the rotated view's page points.
-fn rotate_rect(rect: [f32; 4], page_w: f32, page_h: f32, rotation: u16) -> [f32; 4] {
+pub(crate) fn rotate_rect(rect: [f32; 4], page_w: f32, page_h: f32, rotation: u16) -> [f32; 4] {
     if rotation.is_multiple_of(360) {
         return rect;
     }
@@ -545,20 +579,33 @@ pub fn page_view(doc: Doc) -> Component {
     component_props(doc, |doc| {
         // The view's size, learned when it lays out.
         let viewport = signal((0f32, 0f32));
-        move |_, _| render(doc.get(), viewport)
+        let space = signal(false);
+        let panning = signal(false);
+        move |_, _| render(doc.get(), viewport, space, panning)
     })
 }
 
-fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
+fn render(
+    doc: Doc,
+    viewport: Signal<(f32, f32)>,
+    space: Signal<bool>,
+    panning: Signal<bool>,
+) -> impl IntoElement {
     let t = use_theme();
     let _ = pages::tick();
     let _ = crate::find::tick();
+    let _ = crate::text::tick();
+    crate::text::request(doc);
     let pages_info = doc.pages.get();
     let look = doc.look.get();
     let (vw, vh) = viewport.get();
     let fit = doc.fit.get();
     let current = doc.current.get_untracked();
     let view = view::layout();
+    let tool = view::state().tool.get();
+    let selection = doc.selection.get();
+    let space_down = space.get();
+    let panning_now = panning.get();
     let zoom = if vw > 0. { Layout::zoom_for_view(fit, &pages_info, current, (vw, vh), &view) } else { 1. };
     let layout = Layout::new_with(&pages_info, zoom, (vw, vh), view);
     let max = layout.max_scroll();
@@ -605,30 +652,117 @@ fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
     let content = layout.content;
     let backdrop = t.background;
     let paper_edge: Hsla = t.border;
-    div()
-        .id("page-view")
-        .relative()
+    let selection_color = t.accent.opacity(0.32);
+    let focus = page_focus();
+
+    let on_drag = move |e: &DragEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
+        if e.button != MouseButton::Left {
+            return;
+        }
+        let Some(l) = layout_of(doc.id) else { return };
+        let local = (f32::from(e.local.x), f32::from(e.local.y));
+        let (sx, sy) = doc.scroll.get_untracked();
+        let content_pos = (local.0 + sx, local.1 + sy);
+        let pan = view::state().tool.get_untracked() == view::Tool::Hand || space.get_untracked();
+        match e.phase {
+            DragPhase::Start => {
+                if pan {
+                    set_drag_mode(DragMode::Pan);
+                    panning.set(true);
+                    window.refresh();
+                    return;
+                }
+                let pages = doc.pages.get_untracked();
+                let Some(pos) = selection::glyph_box_at(doc, &l, &pages, content_pos.0, content_pos.1) else {
+                    selection::clear(doc);
+                    set_drag_mode(DragMode::None);
+                    return;
+                };
+                if e.click_count >= 3 {
+                    selection::select_line(doc, pos);
+                    set_drag_mode(DragMode::Line);
+                } else if e.click_count == 2 {
+                    selection::select_word(doc, pos);
+                    set_drag_mode(DragMode::Word);
+                } else {
+                    selection::set(doc, pos, pos);
+                    set_drag_mode(DragMode::Select);
+                }
+            }
+            DragPhase::Move => match drag_mode() {
+                DragMode::Pan => {
+                    let max = l.max_scroll();
+                    let (dx, dy) = (f32::from(e.delta.x), f32::from(e.delta.y));
+                    doc.scroll.update(|s| {
+                        s.0 = (s.0 - dx).clamp(0., max.0);
+                        s.1 = (s.1 - dy).clamp(0., max.1);
+                    });
+                }
+                DragMode::Select => {
+                    let pages = doc.pages.get_untracked();
+                    if let Some(pos) =
+                        selection::hit_test(doc, &l, &pages, content_pos.0, content_pos.1, true)
+                    {
+                        selection::extend_to(doc, pos);
+                    }
+                }
+                _ => {}
+            },
+            DragPhase::End => {
+                set_drag_mode(DragMode::None);
+                if panning.get_untracked() {
+                    panning.set(false);
+                }
+                window.refresh();
+            }
+            _ => {}
+        }
+    };
+
+    let on_scroll = move |e: &ScrollEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
+        let Some(l) = layout_of(id) else { return };
+        let delta = e.delta.pixel_delta(px(16.));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        if e.modifiers.platform || e.modifiers.control {
+            let origin = ORIGIN.with(|o| *o.borrow());
+            let anchor = (f32::from(e.position.x) - origin.0, f32::from(e.position.y) - origin.1);
+            let factor = (dy / 400.).exp();
+            zoom_to(doc, l.zoom * factor, Some(anchor));
+        } else {
+            let (dx, dy) = if e.modifiers.shift && dx == 0. { (dy, 0.) } else { (dx, dy) };
+            let max = l.max_scroll();
+            doc.scroll.update(|s| {
+                s.0 = (s.0 - dx).clamp(0., max.0);
+                s.1 = (s.1 - dy).clamp(0., max.1);
+            });
+        }
+        window.refresh();
+    };
+
+    let area = drag_area("page-view-drag", on_drag)
         .debug_selector(|| "page-view".into())
+        .key_context("PageView")
+        .track_focus(&focus)
         .size_full()
         .bg(backdrop)
-        .on_scroll(move |e: &ScrollEvent, window: &mut Window, _| {
-            let Some(l) = layout_of(id) else { return };
-            let delta = e.delta.pixel_delta(px(16.));
-            let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-            if e.modifiers.platform || e.modifiers.control {
-                let origin = ORIGIN.with(|o| *o.borrow());
-                let anchor = (f32::from(e.position.x) - origin.0, f32::from(e.position.y) - origin.1);
-                let factor = (dy / 400.).exp();
-                zoom_to(doc, l.zoom * factor, Some(anchor));
-            } else {
-                let (dx, dy) = if e.modifiers.shift && dx == 0. { (dy, 0.) } else { (dx, dy) };
-                let max = l.max_scroll();
-                doc.scroll.update(|s| {
-                    s.0 = (s.0 - dx).clamp(0., max.0);
-                    s.1 = (s.1 - dy).clamp(0., max.1);
-                });
+        .on_scroll(on_scroll)
+        .on_mouse_move(|_: &ripplet::gpui::MouseMoveEvent, window, _| window.refresh())
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if is_space_key(&e.keystroke.key) {
+                if !space.get_untracked() {
+                    space.set(true);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
             }
-            window.refresh();
+        })
+        .on_key_up(move |e: &KeyUpEvent, window, _| {
+            if is_space_key(&e.keystroke.key) {
+                if space.get_untracked() {
+                    space.set(false);
+                }
+                window.prevent_default();
+            }
         })
         .child(
             canvas(
@@ -641,14 +775,87 @@ fn render(doc: Doc, viewport: Signal<(f32, f32)>) -> impl IntoElement {
                     }
                     bounds
                 },
-                move |_, bounds: Bounds<Pixels>, window, _| {
-                    paint_pages(window, bounds, id, look, &pages_info, &layout, (sx, sy), paper_edge);
+                move |_, bounds: Bounds<Pixels>, window: &mut Window, _| {
+                    paint_pages(
+                        window,
+                        bounds,
+                        doc,
+                        look,
+                        &pages_info,
+                        &layout,
+                        (sx, sy),
+                        paper_edge,
+                        selection.as_ref(),
+                        selection_color,
+                    );
+                    update_cursor(
+                        window,
+                        bounds,
+                        doc,
+                        &pages_info,
+                        &layout,
+                        (sx, sy),
+                        tool,
+                        space_down,
+                        panning_now,
+                    );
                 },
             )
             .size_full(),
         )
-        .child(scrollbar(doc, (vw, vh), content, sy))
-        .child(crate::find::bar(doc))
+        .child(scrollbar(doc, (vw, vh), content, sy));
+
+    let menu = context_menu("page-view-menu", area, || {
+        vec![
+            command::menu_item("edit.copy"),
+            command::menu_item("edit.select-all"),
+            command::menu_item("find.selection"),
+        ]
+    })
+    .fill();
+    div().id("page-view-shell").relative().size_full().bg(backdrop).child(menu).child(crate::find::bar(doc))
+}
+
+fn is_space_key(key: &str) -> bool {
+    let key = key.to_lowercase();
+    key == " " || key == "space"
+}
+
+/// Sets the mouse cursor for the page view: an I-beam over text, or the hand
+/// cursors while panning.
+#[allow(clippy::too_many_arguments)]
+fn update_cursor(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    doc: Doc,
+    pages: &[PageInfo],
+    layout: &Layout,
+    scroll: (f32, f32),
+    tool: view::Tool,
+    space_down: bool,
+    panning: bool,
+) {
+    let mouse = window.mouse_position();
+    let mx = f32::from(mouse.x);
+    let my = f32::from(mouse.y);
+    let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    if mx < origin.0
+        || my < origin.1
+        || mx > origin.0 + f32::from(bounds.size.width)
+        || my > origin.1 + f32::from(bounds.size.height)
+    {
+        return;
+    }
+    if tool == view::Tool::Hand || space_down || panning {
+        let style = if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand };
+        window.set_window_cursor_style(style);
+        return;
+    }
+    let cx = mx - origin.0 + scroll.0;
+    let cy = my - origin.1 + scroll.1;
+    if selection::over_text(doc, layout, pages, cx, cy) {
+        window.set_window_cursor_style(CursorStyle::IBeam);
+    }
 }
 
 fn layout_of(id: DocId) -> Option<Layout> {
@@ -659,13 +866,16 @@ fn layout_of(id: DocId) -> Option<Layout> {
 fn paint_pages(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    id: DocId,
+    doc: Doc,
     look: usize,
     pages_info: &[PageInfo],
     layout: &Layout,
     scroll: (f32, f32),
     edge: Hsla,
+    selection: Option<&Selection>,
+    selection_color: Hsla,
 ) {
+    let id = doc.id;
     let device = window.scale_factor();
     let (ox, oy) = (f32::from(bounds.origin.x) - scroll.0, f32::from(bounds.origin.y) - scroll.1);
     let view_top = scroll.1;
@@ -698,6 +908,21 @@ fn paint_pages(
                 layout.rotation,
             );
             paint_highlights(window, id, i, painted, layout.zoom, layout.rotation, (info.width, info.height));
+            if let Some(selection) = selection
+                && let Some(text) = crate::text::cached_page(doc, i)
+                && let Some(range) = selection.range_on(i, text.glyphs.len())
+            {
+                selection::paint_on_page(
+                    window,
+                    &text,
+                    range,
+                    painted,
+                    layout.zoom,
+                    layout.rotation,
+                    (info.width, info.height),
+                    selection_color,
+                );
+            }
         }
     });
 }

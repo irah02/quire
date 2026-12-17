@@ -49,6 +49,26 @@ impl ViewMode {
     }
 }
 
+/// The active pointer tool on the page view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    /// Select text by dragging, double- or triple-clicking.
+    #[default]
+    Select,
+    /// Drag the page view to pan.
+    Hand,
+}
+
+impl Tool {
+    /// The stable name used in automation results.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tool::Select => "select",
+            Tool::Hand => "hand",
+        }
+    }
+}
+
 /// A snapshot of the layout choices, without reactive reads. `viewer::Layout`
 /// takes this so its geometry can be tested independently of the app state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +109,8 @@ pub struct ViewState {
     pub rotation: Signal<u16>,
     /// Light theme on (the default is `Theme::studio()` dark).
     pub light: Signal<bool>,
+    /// The active page tool (Select by default; Hand pans).
+    pub tool: Signal<Tool>,
     pub read_mode: Signal<bool>,
     /// The requested full-screen state, mirrored for the status/automation.
     pub full_screen: Signal<bool>,
@@ -147,6 +169,7 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         two_up_cover,
         rotation,
         light,
+        tool: signal(Tool::Select),
         read_mode: signal(false),
         full_screen: signal(false),
     };
@@ -195,6 +218,38 @@ fn light_theme() -> Theme {
     t.focus = hsla(217. / 360., 0.91, 0.5, 1.);
     t.density = Theme::studio().density;
     t
+}
+
+/// The active page tool.
+pub fn tool() -> Tool {
+    state().tool.get_untracked()
+}
+
+/// Sets the page tool, returning the new tool.
+pub fn set_tool(tool: Tool) -> Tool {
+    state().tool.set(tool);
+    tool
+}
+
+/// Switches between the Select and Hand tools, returning the new tool.
+pub fn toggle_hand_tool() -> Tool {
+    let next = match state().tool.get_untracked() {
+        Tool::Select => Tool::Hand,
+        Tool::Hand => Tool::Select,
+    };
+    set_tool(next)
+}
+
+/// Writes `text` to the clipboard through the window's app handle.
+pub fn write_to_clipboard(text: String) {
+    let win = WINDOW.with(|w| w.borrow().clone());
+    let Some((_, app)) = win else { return };
+    spawn_local(async move {
+        app.update(|cx| {
+            cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_string(text));
+        });
+    })
+    .detach();
 }
 
 /// Toggles light and dark themes, returning whether light is now on.
@@ -286,6 +341,7 @@ pub fn json(doc: Option<Doc>) -> Value {
         "rotation": layout.rotation,
         "theme": if light { "light" } else { "dark" },
         "light": light,
+        "tool": s.tool.get_untracked().as_str(),
         "read_mode": s.read_mode.get_untracked(),
         "full_screen": s.full_screen.get_untracked(),
     });

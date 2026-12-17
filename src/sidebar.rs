@@ -34,6 +34,8 @@ const LABEL_H: f32 = 18.;
 pub struct Sidebar {
     pub panel: Signal<Option<&'static str>>,
     pub width: Signal<f32>,
+    /// Thumbnail size as a percentage, 50 to 150.
+    pub thumb_size: Signal<f32>,
     /// The last panel shown, so `view.sidebar` reopens it.
     last: Signal<Option<&'static str>>,
 }
@@ -43,6 +45,12 @@ impl Sidebar {
     pub fn new() -> Self {
         let panel = persisted_panel();
         let width = persisted("sidebar_width", 240.0f32);
+        let thumb_size = persisted_with(
+            "thumbnail_size",
+            100.0f32,
+            |percent| *percent,
+            |percent: f32| Some(percent.clamp(50., 150.)),
+        );
         let last = signal(panel.get_untracked().or(Some(THUMBNAILS)));
         effect(move || {
             if let Some(name) = panel.get() {
@@ -53,7 +61,7 @@ impl Sidebar {
                 });
             }
         });
-        Sidebar { panel, width, last }
+        Sidebar { panel, width, thumb_size, last }
     }
 
     /// Shows `name`, or hides the panel when it is already the open one.
@@ -106,7 +114,7 @@ pub fn sidebar(doc: Doc, side: Sidebar, page_view: impl IntoElement) -> impl Int
     let t = use_theme();
     let viewer: AnyElement = div().size_full().child(page_view).into_any_element();
     let main: AnyElement = match side.panel.get() {
-        Some(name) => split("sidebar", side.width, panel(doc, name), viewer)
+        Some(name) => split("sidebar", side.width, panel(doc, side, name), viewer)
             .min(160.)
             .max(420.)
             .reset_to(240.)
@@ -152,16 +160,17 @@ fn rail(side: Sidebar) -> impl IntoElement {
         .child(button(PROPERTIES, "Properties", Icon::Info))
 }
 
-fn panel(doc: Doc, name: &'static str) -> AnyElement {
+fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
     match name {
         OUTLINE => outline_panel(doc).into_any_element(),
         PROPERTIES => properties_panel(doc).into_any_element(),
-        _ => thumbnails_panel(doc).into_any_element(),
+        _ => thumbnails_panel(doc, side).into_any_element(),
     }
 }
 
-/// A panel's frame: a compact caps-like header over its content.
-fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
+/// A panel's frame: a compact caps-like header over its content, with an
+/// optional control at the right of the header.
+fn panel_frame(name: &'static str, extra: Option<AnyElement>, body: impl IntoElement) -> Stateful<Div> {
     let t = use_theme();
     let title = match name {
         OUTLINE => "OUTLINE",
@@ -186,6 +195,8 @@ fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
                 .flex_none()
                 .flex()
                 .items_center()
+                .justify_between()
+                .gap_2()
                 .px_3()
                 .border_b_1()
                 .border_color(t.border)
@@ -195,7 +206,8 @@ fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.muted)
                         .child(title),
-                ),
+                )
+                .children(extra),
         )
         .child(div().flex_1().min_h_0().child(body))
 }
@@ -204,10 +216,11 @@ fn panel_frame(name: &'static str, body: impl IntoElement) -> Stateful<Div> {
 // Thumbnails
 // ===========================================================================
 
-fn thumbnails_panel(doc: Doc) -> Component {
+fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
     component(move || {
         let list_state = ListHandle::new();
         let shown_current = RefCell::new(None::<usize>);
+        let last_size = RefCell::new(0f32);
         let rows = derived(move || doc.pages.get().as_ref().clone());
         move |_, _| {
             let t = use_theme();
@@ -217,6 +230,17 @@ fn thumbnails_panel(doc: Doc) -> Component {
             let current = doc.current.get();
             let selected = doc.selected.get();
             let count = pages_info.len();
+            let percent = side.thumb_size.get().clamp(50., 150.);
+            if (*last_size.borrow() - percent).abs() > 0.01 {
+                if *last_size.borrow() > 0. {
+                    list_state.remeasure();
+                    *shown_current.borrow_mut() = None;
+                }
+                *last_size.borrow_mut() = percent;
+            }
+            let scale = percent / 100.;
+            let thumb_w = THUMB_W * scale;
+            let thumb_max_h = THUMB_MAX_H * scale;
 
             if count > 0 && *shown_current.borrow() != Some(current) {
                 list_state.scroll_to_reveal(current.min(count - 1));
@@ -234,10 +258,10 @@ fn thumbnails_panel(doc: Doc) -> Component {
                 let is_current = i == current;
                 let is_selected = selected.contains(&i);
                 let aspect = (h_pt / w_pt.max(1.)).max(0.05);
-                let mut draw_w = THUMB_W;
+                let mut draw_w = thumb_w;
                 let mut draw_h = draw_w * aspect;
-                if draw_h > THUMB_MAX_H {
-                    draw_h = THUMB_MAX_H;
+                if draw_h > thumb_max_h {
+                    draw_h = thumb_max_h;
                     draw_w = draw_h / aspect;
                 }
                 let selector = format!("thumb-{i}");
@@ -317,7 +341,25 @@ fn thumbnails_panel(doc: Doc) -> Component {
                             .child(label),
                     )
             });
-            panel_frame(THUMBNAILS, div().size_full().child(list.size_full()))
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().w(px(78.)).child(slider("thumbnail-size", side.thumb_size, 50.0..=150.0).step(1.)),
+                )
+                .child(
+                    div()
+                        .w(px(32.))
+                        .text_size(t.scaled(10.))
+                        .text_color(t.muted)
+                        .child(format!("{percent:.0}%")),
+                );
+            panel_frame(
+                THUMBNAILS,
+                Some(header.into_any_element()),
+                div().size_full().child(list.size_full()),
+            )
         }
     })
     .key(("thumbnails", doc.id.0 as usize))
@@ -331,6 +373,7 @@ fn outline_panel(doc: Doc) -> Component {
     component(move || {
         let selected = signal(None::<Vec<usize>>);
         let expanded = signal(HashSet::<Vec<usize>>::new());
+        let search = signal(String::new());
         // Selecting a bookmark (with the mouse or the keyboard) follows its page.
         effect(move || {
             if let Some(path) = selected.get() {
@@ -340,12 +383,29 @@ fn outline_panel(doc: Doc) -> Component {
                 }
             }
         });
+        // While searching, expand the ancestors of matching entries so
+        // every match is visible.
+        effect(move || {
+            let outline = doc.outline.get();
+            let needle = search.get().trim().to_lowercase();
+            if needle.is_empty() {
+                return;
+            }
+            let mut paths = HashSet::new();
+            expand_for_matches(&outline, &mut Vec::new(), &needle, &mut paths);
+            let missing: Vec<Vec<usize>> =
+                paths.into_iter().filter(|path| !expanded.with_untracked(|e| e.contains(path))).collect();
+            if !missing.is_empty() {
+                expanded.update(|e| e.extend(missing));
+            }
+        });
         move |_, _| {
             let t = use_theme();
             let outline = doc.outline.get();
             if outline.is_empty() {
                 return panel_frame(
                     OUTLINE,
+                    None,
                     div()
                         .id("outline-empty")
                         .debug_selector(|| "outline-empty".into())
@@ -363,17 +423,115 @@ fn outline_panel(doc: Doc) -> Component {
                         ),
                 );
             }
-            let tree = tree_view("outline", move || bookmark_items(&doc.outline.get()), selected, expanded)
-                .on_activate(move |path: Vec<usize>| {
-                    let page = doc.outline.with_untracked(|items| page_at(items, &path));
-                    if let Some(page) = page {
-                        viewer::show_page(doc, page);
+            let needle = search.get().trim().to_lowercase();
+            let no_matches = !needle.is_empty() && filtered_bookmark_items(&outline, &needle).is_empty();
+            let tree = tree_view(
+                "outline",
+                move || {
+                    let outline = doc.outline.get();
+                    let needle = search.get().trim().to_lowercase();
+                    if needle.is_empty() {
+                        bookmark_items(&outline)
+                    } else {
+                        filtered_bookmark_items(&outline, &needle)
                     }
-                });
-            panel_frame(OUTLINE, div().size_full().p_1().child(tree))
+                },
+                selected,
+                expanded,
+            )
+            .on_activate(move |path: Vec<usize>| {
+                let page = doc.outline.with_untracked(|items| page_at(items, &path));
+                if let Some(page) = page {
+                    viewer::show_page(doc, page);
+                }
+            });
+            let content: AnyElement = if no_matches {
+                div()
+                    .id("outline-no-matches")
+                    .debug_selector(|| "outline-no-matches".into())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .text_size(t.scaled(12.))
+                    .text_color(t.muted)
+                    .child("No matching bookmarks")
+                    .into_any_element()
+            } else {
+                tree.into_any_element()
+            };
+            let body = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(
+                    div().p_2().flex_none().border_b_1().border_color(t.border).child(
+                        div().id("outline-search").debug_selector(|| "outline-search".into()).child(
+                            text_input(search)
+                                .key("outline-search-input")
+                                .text_size(t.scaled(12.))
+                                .placeholder("Search bookmarks"),
+                        ),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().p_1().child(content));
+            panel_frame(OUTLINE, None, body)
         }
     })
     .key(("outline", doc.id.0 as usize))
+}
+
+/// Bookmark entries matching `needle` (case-insensitive), keeping their
+/// ancestors for nesting and their original path keys.
+fn filtered_bookmark_items(items: &[Bookmark], needle: &str) -> Vec<TreeItem<Vec<usize>>> {
+    let mut out = Vec::new();
+    filter_bookmark_items(items, &mut Vec::new(), needle, &mut out);
+    out
+}
+
+fn filter_bookmark_items(
+    items: &[Bookmark],
+    path: &mut Vec<usize>,
+    needle: &str,
+    out: &mut Vec<TreeItem<Vec<usize>>>,
+) -> bool {
+    let mut matched = false;
+    for (i, bookmark) in items.iter().enumerate() {
+        path.push(i);
+        let key = path.clone();
+        let mut children = Vec::new();
+        let child_matched = filter_bookmark_items(&bookmark.children, path, needle, &mut children);
+        path.pop();
+        let self_matched = bookmark.title.to_lowercase().contains(needle);
+        if self_matched || child_matched {
+            out.push(TreeItem::new(key, bookmark.title.clone()).children(children));
+            matched = true;
+        }
+    }
+    matched
+}
+
+/// Expands the paths of entries that have matching descendants.
+fn expand_for_matches(
+    items: &[Bookmark],
+    path: &mut Vec<usize>,
+    needle: &str,
+    out: &mut HashSet<Vec<usize>>,
+) -> bool {
+    let mut matched = false;
+    for (i, bookmark) in items.iter().enumerate() {
+        path.push(i);
+        let child_matched = expand_for_matches(&bookmark.children, path, needle, out);
+        let self_matched = bookmark.title.to_lowercase().contains(needle);
+        if child_matched {
+            out.insert(path.clone());
+        }
+        path.pop();
+        matched |= self_matched || child_matched;
+    }
+    matched
 }
 
 fn bookmark_items(items: &[Bookmark]) -> Vec<TreeItem<Vec<usize>>> {
@@ -426,6 +584,7 @@ fn properties_panel(doc: Doc) -> Component {
             }
             panel_frame(
                 PROPERTIES,
+                None,
                 div()
                     .id("properties-scroll")
                     .size_full()

@@ -20,7 +20,9 @@ mod organize;
 mod pages;
 mod recovery;
 mod safety;
+mod selection;
 mod sidebar;
+mod text;
 mod view;
 mod viewer;
 
@@ -75,7 +77,9 @@ fn app(ws: Workspace, two_paged: bool) -> Component {
         if two_paged {
             view::apply_two_paged();
         }
+        viewer::init(cx);
         pages::init();
+        text::init();
         find::init();
         organize::init();
         files::init();
@@ -169,6 +173,10 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 undo,
                 redo,
                 MenuItem::separator(),
+                command::menu_item("edit.copy"),
+                command::menu_item("edit.select-all"),
+                command::menu_item("find.selection"),
+                MenuItem::separator(),
                 command::menu_item("find.show"),
                 MenuItem::separator(),
                 command::menu_item("palette.open"),
@@ -182,6 +190,9 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "view.two-up",
                 "view.two-up-continuous",
                 "view.two-up-cover",
+                "-",
+                "view.select-tool",
+                "view.hand-tool",
                 "-",
                 "view.rotate-cw",
                 "view.rotate-ccw",
@@ -451,7 +462,7 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
     let page_text = if label.is_empty() || label == number {
         format!("Page {number} of {}", pages.len())
     } else {
-        format!("Page {label} ({number} of {})", pages.len())
+        format!("{label} ({number} of {})", pages.len())
     };
     let size = pages.get(current).map(|p| format!("{:.0} × {:.0} pt", p.width, p.height)).unwrap_or_default();
     let fit = doc.fit.get();
@@ -459,13 +470,35 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
     let state = view::state();
     let mode = state.mode.get();
     let light = state.light.get();
+    let active_tool = state.tool.get();
     let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
         icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
     };
     bar.child(tool("status-prev", Icon::ChevronUp, "Previous page", false, "go.previous-page"))
         .child(tool("status-next", Icon::ChevronDown, "Next page", false, "go.next-page"))
-        .child(div().text_color(t.text).child(page_text))
+        .child(
+            div()
+                .id("status-page")
+                .debug_selector(|| "status-page".into())
+                .text_color(t.text)
+                .child(page_text),
+        )
         .child(div().pl_3().border_l_1().border_color(t.border).child(size))
+        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+        .child(tool(
+            "status-select-tool",
+            Icon::MousePointer2,
+            "Select tool (V)",
+            active_tool == view::Tool::Select,
+            "view.select-tool",
+        ))
+        .child(tool(
+            "status-hand-tool",
+            Icon::Hand,
+            "Hand tool (H)",
+            active_tool == view::Tool::Hand,
+            "view.hand-tool",
+        ))
         .child(div().w(px(1.)).h(px(16.)).bg(t.border))
         .child(tool(
             "status-continuous",

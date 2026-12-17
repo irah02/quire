@@ -8,11 +8,13 @@ use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
 use serde_json::json;
 
-use crate::doc::{Doc, Fit, Workspace};
+use crate::doc::{self, Doc, Fit, Workspace};
 use crate::find;
 use crate::organize;
+use crate::selection;
 use crate::sidebar::{self, Sidebar};
-use crate::view::{self, ViewMode};
+use crate::text;
+use crate::view::{self, Tool, ViewMode};
 use crate::viewer;
 use crate::{files, recovery, safety};
 
@@ -259,6 +261,32 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .yield_to_text_input()
             .enabled_when(move || ws.doc().is_some_and(|d| d.redo.get().is_some()))
             .run_with(move |_| with_doc(ws, |d| d.redo().map(|_| json!(null)))),
+    );
+
+    command::register(
+        Command::new("edit.copy", "Copy")
+            .category("Edit")
+            .description("Copy the selected text to the clipboard")
+            .keys("mod-c")
+            .yield_to_text_input()
+            .enabled_when(move || ws.doc().is_some_and(selection::has_selection))
+            .run_with(move |_| with_doc(ws, selection::copy)),
+    );
+    command::register(
+        Command::new("edit.select-all", "Select All")
+            .category("Edit")
+            .description("Select all text on the current page")
+            .keys("mod-a")
+            .yield_to_text_input()
+            .enabled_when(move || {
+                ws.doc().is_some_and(|doc| !doc.organize.get_untracked() && doc.page_count() > 0)
+            })
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    let glyphs = selection::select_all_page(doc)?;
+                    Ok(json!({ "page": doc.current.get_untracked() + 1, "glyphs": glyphs }))
+                })
+            }),
     );
 
     // ---- Pages -------------------------------------------------------------
@@ -512,6 +540,19 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 })
             }),
     );
+    command::register(
+        Command::new("find.selection", "Find Selection")
+            .category("Find")
+            .description("Find the selected text in the document")
+            .keys("mod-shift-f")
+            .enabled_when(move || ws.doc().is_some_and(selection::has_selection))
+            .run_with(move |_| {
+                with_doc(ws, |doc| {
+                    let matches = find::search_selection(doc)?;
+                    Ok(json!({ "matches": matches }))
+                })
+            }),
+    );
     shortcut_when("f3", move || doc_ok(ws), move |_, _| command::trigger("find.next", Args::new()));
     shortcut_when("shift-f3", move || doc_ok(ws), move |_, _| command::trigger("find.previous", Args::new()));
 
@@ -681,6 +722,70 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| with_doc(ws, |doc| Ok(json!({ "organize": organize::toggle(doc) })))),
     );
+    command::register(
+        Command::new("view.select-tool", "Select Tool")
+            .category("View")
+            .description("Select text by dragging, double- or triple-clicking")
+            .keys("v")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::set_tool(Tool::Select);
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.hand-tool", "Hand Tool")
+            .category("View")
+            .description("Toggle the hand tool that drags the page view to pan")
+            .keys("h")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::toggle_hand_tool();
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.thumbnail-size", "Thumbnail Size")
+            .category("View")
+            .description("Set the sidebar thumbnail size, 50 to 150 percent")
+            .param(
+                Param::json("percent", "Thumbnail size, 50 to 150 percent (omit to read the current size)")
+                    .optional(),
+            )
+            .param(Param::json("size", "Alias for percent").optional())
+            .run_with(move |args| {
+                let raw = if let Some(v) = args.opt::<serde_json::Value>("percent")? {
+                    Some(v)
+                } else {
+                    args.opt::<serde_json::Value>("size")?
+                };
+                let current = side.thumb_size.get_untracked().clamp(50., 150.);
+                let percent = match raw {
+                    None => current,
+                    Some(value) => {
+                        let mut number = match value {
+                            serde_json::Value::Number(n) => n.as_f64().unwrap_or(f64::NAN) as f32,
+                            serde_json::Value::String(s) => {
+                                s.trim().parse::<f32>().map_err(|_| "percent must be a number")?
+                            }
+                            _ => return Err("percent must be a number".to_string()),
+                        };
+                        if !number.is_finite() {
+                            return Err("percent must be a number".to_string());
+                        }
+                        if number > 0. && number < 3. {
+                            number *= 100.;
+                        }
+                        if !(50. ..=150.).contains(&number) {
+                            return Err("Thumbnail size must be between 50 and 150 percent".to_string());
+                        }
+                        side.thumb_size.set(number);
+                        number
+                    }
+                };
+                Ok(json!({ "percent": percent, "scale": percent as f64 / 100.0 }))
+            }),
+    );
     let zoom = move |up: bool| {
         move || {
             if let Some(doc) = ws.doc() {
@@ -822,19 +927,95 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("go.page", "Go to Page")
             .category("Go")
-            .description("Show a page, numbered from 1")
-            .param(Param::new("page", ParamKind::Number, "The page number, from 1"))
+            .description("Show a page by number from 1 or by its page label")
+            .param(Param::new("page", ParamKind::Json, "The page number from 1, or a page label").optional())
+            .param(Param::new("label", ParamKind::String, "A page label (alternative to page)").optional())
+            .hide_from_palette()
             .enabled_when(move || doc_ok(ws))
             .run_with(move |args| {
-                let page: f64 = args.get("page")?;
+                let spec = if let Some(value) = args.opt::<serde_json::Value>("page")? {
+                    value
+                } else if let Some(label) = args.opt::<String>("label")? {
+                    json!(label)
+                } else {
+                    return Err("missing argument `page`".to_string());
+                };
                 with_doc(ws, |doc| {
-                    let n = doc.pages.get_untracked().len();
-                    let page = page as usize;
-                    if page == 0 || page > n {
-                        return Err(format!("The document has pages 1 to {n}"));
+                    let pages = doc.pages.get_untracked();
+                    let page = doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?;
+                    viewer::show_page(doc, page);
+                    Ok(json!({ "page": page + 1, "label": doc::page_label(&pages, page) }))
+                })
+            }),
+    );
+    command::register(
+        Command::new("text.get", "Get Text")
+            .category("Text")
+            .description("Extract text from a page, a rectangle on the page, or every page of the document")
+            .param(
+                Param::json("page", "The page number from 1 or label (defaults to the shown page)")
+                    .optional(),
+            )
+            .param(
+                Param::json("rect", "Rectangle [x0, y0, x1, y1] in page points to extract within").optional(),
+            )
+            .param(Param::boolean("all", "Extract every page, joined page by page").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let all = args.opt::<bool>("all")?.unwrap_or(false);
+                let spec = if let Some(value) = args.opt::<serde_json::Value>("page")? {
+                    Some(value)
+                } else {
+                    args.opt::<String>("label")?.map(|label| json!(label))
+                };
+                let rect = parse_rect(args.opt::<serde_json::Value>("rect")?)?;
+                with_doc(ws, |doc| {
+                    let pages = doc.pages.get_untracked();
+                    let total = pages.len();
+                    if total == 0 {
+                        return Err("The document has no pages".to_string());
                     }
-                    viewer::show_page(doc, page - 1);
-                    Ok(json!(null))
+                    if all {
+                        let numbers: Vec<usize> = (0..total).collect();
+                        let texts = text::ensure_pages_sync(doc, &numbers)?;
+                        let mut joined = Vec::new();
+                        let mut list = Vec::with_capacity(numbers.len());
+                        for (&page, page_text) in numbers.iter().zip(texts.iter()) {
+                            let extracted = extract_text(page_text, rect);
+                            list.push(json!({
+                                "page": page + 1,
+                                "label": doc::page_label(&pages, page),
+                                "text": extracted,
+                            }));
+                            if !extracted.is_empty() {
+                                joined.push(extracted);
+                            }
+                        }
+                        return Ok(json!({
+                            "text": joined.join("\n"),
+                            "pages": list,
+                            "count": total,
+                        }));
+                    }
+                    let page = match spec {
+                        Some(spec) => doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+                        None => doc.current.get_untracked().min(total - 1),
+                    };
+                    let texts = text::ensure_pages_sync(doc, &[page])?;
+                    let page_text = &texts[0];
+                    let extracted = extract_text(page_text, rect);
+                    let mut value = json!({
+                        "page": page + 1,
+                        "label": doc::page_label(&pages, page),
+                        "text": extracted,
+                    });
+                    if let Some(rect) = rect {
+                        value["rect"] = json!(rect);
+                    }
+                    if page_text.truncated {
+                        value["truncated"] = json!(true);
+                    }
+                    Ok(value)
                 })
             }),
     );
@@ -861,6 +1042,13 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         "rotation": view::layout_untracked().rotation,
                         "theme": if view::state().light.get_untracked() { "light" } else { "dark" },
                         "light": view::state().light.get_untracked(),
+                        "tool": view::tool().as_str(),
+                        "has_selection": doc.selection.get_untracked().is_some(),
+                        "selected_text": if doc.selection.get_untracked().is_some() {
+                            selection::selected_text(doc)
+                        } else {
+                            None
+                        },
                         "read_mode": view::state().read_mode.get_untracked(),
                         "full_screen": view::state().full_screen.get_untracked(),
                         "dirty": doc.dirty.get_untracked(),
@@ -871,6 +1059,32 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 })
             }),
     );
+}
+
+/// Parses an optional rectangle argument `[x0, y0, x1, y1]`.
+fn parse_rect(value: Option<serde_json::Value>) -> Result<Option<[f32; 4]>, String> {
+    let Some(value) = value else { return Ok(None) };
+    let items = value.as_array().ok_or_else(|| "rect must be an array [x0, y0, x1, y1]".to_string())?;
+    if items.len() != 4 {
+        return Err("rect must be an array [x0, y0, x1, y1]".to_string());
+    }
+    let mut rect = [0f32; 4];
+    for (i, item) in items.iter().enumerate() {
+        rect[i] = item.as_f64().ok_or_else(|| "rect coordinates must be numbers".to_string())? as f32;
+    }
+    Ok(Some(rect))
+}
+
+/// Extracts a page's text, optionally only the glyphs inside `rect` (as
+/// column select reads them, one row per visual line).
+fn extract_text(text: &pdfcraft_render::PageText, rect: Option<[f32; 4]>) -> String {
+    match rect {
+        Some(rect) => {
+            let glyphs = text.glyphs_in(rect);
+            if glyphs.is_empty() { String::new() } else { text.column_text(&glyphs) }
+        }
+        None => text.plain_text(),
+    }
 }
 
 fn dirs_home() -> Option<PathBuf> {

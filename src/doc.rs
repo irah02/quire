@@ -94,6 +94,8 @@ pub struct Doc {
     pub organize: Signal<bool>,
     /// A page the view should bring into view, consumed when it lays out.
     pub go_to: Signal<Option<usize>>,
+    /// The selected text, as reading-order anchor and head glyph positions.
+    pub selection: Signal<Option<crate::selection::Selection>>,
 }
 
 impl Doc {
@@ -154,6 +156,7 @@ impl Doc {
             select_anchor: signal(None),
             organize: signal(false),
             go_to: signal(None),
+            selection: signal(None),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
         doc.sync();
@@ -202,6 +205,7 @@ impl Doc {
             return;
         };
         let (pages, outline, info, dirty, undo, redo, look, read_only) = state;
+        let old_look = self.look.get_untracked();
         set_if_changed(self.pages, Arc::new(pages));
         set_if_changed(self.outline, Arc::new(outline));
         set_if_changed(self.info, Arc::new(info));
@@ -210,6 +214,9 @@ impl Doc {
         set_if_changed(self.redo, redo);
         set_if_changed(self.look, look);
         set_if_changed(self.read_only, read_only);
+        if old_look != look {
+            crate::selection::clear(*self);
+        }
         // Keep page references inside the (possibly shorter) document.
         let count = self.pages.with_untracked(|p| p.len());
         if self.current.get_untracked() >= count {
@@ -218,6 +225,11 @@ impl Doc {
         let selected = self.selected.get_untracked();
         if selected.iter().any(|&p| p >= count) {
             self.selected.set(selected.into_iter().filter(|&p| p < count).collect());
+        }
+        if let Some(selection) = self.selection.get_untracked()
+            && (selection.anchor.page >= count || selection.head.page >= count)
+        {
+            crate::selection::clear(*self);
         }
         let anchor = self.select_anchor.get_untracked();
         if let Some(a) = anchor {
@@ -278,6 +290,7 @@ impl Doc {
         with_session(|s| s.close(self.id));
         crate::pages::forget(self.id);
         crate::find::forget(self.id);
+        crate::text::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -316,6 +329,61 @@ pub fn file_size(bytes: usize) -> String {
         format!("{:.1} KB", b / 1024.)
     } else {
         format!("{:.1} MB", b / (1024. * 1024.))
+    }
+}
+
+/// The label shown for a page: its `/PageLabels` label, falling back to its
+/// 1-based page number.
+pub fn page_label(pages: &[PageInfo], index: usize) -> String {
+    pages
+        .get(index)
+        .map(|p| if p.label.is_empty() { (index + 1).to_string() } else { p.label.clone() })
+        .unwrap_or_default()
+}
+
+/// Resolves a page specification, a number from 1 or a page label (with a
+/// physical page number as fallback), to a 0-based page index.
+pub fn resolve_page(pages: &[PageInfo], current: usize, spec: &serde_json::Value) -> Result<usize, String> {
+    let n = pages.len();
+    if n == 0 {
+        return Err("The document has no pages".to_string());
+    }
+    match spec {
+        serde_json::Value::Number(number) => {
+            let Some(value) = number.as_f64() else {
+                return Err("page must be a number or a label".to_string());
+            };
+            if !value.is_finite() || value.fract() != 0.0 {
+                return Err(format!("Page must be a whole number from 1 to {n}"));
+            }
+            if value < 1.0 || value > n as f64 {
+                return Err(format!("The document has pages 1 to {n}"));
+            }
+            Ok(value as usize - 1)
+        }
+        serde_json::Value::String(text) => {
+            let raw = text.as_str();
+            if current < n && page_label(pages, current) == raw {
+                return Ok(current);
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("Enter a page number or label".to_string());
+            }
+            if let Some(page) = (0..n).find(|&i| page_label(pages, i).eq_ignore_ascii_case(trimmed)) {
+                return Ok(page);
+            }
+            let numeric =
+                trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(trimmed).trim();
+            if let Ok(page) = numeric.parse::<usize>()
+                && page >= 1
+                && page <= n
+            {
+                return Ok(page - 1);
+            }
+            Err(format!("No page is labelled \"{raw}\""))
+        }
+        _ => Err("page must be a number or a label string".to_string()),
     }
 }
 

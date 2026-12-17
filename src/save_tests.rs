@@ -94,6 +94,38 @@ fn atomic_write_keeps_permissions_and_symlinks() {
     assert!(leftovers(&t.0).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn atomic_write_gives_a_new_file_the_default_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new("newperms");
+    let reference = t.0.join("reference");
+    std::fs::File::create(&reference).unwrap();
+    let path = t.0.join("new.pdf");
+    write_atomically(&path, b"x").unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), mode(&reference), "as any new file would get");
+}
+
+#[cfg(unix)]
+#[test]
+fn atomic_write_replaces_a_stale_temporary_and_keeps_a_private_file_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new("private");
+    let path = t.0.join("private.pdf");
+    std::fs::write(&path, b"old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // A temporary file left by an earlier crash, world-readable, is replaced
+    // rather than reused or blocking the save.
+    let stale = t.0.join(format!(".private.pdf.{}.quire-tmp", std::process::id()));
+    std::fs::write(&stale, b"stale").unwrap();
+    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write_atomically(&path, b"secret").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(leftovers(&t.0).is_empty());
+}
+
 #[test]
 fn an_annotation_survives_save_and_reopen() {
     let t = TempDir::new("annot");

@@ -802,9 +802,22 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let tmp = dir.join(format!(".{name}.{}.quire-tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
+        let existing = std::fs::metadata(&target).ok();
+        // A leftover from an earlier crash would make create_new fail.
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Replacing a file: owner-only from the start, so a private document
+        // is never readable by others while it is being written; its own
+        // permissions are copied over once the bytes are in. A new file
+        // gets the usual default (the umask decides).
+        #[cfg(unix)]
+        if existing.is_some() {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
-        if let Ok(meta) = std::fs::metadata(&target) {
+        if let Some(meta) = existing {
             file.set_permissions(meta.permissions())?;
         }
         file.sync_all()

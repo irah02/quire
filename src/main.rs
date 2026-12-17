@@ -15,12 +15,15 @@
 
 mod annot;
 mod commands;
+mod create;
 mod doc;
+mod export;
 mod files;
 mod fillsign;
 mod find;
 mod forms;
 mod home;
+mod jobs;
 mod menubar;
 mod optimize;
 mod organize;
@@ -98,6 +101,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         find::init();
         organize::init();
         files::init();
+        jobs::init();
+        create::init(ws);
+        export::init();
         recovery::init();
         safety::init(cx);
         properties::init();
@@ -170,6 +176,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(security::dialog())
                 .child(security::protect_dialog_ui())
                 .children(home::dialogs(ws))
+                .child(create::dialogs())
+                .child(export::dialogs(ws))
+                .child(jobs::dialog())
                 .child(command_palette())
                 .child(pages::finish())
         }

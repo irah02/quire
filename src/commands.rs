@@ -1410,6 +1410,10 @@ pub fn register(ws: Workspace, side: Sidebar) {
     sanitize::register_commands(ws);
     crate::print::register_commands(ws);
     optimize::register_commands(ws);
+
+    // ---- Create and export -------------------------------------------------
+    crate::create::register_commands(ws);
+    crate::export::register_commands(ws);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

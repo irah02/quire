@@ -270,6 +270,21 @@ pub fn write_to_clipboard(text: String) {
     .detach();
 }
 
+/// Reads the system clipboard through the window's app handle, then calls
+/// `f` on the UI thread with what it held.
+pub fn read_clipboard_then(f: impl FnOnce(Option<ripplet::gpui::ClipboardItem>) + 'static) {
+    let win = WINDOW.with(|w| w.borrow().clone());
+    let Some((_, app)) = win else {
+        f(None);
+        return;
+    };
+    spawn_local(async move {
+        let item = app.update(|cx| cx.read_from_clipboard());
+        f(item);
+    })
+    .detach();
+}
+
 /// Toggles light and dark themes, returning whether light is now on.
 pub fn toggle_theme() -> bool {
     let light = state().light;

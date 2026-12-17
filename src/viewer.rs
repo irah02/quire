@@ -424,6 +424,7 @@ enum DragMode {
     ColumnSelect,
     FormPrepare,
     CameraCorner,
+    Sign,
 }
 
 thread_local! {
@@ -655,6 +656,7 @@ fn render(
     crate::snapshot::paint_tick();
     crate::measure::paint_tick();
     crate::ocr::paint_tick();
+    crate::sign::paint_tick();
     crate::a11y::flash_tick();
     let _ = doc.column.get();
     crate::text::request(doc);
@@ -832,6 +834,22 @@ fn render(
                         toast::error(err);
                     }
                     set_drag_mode(DragMode::EditText);
+                    window.refresh();
+                    return;
+                }
+                if tool_now == view::Tool::Sign {
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    crate::sign::draft_start(doc, page, view_pt);
+                    set_drag_mode(DragMode::Sign);
                     window.refresh();
                     return;
                 }
@@ -1035,6 +1053,11 @@ fn render(
                     crate::ocr::camera_drag_move(doc, &l, &pages, content_pos.0, content_pos.1);
                     window.refresh();
                 }
+                DragMode::Sign => {
+                    let pages = doc.pages.get_untracked();
+                    crate::sign::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -1084,6 +1107,11 @@ fn render(
                 }
                 if mode == DragMode::CameraCorner {
                     crate::ocr::camera_drag_end();
+                }
+                if mode == DragMode::Sign
+                    && let Err(err) = crate::sign::draft_finish(doc)
+                {
+                    toast::error(err);
                 }
                 if panning.get_untracked() {
                     panning.set(false);
@@ -1350,6 +1378,8 @@ fn render(
         root = root.child(crate::measure::toolbar(doc));
     } else if tool == view::Tool::Camera {
         root = root.child(crate::ocr::camera_toolbar(doc));
+    } else if tool == view::Tool::Sign {
+        root = root.child(crate::sign::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1424,6 +1454,10 @@ fn update_cursor(
     }
     if tool == view::Tool::AddText {
         window.set_window_cursor_style(CursorStyle::IBeam);
+        return;
+    }
+    if tool == view::Tool::Sign {
+        window.set_window_cursor_style(CursorStyle::Crosshair);
         return;
     }
     if tool == view::Tool::Link || tool == view::Tool::Snapshot {
@@ -1607,6 +1641,16 @@ fn paint_pages(
                 info,
                 accent,
                 selection_color,
+            );
+            crate::sign::paint_page_overlays(
+                window,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
             );
         }
     });

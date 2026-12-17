@@ -191,6 +191,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Cmd("view.layers"),
                 Cmd("view.attachments"),
                 Cmd("view.fields"),
+                Cmd("view.signatures"),
                 Cmd("view.properties"),
                 Sep,
                 Cmd("view.highlight-fields"),
@@ -242,6 +243,13 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
         (
             "Sign",
             vec![
+                Cmd("sign.digital"),
+                Cmd("sign.certify"),
+                Cmd("sign.certify_invisible"),
+                Sep,
+                Cmd("sign.validate"),
+                Cmd("sign.panel"),
+                Sep,
                 Cmd("sign.fill.text"),
                 Cmd("sign.fill.check"),
                 Cmd("sign.fill.cross"),

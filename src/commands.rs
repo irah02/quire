@@ -1002,6 +1002,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     );
     panel_command("view.fields", "Form Fields", sidebar::FIELDS, "Show or hide the form fields panel");
     panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
+    panel_command("view.signatures", "Signatures", sidebar::SIGNATURES, "Show or hide the signatures panel");
     command::register(
         Command::new("view.highlight-fields", "Highlight Fields")
             .category("View")
@@ -1418,8 +1419,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);
 
-    // ---- Fill & Sign -------------------------------------------------------
+    // ---- Fill & Sign and digital signatures --------------------------------
     fillsign::register_commands(ws);
+    crate::sign::register_commands(ws, side);
 
     // ---- Redaction, sanitize, print and optimize --------------------------
     redact::register_commands(ws);

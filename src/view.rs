@@ -83,6 +83,8 @@ pub enum Tool {
     Measure,
     /// Enhance camera image: drag the four corners onto a photographed page.
     Camera,
+    /// Sign or certify: drag a signature rectangle or click an empty signature field.
+    Sign,
 }
 
 impl Tool {
@@ -102,6 +104,7 @@ impl Tool {
             Tool::PrepareForm => "prepare-form",
             Tool::Measure => "measure",
             Tool::Camera => "camera",
+            Tool::Sign => "sign",
         }
     }
 }
@@ -287,6 +290,9 @@ pub fn set_tool(tool: Tool) -> Tool {
     }
     if tool != Tool::Camera {
         crate::ocr::leave_camera();
+    }
+    if tool != Tool::Sign {
+        crate::sign::leave_tool();
     }
     state().tool.set(tool);
     tool

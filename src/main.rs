@@ -52,6 +52,7 @@ mod search;
 mod security;
 mod selection;
 mod sidebar;
+mod sign;
 mod snapshot;
 mod standards;
 mod text;
@@ -140,6 +141,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         annot::watch_active(ws);
         fillsign::init();
         fillsign::watch_active(ws);
+        sign::init();
+        sign::watch_active(ws);
         edit_text::init();
         edit_text::watch_active(ws);
         redact::init();
@@ -211,6 +214,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(forms_author::dialogs(ws))
                 .child(annot::dialog())
                 .child(fillsign::dialog())
+                .child(sign::dialogs())
                 .child(redact::dialog())
                 .child(sanitize::dialog())
                 .child(print::dialog())

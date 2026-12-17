@@ -203,6 +203,8 @@ pub struct Doc {
     pub attachments: Signal<Arc<Vec<AttachmentInfo>>>,
     /// The selected annotation, as (0-based page, `/Annots` index).
     pub selected_annot: Signal<Option<(usize, usize)>>,
+    /// Signature fields and their validation results mirrored from the engine.
+    pub signatures: Signal<Arc<Vec<crate::sign::SignatureEntry>>>,
 }
 
 impl Doc {
@@ -280,6 +282,7 @@ impl Doc {
             layer_order: signal(Arc::new(Vec::new())),
             attachments: signal(Arc::new(Vec::new())),
             selected_annot: signal(None),
+            signatures: signal(Arc::new(Vec::new())),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
         doc.sync();
@@ -340,6 +343,7 @@ impl Doc {
             let forms = crate::forms::snapshot(d);
             let (layers, layer_order) = crate::layers::snapshot(d);
             let attachments = crate::attachments::snapshot(d);
+            let signatures = crate::sign::snapshot(d);
             Snapshot {
                 pages,
                 outline: bookmarks(&d.info.outline),
@@ -358,6 +362,7 @@ impl Doc {
                 layers,
                 layer_order,
                 attachments,
+                signatures,
             }
         }) else {
             return;
@@ -380,6 +385,7 @@ impl Doc {
         set_if_changed(self.layers, Arc::new(state.layers));
         set_if_changed(self.layer_order, Arc::new(state.layer_order));
         set_if_changed(self.attachments, Arc::new(state.attachments));
+        set_if_changed(self.signatures, Arc::new(state.signatures));
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
@@ -473,6 +479,20 @@ impl Doc {
         Ok(path)
     }
 
+    /// Saves engine-signed bytes to `path` and records the signed document:
+    /// like a save, with the edit history cleared (signing can't be undone).
+    pub fn mark_signed(&self, bytes: Arc<Vec<u8>>, path: &Path) -> Result<(), String> {
+        with_session(|s| s.mark_signed(self.id, bytes, Some(path.display().to_string())))
+            .map_err(|e| e.to_string())?;
+        self.path.set(Some(path.to_path_buf()));
+        if let Some(name) = path.file_name() {
+            self.name.set(name.to_string_lossy().into_owned());
+        }
+        self.sync();
+        crate::recovery::forget(self.id);
+        Ok(())
+    }
+
     /// Closes the document and frees its signals.
     pub fn close(&self) {
         crate::recovery::forget(self.id);
@@ -487,6 +507,7 @@ impl Doc {
         crate::ocr::forget(self.id);
         crate::a11y::forget(self.id);
         crate::scripts::forget(self.id);
+        crate::sign::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -518,6 +539,7 @@ struct Snapshot {
     layers: Vec<LayerInfo>,
     layer_order: Vec<LayerRowInfo>,
     attachments: Vec<AttachmentInfo>,
+    signatures: Vec<crate::sign::SignatureEntry>,
 }
 
 /// The cache identity of what the pages currently look like: the displayed

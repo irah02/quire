@@ -10,10 +10,11 @@ use std::cell::RefCell;
 
 use ripplet::gpui::{AnyWindowHandle, AsyncApp, Window};
 use ripplet::prelude::*;
-use ripplet::ui::Theme;
+use ripplet::ui::{Theme, Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::Doc;
+use crate::doc::{self, Doc};
+use crate::viewer;
 
 /// How the page view places pages across the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,6 +86,8 @@ pub enum Tool {
     Camera,
     /// Sign or certify: drag a signature rectangle or click an empty signature field.
     Sign,
+    /// Marquee zoom: drag a rectangle to zoom into it.
+    MarqueeZoom,
 }
 
 impl Tool {
@@ -105,6 +108,7 @@ impl Tool {
             Tool::Measure => "measure",
             Tool::Camera => "camera",
             Tool::Sign => "sign",
+            Tool::MarqueeZoom => "marquee-zoom",
         }
     }
 }
@@ -120,11 +124,19 @@ pub struct ViewLayout {
     pub cover: bool,
     /// View-only clockwise rotation in degrees: 0, 90, 180 or 270.
     pub rotation: u16,
+    /// Whether pages show gaps between them.
+    pub page_gaps: bool,
 }
 
 impl Default for ViewLayout {
     fn default() -> Self {
-        ViewLayout { mode: ViewMode::Continuous, two_up_continuous: true, cover: false, rotation: 0 }
+        ViewLayout {
+            mode: ViewMode::Continuous,
+            two_up_continuous: true,
+            cover: false,
+            rotation: 0,
+            page_gaps: true,
+        }
     }
 }
 
@@ -140,6 +152,37 @@ impl ViewLayout {
     }
 }
 
+/// How the interface theme is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    /// Follow the system's light/dark appearance.
+    System,
+    /// Always use the light theme.
+    Light,
+    /// Always use the dark studio theme.
+    #[default]
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "system" | "auto" => Some(ThemeMode::System),
+            "light" => Some(ThemeMode::Light),
+            "dark" => Some(ThemeMode::Dark),
+            _ => None,
+        }
+    }
+}
+
 /// The persisted view signals plus the transient window states.
 #[derive(Clone, Copy)]
 pub struct ViewState {
@@ -149,6 +192,14 @@ pub struct ViewState {
     pub rotation: Signal<u16>,
     /// Light theme on (the default is `Theme::studio()` dark).
     pub light: Signal<bool>,
+    /// The chosen theme mode (system, light or dark).
+    pub theme_mode: Signal<ThemeMode>,
+    /// Whether the system currently reports a light appearance.
+    pub system_light: Signal<bool>,
+    /// Gap between pages in the continuous and two-up views.
+    pub page_gaps: Signal<bool>,
+    /// Show horizontal and vertical rulers along the page view edges.
+    pub rulers: Signal<bool>,
     /// The active page tool (Select by default; Hand pans).
     pub tool: Signal<Tool>,
     pub read_mode: Signal<bool>,
@@ -167,6 +218,7 @@ impl ViewState {
             two_up_continuous: self.two_up_continuous.get(),
             cover: self.two_up_cover.get(),
             rotation: self.rotation.get(),
+            page_gaps: self.page_gaps.get(),
         }
     }
 
@@ -177,6 +229,7 @@ impl ViewState {
             two_up_continuous: self.two_up_continuous.get_untracked(),
             cover: self.two_up_cover.get_untracked(),
             rotation: self.rotation.get_untracked(),
+            page_gaps: self.page_gaps.get_untracked(),
         }
     }
 
@@ -186,10 +239,27 @@ impl ViewState {
     }
 }
 
+/// The Go to Page prompt's signals.
+#[derive(Clone, Copy)]
+struct GoDialog {
+    open: Signal<bool>,
+    text: Signal<String>,
+    error: Signal<String>,
+    doc: Signal<Option<Doc>>,
+}
+
+/// Preferences modal signals.
+#[derive(Clone, Copy)]
+struct PrefsDialog {
+    open: Signal<bool>,
+}
+
 thread_local! {
     static STATE: RefCell<Option<ViewState>> = const { RefCell::new(None) };
     /// The main window and an app handle, for GPUI full screen.
     static WINDOW: RefCell<Option<(AnyWindowHandle, AsyncApp)>> = const { RefCell::new(None) };
+    static GO_DIALOG: RefCell<Option<GoDialog>> = const { RefCell::new(None) };
+    static PREFS_DIALOG: RefCell<Option<PrefsDialog>> = const { RefCell::new(None) };
 }
 
 /// Creates the persisted view state and records the window for full screen.
@@ -205,18 +275,67 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
     let two_up_cover = persisted("view_two_up_cover", false);
     let rotation = persisted_with("view_rotation", 0u16, |r| *r, |r: u16| Some(normalize_rotation(r)));
     let light = persisted("view_light", false);
+    let theme_mode = persisted_with(
+        "view_theme_mode",
+        ThemeMode::Dark,
+        |m| m.as_str().to_string(),
+        |name: String| ThemeMode::parse(&name),
+    );
+    let system_light = signal(matches!(
+        window.appearance(),
+        ripplet::gpui::WindowAppearance::Light | ripplet::gpui::WindowAppearance::VibrantLight
+    ));
+    let page_gaps = persisted("view_page_gaps", true);
+    let rulers = persisted("view_rulers", false);
+    let mode_now = theme_mode.get_untracked();
+    let initial_light = match mode_now {
+        ThemeMode::System => system_light.get_untracked(),
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+    };
+    untrack(|| {
+        if light.get_untracked() != initial_light {
+            light.set(initial_light);
+        }
+    });
+    effect(move || {
+        let mode = theme_mode.get();
+        let on = match mode {
+            ThemeMode::System => system_light.get(),
+            ThemeMode::Light => true,
+            ThemeMode::Dark => false,
+        };
+        untrack(|| {
+            if light.get_untracked() != on {
+                light.set(on);
+            }
+        });
+    });
     let state = ViewState {
         mode,
         two_up_continuous,
         two_up_cover,
         rotation,
         light,
+        theme_mode,
+        system_light,
+        page_gaps,
+        rulers,
         tool: signal(Tool::Select),
         read_mode: signal(false),
         full_screen: signal(false),
         highlight_fields: signal(false),
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
+    GO_DIALOG.with(|d| {
+        *d.borrow_mut() = Some(GoDialog {
+            open: signal(false),
+            text: signal(String::new()),
+            error: signal(String::new()),
+            doc: signal(None),
+        });
+    });
+    PREFS_DIALOG.with(|d| *d.borrow_mut() = Some(PrefsDialog { open: signal(false) }));
     let win = (window.window_handle(), cx.to_async());
     WINDOW.with(|w| *w.borrow_mut() = Some(win));
 }
@@ -349,9 +468,40 @@ pub fn read_clipboard_then(f: impl FnOnce(Option<ripplet::gpui::ClipboardItem>) 
 
 /// Toggles light and dark themes, returning whether light is now on.
 pub fn toggle_theme() -> bool {
-    let light = state().light;
-    let on = !light.get_untracked();
-    light.set(on);
+    let s = state();
+    let on = !s.light.get_untracked();
+    s.light.set(on);
+    s.theme_mode.set(if on { ThemeMode::Light } else { ThemeMode::Dark });
+    on
+}
+
+/// Sets the theme mode (`system`, `light` or `dark`), returning whether the
+/// resulting interface is light.
+pub fn set_theme_mode(mode: ThemeMode) -> bool {
+    let s = state();
+    let on = match mode {
+        ThemeMode::System => s.system_light.get_untracked(),
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+    };
+    s.light.set(on);
+    s.theme_mode.set(mode);
+    on
+}
+
+/// Toggles gaps between pages, returning whether gaps are now shown.
+pub fn toggle_page_gaps() -> bool {
+    let gaps = state().page_gaps;
+    let on = !gaps.get_untracked();
+    gaps.set(on);
+    on
+}
+
+/// Toggles the page view rulers, returning whether they are now shown.
+pub fn toggle_rulers() -> bool {
+    let rulers = state().rulers;
+    let on = !rulers.get_untracked();
+    rulers.set(on);
     on
 }
 
@@ -434,7 +584,10 @@ pub fn json(doc: Option<Doc>) -> Value {
         "two_up_continuous": layout.two_up_continuous,
         "two_up_cover": layout.cover,
         "rotation": layout.rotation,
+        "page_gaps": layout.page_gaps,
+        "rulers": s.rulers.get_untracked(),
         "theme": if light { "light" } else { "dark" },
+        "theme_mode": s.theme_mode.get_untracked().as_str(),
         "light": light,
         "tool": s.tool.get_untracked().as_str(),
         "read_mode": s.read_mode.get_untracked(),
@@ -449,6 +602,153 @@ pub fn json(doc: Option<Doc>) -> Value {
         map.insert("zoom_percent".into(), json!((doc.zoom.get_untracked() * 100.).round()));
     }
     value
+}
+
+/// Opens the Go to Page prompt for `doc`.
+pub fn open_go_dialog(doc: Doc) {
+    let Some(dialog) = GO_DIALOG.with(|d| *d.borrow()) else { return };
+    let pages = doc.pages.get_untracked();
+    let current = doc.current.get_untracked().min(pages.len().saturating_sub(1));
+    let label = doc::page_label(&pages, current);
+    untrack(|| {
+        dialog.doc.set(Some(doc));
+        dialog.text.set(label);
+        dialog.error.set(String::new());
+        dialog.open.set(true);
+    });
+}
+
+fn confirm_go(dialog: GoDialog) {
+    let Some(doc) = dialog.doc.get_untracked() else {
+        dialog.open.set(false);
+        return;
+    };
+    let raw = dialog.text.get_untracked();
+    let pages = doc.pages.get_untracked();
+    let spec = serde_json::Value::String(raw.trim().to_string());
+    match doc::resolve_page(&pages, doc.current.get_untracked(), &spec) {
+        Ok(page) => {
+            viewer::show_page(doc, page);
+            dialog.open.set(false);
+            dialog.error.set(String::new());
+        }
+        Err(error) => dialog.error.set(error),
+    }
+}
+
+fn go_body(dialog: GoDialog) -> impl IntoElement {
+    let t = use_theme();
+    let error = dialog.error.get();
+    div()
+        .w(px(380.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div().text_size(t.scaled(12.)).text_color(t.muted).child("Type a page number or a page label."),
+        )
+        .child(
+            text_input(dialog.text)
+                .key("go-page-input")
+                .autofocus()
+                .text_size(t.scaled(13.))
+                .placeholder("Page number or label")
+                .on_submit(move |_| confirm_go(dialog)),
+        )
+        .when(!error.is_empty(), |d| {
+            d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("view-go-cancel", "Cancel", Variant::Ghost)
+                        .on_click(move |_, _, _| dialog.open.set(false)),
+                )
+                .child(
+                    button("view-go-ok", "Go", Variant::Primary).on_click(move |_, _, _| confirm_go(dialog)),
+                ),
+        )
+}
+
+/// Opens the Preferences modal.
+pub fn open_preferences() {
+    if let Some(prefs) = PREFS_DIALOG.with(|d| *d.borrow()) {
+        prefs.open.set(true);
+    }
+}
+
+fn close_preferences() {
+    if let Some(prefs) = PREFS_DIALOG.with(|d| *d.borrow()) {
+        prefs.open.set(false);
+    }
+}
+
+fn preferences_body() -> impl IntoElement {
+    let t = use_theme();
+    let s = state();
+    let mode = s.theme_mode.get();
+    let gaps = s.page_gaps.get();
+    let rulers = s.rulers.get();
+    let _highlight = s.highlight_fields.get();
+    div()
+        .w(px(480.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
+                .child("Appearance"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().w(px(120.)).text_size(t.scaled(12.)).text_color(t.muted).child("Theme"))
+                .child(segmented(
+                    "prefs-theme",
+                    s.theme_mode,
+                    [(ThemeMode::System, "System"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")],
+                )),
+        )
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
+                .pt_1()
+                .child("Page view"),
+        )
+        .child(checkbox("prefs-page-gaps", s.page_gaps, "Show gaps between pages"))
+        .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges"))
+        .child(checkbox("prefs-highlight-fields", s.highlight_fields, "Highlight form fields"))
+        .child(checkbox("prefs-read-mode", s.read_mode, "Read mode"))
+        .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(format!(
+            "Current: {} pages, {} theme, gaps {} · rulers {}",
+            if gaps { "gapped" } else { "touching" },
+            mode.as_str(),
+            if gaps { "on" } else { "off" },
+            if rulers { "on" } else { "off" }
+        )))
+        .child(
+            div().flex().justify_end().gap_2().child(
+                button("prefs-close", "Done", Variant::Primary).on_click(|_, _, _| close_preferences()),
+            ),
+        )
+}
+
+/// The app-wide Go to Page and Preferences modals.
+pub fn dialogs() -> AnyElement {
+    let Some(go) = GO_DIALOG.with(|d| *d.borrow()) else { return div().into_any_element() };
+    let prefs_open = PREFS_DIALOG.with(|d| d.borrow().map_or(signal(false), |p| p.open));
+    div()
+        .child(modal(go.open, "Go to Page", move || go_body(go)))
+        .child(modal(prefs_open, "Preferences", preferences_body))
+        .into_any_element()
 }
 
 /// Restores the persisted two-up choices (used by `--two-paged` before the

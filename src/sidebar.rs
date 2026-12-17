@@ -88,6 +88,15 @@ impl Sidebar {
             self.panel.set(Some(self.last.get_untracked().unwrap_or(THUMBNAILS)));
         }
     }
+
+    /// Resets the side panels to their defaults: thumbnails open at the
+    /// default width and thumbnail size.
+    pub fn reset(&self) {
+        self.panel.set(Some(THUMBNAILS));
+        self.last.set(Some(THUMBNAILS));
+        self.width.set(240.0);
+        self.thumb_size.set(100.0);
+    }
 }
 
 impl Default for Sidebar {

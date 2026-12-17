@@ -10,9 +10,11 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use pdfcraft_engine::{
-    DocId, Document, Edit, LineEnding, Markup, NewAnnotation, NoteIcon, Rgb, Shape, Style,
+    AttachIcon, DocId, Document, Edit, LineEnding, Markup, NewAnnotation, NoteIcon, Rgb, Shape, StampKind,
+    Style, SummarySort,
 };
 use ripplet::command::{Command, CommandResult};
 use ripplet::gpui::{Bounds, Hsla, Pixels, Window, fill, point, px, size};
@@ -21,6 +23,7 @@ use ripplet::ui::{Variant, button, icon_button};
 use serde_json::{Value, json};
 
 use crate::doc::{Doc, PageInfo, Workspace};
+use crate::jobs;
 use crate::selection;
 use crate::sidebar;
 use crate::text;
@@ -99,7 +102,9 @@ impl AnnotInfo {
             ("Ink", Some("FreehandHighlight")) => "freehand_highlight",
             ("Ink", _) => "ink",
             ("FreeText", Some("FreeTextTypeWriter")) => "typewriter",
+            ("FreeText", Some("FreeTextCallout")) => "callout",
             ("FreeText", _) => "freetext",
+            ("Polygon", Some("PolygonCloud")) => "cloud",
             ("Polygon", _) => "polygon",
             ("PolyLine", _) => "polyline",
             ("Stamp", _) => "stamp",
@@ -152,27 +157,45 @@ pub enum AnnotTool {
     Highlight,
     Underline,
     StrikeOut,
+    Squiggly,
+    FreehandHighlight,
     Rectangle,
     Ellipse,
     Line,
     Arrow,
+    Polygon,
+    PolyLine,
+    Cloud,
     Ink,
     FreeText,
+    Callout,
+    Caret,
+    Attach,
+    Eraser,
 }
 
 impl AnnotTool {
     /// Every commenting tool, in toolbar order.
-    pub const ALL: [AnnotTool; 10] = [
+    pub const ALL: [AnnotTool; 19] = [
         AnnotTool::Highlight,
         AnnotTool::Underline,
         AnnotTool::StrikeOut,
+        AnnotTool::Squiggly,
+        AnnotTool::FreehandHighlight,
         AnnotTool::Note,
+        AnnotTool::FreeText,
+        AnnotTool::Callout,
+        AnnotTool::Caret,
+        AnnotTool::Attach,
         AnnotTool::Rectangle,
         AnnotTool::Ellipse,
         AnnotTool::Line,
         AnnotTool::Arrow,
+        AnnotTool::Polygon,
+        AnnotTool::PolyLine,
+        AnnotTool::Cloud,
         AnnotTool::Ink,
-        AnnotTool::FreeText,
+        AnnotTool::Eraser,
     ];
 
     /// The stable name used in persistence and automation.
@@ -182,12 +205,21 @@ impl AnnotTool {
             AnnotTool::Highlight => "highlight",
             AnnotTool::Underline => "underline",
             AnnotTool::StrikeOut => "strikeout",
+            AnnotTool::Squiggly => "squiggly",
+            AnnotTool::FreehandHighlight => "freehand_highlight",
             AnnotTool::Rectangle => "rectangle",
             AnnotTool::Ellipse => "ellipse",
             AnnotTool::Line => "line",
             AnnotTool::Arrow => "arrow",
+            AnnotTool::Polygon => "polygon",
+            AnnotTool::PolyLine => "polyline",
+            AnnotTool::Cloud => "cloud",
             AnnotTool::Ink => "ink",
             AnnotTool::FreeText => "freetext",
+            AnnotTool::Callout => "callout",
+            AnnotTool::Caret => "caret",
+            AnnotTool::Attach => "attachment",
+            AnnotTool::Eraser => "eraser",
         }
     }
 
@@ -198,12 +230,21 @@ impl AnnotTool {
             AnnotTool::Highlight => "annot.highlight",
             AnnotTool::Underline => "annot.underline",
             AnnotTool::StrikeOut => "annot.strikeout",
+            AnnotTool::Squiggly => "annot.squiggly",
+            AnnotTool::FreehandHighlight => "annot.freehand_highlight",
             AnnotTool::Rectangle => "annot.rectangle",
             AnnotTool::Ellipse => "annot.ellipse",
             AnnotTool::Line => "annot.line",
             AnnotTool::Arrow => "annot.arrow",
+            AnnotTool::Polygon => "annot.polygon",
+            AnnotTool::PolyLine => "annot.polyline",
+            AnnotTool::Cloud => "annot.cloud",
             AnnotTool::Ink => "annot.ink",
             AnnotTool::FreeText => "annot.freetext",
+            AnnotTool::Callout => "annot.callout",
+            AnnotTool::Caret => "annot.caret",
+            AnnotTool::Attach => "annot.attach",
+            AnnotTool::Eraser => "annot.eraser",
         }
     }
 
@@ -213,13 +254,22 @@ impl AnnotTool {
             AnnotTool::Note => "Sticky Note",
             AnnotTool::Highlight => "Highlight",
             AnnotTool::Underline => "Underline",
-            AnnotTool::StrikeOut => "Strikeout",
+            AnnotTool::StrikeOut => "Strikethrough",
+            AnnotTool::Squiggly => "Squiggly Underline",
+            AnnotTool::FreehandHighlight => "Freehand Highlight",
             AnnotTool::Rectangle => "Rectangle",
-            AnnotTool::Ellipse => "Ellipse",
+            AnnotTool::Ellipse => "Oval",
             AnnotTool::Line => "Line",
             AnnotTool::Arrow => "Arrow",
+            AnnotTool::Polygon => "Polygon",
+            AnnotTool::PolyLine => "Connected Lines",
+            AnnotTool::Cloud => "Cloud",
             AnnotTool::Ink => "Freehand Ink",
-            AnnotTool::FreeText => "Free Text",
+            AnnotTool::FreeText => "Text Box",
+            AnnotTool::Callout => "Callout",
+            AnnotTool::Caret => "Insert Text",
+            AnnotTool::Attach => "Attach File",
+            AnnotTool::Eraser => "Eraser",
         }
     }
 
@@ -228,14 +278,20 @@ impl AnnotTool {
         match self {
             AnnotTool::Note => Icon::MessageSquare,
             AnnotTool::Highlight => Icon::Paintbrush,
-            AnnotTool::Underline => Icon::Underline,
+            AnnotTool::Underline | AnnotTool::Squiggly => Icon::Underline,
             AnnotTool::StrikeOut => Icon::Minus,
+            AnnotTool::FreehandHighlight => Icon::Paintbrush,
             AnnotTool::Rectangle => Icon::Square,
             AnnotTool::Ellipse => Icon::Circle,
             AnnotTool::Line => Icon::Minus,
             AnnotTool::Arrow => Icon::ArrowRight,
+            AnnotTool::Polygon | AnnotTool::Cloud => Icon::Shapes,
+            AnnotTool::PolyLine => Icon::Spline,
             AnnotTool::Ink => Icon::Pen,
-            AnnotTool::FreeText => Icon::Type,
+            AnnotTool::FreeText | AnnotTool::Caret => Icon::Type,
+            AnnotTool::Callout => Icon::MessageSquare,
+            AnnotTool::Attach => Icon::File,
+            AnnotTool::Eraser => Icon::Eraser,
         }
     }
 
@@ -246,24 +302,47 @@ impl AnnotTool {
             "highlight" => Some(AnnotTool::Highlight),
             "underline" => Some(AnnotTool::Underline),
             "strikeout" | "strikethrough" | "strike" => Some(AnnotTool::StrikeOut),
+            "squiggly" | "squigglyunderline" => Some(AnnotTool::Squiggly),
+            "freehandhighlight" | "marker" => Some(AnnotTool::FreehandHighlight),
             "rectangle" | "square" | "rect" => Some(AnnotTool::Rectangle),
             "ellipse" | "oval" | "circle" => Some(AnnotTool::Ellipse),
             "line" => Some(AnnotTool::Line),
             "arrow" => Some(AnnotTool::Arrow),
+            "polygon" => Some(AnnotTool::Polygon),
+            "polyline" | "connectedlines" => Some(AnnotTool::PolyLine),
+            "cloud" => Some(AnnotTool::Cloud),
             "ink" | "freehand" | "draw" | "pencil" => Some(AnnotTool::Ink),
-            "freetext" | "textbox" | "free" => Some(AnnotTool::FreeText),
+            "freetext" | "textbox" | "free" | "typewriter" => Some(AnnotTool::FreeText),
+            "callout" => Some(AnnotTool::Callout),
+            "caret" | "inserttext" => Some(AnnotTool::Caret),
+            "attachment" | "attach" | "fileattachment" => Some(AnnotTool::Attach),
+            "eraser" => Some(AnnotTool::Eraser),
             _ => None,
         }
     }
 
-    /// The text-markup kind for Highlight/Underline/Strikeout.
+    /// The text-markup kind for Highlight/Underline/Strikeout/Squiggly.
     pub fn markup_kind(self) -> Option<Markup> {
         match self {
             AnnotTool::Highlight => Some(Markup::Highlight),
             AnnotTool::Underline => Some(Markup::Underline),
             AnnotTool::StrikeOut => Some(Markup::StrikeOut),
+            AnnotTool::Squiggly => Some(Markup::Squiggly),
             _ => None,
         }
+    }
+
+    /// Whether the tool collects a freehand path while dragging.
+    fn collects_path(self) -> bool {
+        matches!(
+            self,
+            AnnotTool::Ink
+                | AnnotTool::FreehandHighlight
+                | AnnotTool::Polygon
+                | AnnotTool::PolyLine
+                | AnnotTool::Cloud
+                | AnnotTool::Eraser
+        )
     }
 
     /// A sample shape of this tool, for the engine's default style.
@@ -273,6 +352,7 @@ impl AnnotTool {
             AnnotTool::Highlight => Shape::TextMarkup { kind: Markup::Highlight, quads: Vec::new() },
             AnnotTool::Underline => Shape::TextMarkup { kind: Markup::Underline, quads: Vec::new() },
             AnnotTool::StrikeOut => Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() },
+            AnnotTool::Squiggly => Shape::TextMarkup { kind: Markup::Squiggly, quads: Vec::new() },
             AnnotTool::Rectangle => Shape::Rectangle { rect: [0.0; 4] },
             AnnotTool::Ellipse => Shape::Oval { rect: [0.0; 4] },
             AnnotTool::Line => {
@@ -284,8 +364,29 @@ impl AnnotTool {
                 start: LineEnding::None,
                 end: LineEnding::OpenArrow,
             },
+            AnnotTool::Polygon => Shape::Polygon { vertices: Vec::new(), cloud: false },
+            AnnotTool::Cloud => Shape::Polygon { vertices: Vec::new(), cloud: true },
+            AnnotTool::PolyLine => {
+                Shape::PolyLine { vertices: Vec::new(), start: LineEnding::None, end: LineEnding::None }
+            }
             AnnotTool::Ink => Shape::Ink { strokes: Vec::new() },
+            AnnotTool::FreehandHighlight => Shape::FreehandHighlight { strokes: Vec::new() },
             AnnotTool::FreeText => Shape::TextBox { rect: [0.0; 4], font_size: 12.0 },
+            AnnotTool::Callout => Shape::Callout {
+                rect: [0.0; 4],
+                knee: [0.0; 2],
+                point: [0.0; 2],
+                font_size: 12.0,
+                ending: LineEnding::OpenArrow,
+            },
+            AnnotTool::Caret => Shape::Caret { rect: [0.0; 4] },
+            AnnotTool::Attach => Shape::Attachment {
+                at: [0.0; 2],
+                icon: AttachIcon::PushPin,
+                file: String::new(),
+                data: Vec::new(),
+            },
+            AnnotTool::Eraser => Shape::Ink { strokes: Vec::new() },
         }
     }
 
@@ -399,6 +500,9 @@ struct Ui {
     composer_title: Signal<String>,
     composer_text: Signal<String>,
     composer_error: Signal<String>,
+    stamp_open: Signal<bool>,
+    stamp_choice: Signal<usize>,
+    stamp_doc: Signal<Option<Doc>>,
 }
 
 /// What the comment composer modal is editing.
@@ -410,6 +514,8 @@ enum Composer {
     Edit { page: usize, index: usize },
     /// A reply to an existing annotation.
     Reply { page: usize, index: usize },
+    /// Replacement text for marked-up text on `page`.
+    Replace { page: usize, quads: Vec<[f64; 8]> },
 }
 
 /// A drawing gesture in progress, in page view-space points (top-left origin,
@@ -428,6 +534,8 @@ thread_local! {
     static COMPOSER: RefCell<Option<Composer>> = const { RefCell::new(None) };
     static COMPOSER_DOC: RefCell<Option<Doc>> = const { RefCell::new(None) };
     static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
+    /// Copied comments as XFDF, ready to paste.
+    static COMMENT_CLIP: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Creates the comment tool signals. Call once in the app's root component.
@@ -443,6 +551,9 @@ pub fn init() {
         composer_title: signal(String::new()),
         composer_text: signal(String::new()),
         composer_error: signal(String::new()),
+        stamp_open: signal(false),
+        stamp_choice: signal(0usize),
+        stamp_doc: signal(None),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
@@ -503,7 +614,10 @@ pub(crate) fn author() -> String {
 
 /// Is this annotation type one with text that the Edit action should offer?
 fn text_editable(a: &AnnotInfo) -> bool {
-    matches!(a.subtype.as_str(), "Text" | "FreeText" | "Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+    matches!(
+        a.subtype.as_str(),
+        "Text" | "FreeText" | "Highlight" | "Underline" | "StrikeOut" | "Squiggly" | "Caret"
+    )
 }
 
 /// Why the shown document cannot be edited, if it cannot.
@@ -871,6 +985,19 @@ fn confirm_composer() {
         Composer::Reply { page, index } => {
             doc.apply(Edit::ReplyToAnnotation { page: *page, index: *index, text, author: author() })
         }
+        Composer::Replace { page, quads } => {
+            let strike =
+                Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
+            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
+            doc.apply(Edit::ReplaceText {
+                page: *page,
+                quads: quads.clone(),
+                text,
+                author: author(),
+                strike,
+                caret,
+            })
+        }
     };
     match result {
         Ok(()) => {
@@ -897,25 +1024,33 @@ pub fn dialog() -> AnyElement {
         return div().into_any_element();
     };
     let title = ui.composer_title.get();
-    modal(ui.composer_open, title, move || composer_body(ui)).into_any_element()
+    div()
+        .child(modal(ui.composer_open, title, move || composer_body(ui)))
+        .child(modal(ui.stamp_open, "Add a stamp", move || stamp_body(ui)))
+        .into_any_element()
 }
 
 fn composer_body(ui: Ui) -> impl IntoElement {
     let t = use_theme();
     let error = ui.composer_error.get();
-    let (is_edit, is_reply) = COMPOSER.with(|c| match &*c.borrow() {
-        Some(Composer::Edit { .. }) => (true, false),
-        Some(Composer::Reply { .. }) => (false, true),
-        _ => (false, false),
+    let (is_edit, is_reply, is_replace) = COMPOSER.with(|c| match &*c.borrow() {
+        Some(Composer::Edit { .. }) => (true, false, false),
+        Some(Composer::Reply { .. }) => (false, true, false),
+        Some(Composer::Replace { .. }) => (false, false, true),
+        _ => (false, false, false),
     });
-    let hint = if is_edit {
+    let hint = if is_replace {
+        "Replacement text"
+    } else if is_edit {
         "Comment text"
     } else if is_reply {
         "Reply text"
     } else {
         "Add a comment"
     };
-    let submit = if is_edit {
+    let submit = if is_replace {
+        "Replace"
+    } else if is_edit {
         "Save"
     } else if is_reply {
         "Reply"
@@ -982,7 +1117,7 @@ pub fn draft_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content_x: f32,
         view_pt[0] = view_pt[0].clamp(0.0, info.width);
         view_pt[1] = view_pt[1].clamp(0.0, info.height);
         match draft.tool {
-            AnnotTool::Ink => {
+            tool if tool.collects_path() => {
                 let far =
                     draft.points.last().is_none_or(|p| (p[0] - view_pt[0]).hypot(p[1] - view_pt[1]) > 1.0);
                 if far {
@@ -1084,7 +1219,7 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             }))?;
             Ok(Some(added_result(doc, draft.page, &before)?.unwrap_or(Value::Null)))
         }
-        AnnotTool::Ink => {
+        AnnotTool::Ink | AnnotTool::FreehandHighlight => {
             if points.len() < 2 {
                 return Ok(None);
             }
@@ -1093,7 +1228,11 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             if stroke.len() < 2 {
                 return Ok(None);
             }
-            let shape = Shape::Ink { strokes: vec![stroke] };
+            let shape = if draft.tool == AnnotTool::FreehandHighlight {
+                Shape::FreehandHighlight { strokes: vec![stroke] }
+            } else {
+                Shape::Ink { strokes: vec![stroke] }
+            };
             let style = style_from_ui(&shape);
             let before: HashSet<(usize, usize)> =
                 doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
@@ -1106,7 +1245,117 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             }))?;
             Ok(Some(added_result(doc, draft.page, &before)?.unwrap_or(Value::Null)))
         }
-        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut => Ok(None),
+        AnnotTool::Polygon | AnnotTool::Cloud | AnnotTool::PolyLine => {
+            let mut vertices: Vec<[f64; 2]> = points.iter().map(|p| view_point_to_user(&info, *p)).collect();
+            vertices.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3);
+            let min = if draft.tool == AnnotTool::PolyLine { 2 } else { 3 };
+            if vertices.len() < min {
+                return Ok(None);
+            }
+            let shape = match draft.tool {
+                AnnotTool::Polygon => Shape::Polygon { vertices, cloud: false },
+                AnnotTool::Cloud => Shape::Polygon { vertices, cloud: true },
+                AnnotTool::PolyLine => {
+                    Shape::PolyLine { vertices, start: LineEnding::None, end: LineEnding::None }
+                }
+                _ => unreachable!(),
+            };
+            let style = style_from_ui(&shape);
+            let before: HashSet<(usize, usize)> =
+                doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
+            doc.apply(Edit::AddAnnotation(NewAnnotation {
+                page: draft.page,
+                shape,
+                style,
+                contents: String::new(),
+                author: author(),
+            }))?;
+            Ok(Some(added_result(doc, draft.page, &before)?.unwrap_or(Value::Null)))
+        }
+        AnnotTool::Callout => {
+            let mut r =
+                [first[0].min(last[0]), first[1].min(last[1]), first[0].max(last[0]), first[1].max(last[1])];
+            if r[2] - r[0] < 12.0 || r[3] - r[1] < 12.0 {
+                let right = (first[0] + 190.0).min(info.width);
+                let bottom = (first[1] + 48.0).min(info.height);
+                r = [first[0], first[1], right, bottom];
+            }
+            if r[2] - r[0] < 4.0 || r[3] - r[1] < 4.0 {
+                return Ok(None);
+            }
+            let rect = view_rect_to_user(&info, r);
+            let point_view = [r[0] - 28.0, r[3] + 28.0];
+            let point_view = [point_view[0].max(0.0), point_view[1].min(info.height)];
+            let knee_view = [(r[0] + point_view[0]) / 2.0, r[3]];
+            let point = view_point_to_user(&info, point_view);
+            let knee = view_point_to_user(&info, knee_view);
+            let shape = Shape::Callout { rect, knee, point, font_size: 12.0, ending: LineEnding::OpenArrow };
+            let style = style_from_ui(&shape);
+            open_composer_add(doc, "Add callout", draft.page, shape, style);
+            Ok(Some(json!({ "prompted": true, "type": "callout", "page": draft.page + 1 })))
+        }
+        AnnotTool::Caret => {
+            let mut r =
+                [first[0].min(last[0]), first[1].min(last[1]), first[0].max(last[0]), first[1].max(last[1])];
+            if r[2] - r[0] < 6.0 {
+                r[2] = (r[0] + 10.0).min(info.width);
+            }
+            if r[3] - r[1] < 10.0 {
+                r[3] = (r[1] + 18.0).min(info.height);
+            }
+            let rect = view_rect_to_user(&info, r);
+            let shape = Shape::Caret { rect };
+            let style = style_from_ui(&shape);
+            open_composer_add(doc, "Insert text", draft.page, shape, style);
+            Ok(Some(json!({ "prompted": true, "type": "caret", "page": draft.page + 1 })))
+        }
+        AnnotTool::Attach => {
+            let at = view_point_to_user(&info, first);
+            let page = draft.page;
+            spawn_local(async move {
+                let Some(paths) =
+                    ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().prompt("Attach File")).await
+                else {
+                    return;
+                };
+                let Some(path) = paths.first() else { return };
+                if let Err(error) = attach_file(doc, page, at, path) {
+                    toast::error(error);
+                }
+            })
+            .detach();
+            Ok(None)
+        }
+        AnnotTool::Eraser => {
+            if points.len() < 2 {
+                return Ok(None);
+            }
+            let path: Vec<[f64; 2]> = points.iter().map(|p| view_point_to_user(&info, *p)).collect();
+            let radius = f64::from(ui().width.get_untracked().max(4.0));
+            let targets: Vec<usize> = doc
+                .annotations
+                .get_untracked()
+                .iter()
+                .filter(|a| a.page == draft.page && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight"))
+                .map(|a| a.index)
+                .collect();
+            if targets.is_empty() {
+                return Ok(Some(json!({ "erased": 0 })));
+            }
+            let edits: Vec<Edit> = targets
+                .iter()
+                .map(|&index| Edit::EraseInk { page: draft.page, index, path: path.clone(), radius })
+                .collect();
+            if edits.len() == 1 {
+                if let Some(edit) = edits.into_iter().next() {
+                    doc.apply(edit)?;
+                }
+            } else {
+                doc.apply(Edit::Batch { label: "Erase drawing".to_string(), edits })?;
+            }
+            Ok(Some(json!({ "erased": targets.len(), "page": draft.page + 1 })))
+        }
+        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut | AnnotTool::Squiggly => Ok(None),
     }
 }
 
@@ -1373,6 +1622,28 @@ fn command_list(ws: Workspace) -> CommandResult {
     }))
 }
 
+/// Adds a FileAttachment annotation at `at` in PDF user space on `page`.
+fn attach_file(doc: Doc, page: usize, at: [f64; 2], path: &std::path::Path) -> Result<Value, String> {
+    ensure_editable(doc)?;
+    let data = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    let file =
+        path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let shape = Shape::Attachment { at, icon: AttachIcon::PushPin, file: file.clone(), data };
+    let style = Style::default_for(&shape);
+    let before: HashSet<(usize, usize)> = doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
+    doc.apply(Edit::AddAnnotation(NewAnnotation {
+        page,
+        shape,
+        style,
+        contents: String::new(),
+        author: author(),
+    }))?;
+    match added_result(doc, page, &before)? {
+        Some(value) => Ok(value),
+        None => Ok(json!({ "added": true, "type": "attachment", "file": file, "page": page + 1 })),
+    }
+}
+
 /// The `annot.add` command: creates one annotation from JSON arguments.
 fn command_add(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
@@ -1400,7 +1671,7 @@ fn command_add(ws: Workspace, args: &Args) -> CommandResult {
             };
             Shape::Note { at: view_point_to_user(&info, view_at), icon: NoteIcon::Comment }
         }
-        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut => {
+        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut | AnnotTool::Squiggly => {
             let kind = tool.markup_kind().expect("markup tool");
             let quads: Vec<[f64; 8]> = if let Some(value) = args.opt::<Value>("quads")? {
                 let parsed = parse_quads(&value)?;
@@ -1451,7 +1722,7 @@ fn command_add(ws: Workspace, args: &Args) -> CommandResult {
             let end = if tool == AnnotTool::Arrow { LineEnding::OpenArrow } else { LineEnding::None };
             Shape::Line { from, to, start: LineEnding::None, end }
         }
-        AnnotTool::Ink => {
+        AnnotTool::Ink | AnnotTool::FreehandHighlight => {
             let strokes: Vec<Vec<[f64; 2]>> = if let Some(value) = args.opt::<Value>("strokes")? {
                 let lists =
                     value.as_array().ok_or_else(|| "strokes must be an array of point arrays".to_string())?;
@@ -1480,7 +1751,11 @@ fn command_add(ws: Workspace, args: &Args) -> CommandResult {
             if strokes.is_empty() {
                 return Err("ink needs at least one stroke of two or more points".to_string());
             }
-            Shape::Ink { strokes }
+            if tool == AnnotTool::FreehandHighlight {
+                Shape::FreehandHighlight { strokes }
+            } else {
+                Shape::Ink { strokes }
+            }
         }
         AnnotTool::FreeText => {
             let r = rect.unwrap_or([72.0, 72.0, 272.0, 132.0]);
@@ -1490,6 +1765,81 @@ fn command_add(ws: Workspace, args: &Args) -> CommandResult {
             }
             Shape::TextBox { rect: rect_user, font_size: font_size.clamp(1.0, 400.0) }
         }
+        AnnotTool::Polygon | AnnotTool::Cloud | AnnotTool::PolyLine => {
+            let view_points: Vec<[f32; 2]> =
+                if let Some(value) = args.opt::<Value>("points")?.or(args.opt::<Value>("vertices")?) {
+                    parse_points(&value, "points")?
+                } else if let Some(r) = rect {
+                    vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]
+                } else {
+                    return Err(format!("{} needs points or rect", tool.as_str()));
+                };
+            let min = if tool == AnnotTool::PolyLine { 2 } else { 3 };
+            if view_points.len() < min {
+                return Err(format!("{} needs at least {min} points", tool.as_str()));
+            }
+            let vertices: Vec<[f64; 2]> = view_points.iter().map(|p| view_point_to_user(&info, *p)).collect();
+            match tool {
+                AnnotTool::Polygon => Shape::Polygon { vertices, cloud: false },
+                AnnotTool::Cloud => Shape::Polygon { vertices, cloud: true },
+                _ => Shape::PolyLine { vertices, start: LineEnding::None, end: LineEnding::None },
+            }
+        }
+        AnnotTool::Callout => {
+            let r = rect.unwrap_or([72.0, 72.0, 262.0, 132.0]);
+            let rect_user = view_rect_to_user(&info, r);
+            let point_view = match args.opt::<Value>("point")?.as_ref() {
+                Some(v) => parse_point(v, "point")?,
+                None => [r[0] - 28.0, r[3] + 28.0],
+            };
+            let knee_view = match args.opt::<Value>("knee")?.as_ref() {
+                Some(v) => parse_point(v, "knee")?,
+                None => [(r[0] + point_view[0]) / 2.0, r[3]],
+            };
+            Shape::Callout {
+                rect: rect_user,
+                knee: view_point_to_user(&info, knee_view),
+                point: view_point_to_user(&info, point_view),
+                font_size: font_size.clamp(1.0, 400.0),
+                ending: LineEnding::OpenArrow,
+            }
+        }
+        AnnotTool::Caret => {
+            let r = rect.unwrap_or_else(|| {
+                let at = args
+                    .opt::<Value>("at")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| parse_point(&v, "at").ok())
+                    .unwrap_or([72.0, 72.0]);
+                [at[0], at[1], at[0] + 10.0, at[1] + 18.0]
+            });
+            Shape::Caret { rect: view_rect_to_user(&info, r) }
+        }
+        AnnotTool::Attach => {
+            let at_view = match args.opt::<Value>("at")?.as_ref() {
+                Some(v) => parse_point(v, "at")?,
+                None => {
+                    rect.map(|r| [r[0], r[1]]).ok_or_else(|| "attachment needs at or rect".to_string())?
+                }
+            };
+            let path = args
+                .opt::<String>("path")?
+                .or(args.opt::<String>("file")?)
+                .ok_or_else(|| "attachment needs path".to_string())?;
+            let path = std::path::PathBuf::from(path);
+            let data = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+            let file = path
+                .file_name()
+                .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            Shape::Attachment {
+                at: view_point_to_user(&info, at_view),
+                icon: AttachIcon::PushPin,
+                file,
+                data,
+            }
+        }
+        AnnotTool::Eraser => return Err("eraser is a tool, not an annotation type".to_string()),
     };
     let mut style = Style::default_for(&shape);
     if let Some(value) = args.opt::<Value>("color")? {
@@ -1591,6 +1941,633 @@ fn command_reply(ws: Workspace, args: &Args) -> CommandResult {
     Ok(json!({ "prompted": true, "id": format!("{}:{}", page + 1, index) }))
 }
 
+// ===========================================================================
+// Comment clipboard, flatten, hide, summarize, import/export and stamps
+// ===========================================================================
+
+/// Counts top-level comments and replies (everything except pop-ups).
+fn comment_count(doc: Doc) -> usize {
+    doc.annotations.with_untracked(|list| list.iter().filter(|a| a.subtype != "Popup").count())
+}
+
+/// The `comment.copy` command: copies the selected (or named) comment as XFDF.
+fn command_copy(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    let id_value = args.opt::<Value>("id")?;
+    let key = target_key(doc, id_value.as_ref())?;
+    let xfdf = crate::doc::with_session(|s| s.export_comments(doc.id, &[key])).map_err(|e| e.to_string())?;
+    COMMENT_CLIP.with(|c| *c.borrow_mut() = Some(xfdf));
+    Ok(json!({
+        "copied": 1,
+        "id": format!("{}:{}", key.0 + 1, key.1),
+        "comment": true,
+    }))
+}
+
+/// The `comment.paste` command: pastes copied comments onto a page as new
+/// annotations, kept as copies under names of their own.
+fn command_paste(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    ensure_editable(doc)?;
+    let Some(xfdf) = COMMENT_CLIP.with(|c| c.borrow().clone()) else {
+        return Err("There are no copied comments to paste".to_string());
+    };
+    let pages = doc.pages.get_untracked();
+    if pages.is_empty() {
+        return Err("The document has no pages".to_string());
+    }
+    let page = match args.opt::<Value>("page")? {
+        Some(spec) => crate::doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+        None => doc.current.get_untracked().min(pages.len() - 1),
+    };
+    let offset = match args.opt::<Value>("offset")? {
+        Some(value) => {
+            let items = value.as_array().ok_or_else(|| "offset must be [dx, dy]".to_string())?;
+            if items.len() != 2 {
+                return Err("offset must be [dx, dy]".to_string());
+            }
+            let dx = items[0].as_f64().ok_or_else(|| "offset values must be numbers".to_string())?;
+            let dy = items[1].as_f64().ok_or_else(|| "offset values must be numbers".to_string())?;
+            Some([dx, dy])
+        }
+        None => None,
+    };
+    let before = comment_count(doc);
+    doc.apply(Edit::PasteComments { xfdf, page, offset })?;
+    let after = comment_count(doc);
+    let pasted = after.saturating_sub(before);
+    let added = doc
+        .annotations
+        .get_untracked()
+        .iter()
+        .filter(|a| a.page == page && a.index >= before.min(a.index))
+        .max_by_key(|a| a.index)
+        .map(|a| a.id());
+    Ok(json!({
+        "pasted": pasted,
+        "page": page + 1,
+        "selected": added,
+        "comments": after,
+    }))
+}
+
+/// The `comment.flatten` command: flattens every comment on every page into
+/// page content as one undoable edit.
+fn command_flatten(ws: Workspace) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    ensure_editable(doc)?;
+    let before = comment_count(doc);
+    if before == 0 {
+        return Err("This document has no comments to flatten".to_string());
+    }
+    doc.apply(Edit::Flatten { comments: true, fields: false })?;
+    let after = comment_count(doc);
+    doc.selected_annot.set(None);
+    toast::success("Flattened comments into the page");
+    Ok(json!({
+        "flattened": true,
+        "comments_before": before,
+        "comments_after": after,
+    }))
+}
+
+/// The `comment.hide_all` command: hides or shows every comment on the page.
+fn command_hide_all(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    let current = crate::doc::with_document(doc.id, |d| d.comments_hidden()).unwrap_or(false);
+    let hide = args.opt::<bool>("hide")?.unwrap_or(!current);
+    let changed = crate::doc::with_session(|s| s.set_hide_comments(doc.id, hide));
+    doc.sync();
+    Ok(json!({ "hidden": hide, "changed": changed }))
+}
+
+/// The `comment.summarize` command: makes a new PDF listing every comment,
+/// off the UI thread with progress and cancel.
+fn command_summarize(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    let sort = match args.opt::<String>("sort")?.as_deref() {
+        Some(name) => SummarySort::parse(name)
+            .ok_or_else(|| format!("unknown sort `{name}` (use Page, Author, Date or Type)"))?,
+        None => SummarySort::Page,
+    };
+    let (bytes, password) =
+        crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let name = doc.name.get_untracked();
+    jobs::run(
+        "Summarizing comments…",
+        move |ctx| {
+            if ctx.cancelled() {
+                return Err(jobs::CANCELLED.to_string());
+            }
+            ctx.progress(0.1);
+            let mut session = pdfcraft_engine::Session::new();
+            let id = session
+                .open("comments.pdf".to_string(), None, bytes, password.as_deref())
+                .map_err(|e| format!("Couldn't read the document: {e}"))?;
+            let out = session.summarize_comments(id, sort).map_err(|e| e.to_string())?;
+            ctx.progress(0.9);
+            if ctx.cancelled() {
+                return Err(jobs::CANCELLED.to_string());
+            }
+            ctx.progress(1.0);
+            let value = json!({
+                "summary": true,
+                "sort": sort.name(),
+                "source": name,
+                "bytes": out.len(),
+            });
+            Ok(jobs::Outcome::open(
+                "Summary of Comments.pdf",
+                out,
+                false,
+                "Opened a summary of comments",
+                value,
+            ))
+        },
+        move |result| jobs::finish(ws, result),
+    )
+}
+
+/// Writes an export and reports its JSON.
+fn start_comment_export(
+    ws: Workspace,
+    doc: Doc,
+    path: Option<PathBuf>,
+    format: pdfcraft_engine::DataFormat,
+    format_name: &'static str,
+) -> CommandResult {
+    let (bytes, password) =
+        crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let name = doc.name.get_untracked();
+    let path_finish = path.clone();
+    jobs::run(
+        "Exporting comments…",
+        move |ctx| {
+            if ctx.cancelled() {
+                return Err(jobs::CANCELLED.to_string());
+            }
+            ctx.progress(0.1);
+            let mut session = pdfcraft_engine::Session::new();
+            let id = session
+                .open("comments.pdf".to_string(), None, bytes, password.as_deref())
+                .map_err(|e| format!("Couldn't read the document: {e}"))?;
+            let data = session.export_data(id, format, true, false).map_err(|e| e.to_string())?;
+            ctx.progress(0.8);
+            if ctx.cancelled() {
+                return Err(jobs::CANCELLED.to_string());
+            }
+            if let Some(path) = &path {
+                crate::doc::write_atomically(path, &data)?;
+                ctx.progress(1.0);
+                let value = json!({
+                    "exported": true,
+                    "format": format_name,
+                    "path": path.display().to_string(),
+                    "bytes": data.len(),
+                    "comments": true,
+                    "source": name,
+                });
+                return Ok(jobs::Outcome::toast(format!("Exported comments to {}", path.display()), value));
+            }
+            let text = String::from_utf8_lossy(&data).into_owned();
+            ctx.progress(1.0);
+            Ok(jobs::Outcome::toast(
+                format!("Exported {} comment data", format_name.to_uppercase()),
+                json!({
+                    "exported": true,
+                    "format": format_name,
+                    "bytes": data.len(),
+                    "comments": true,
+                    "source": name,
+                    "data": text,
+                }),
+            ))
+        },
+        move |result| {
+            if path_finish.is_some() || !command::from_automation() {
+                jobs::finish(ws, result).map(|value| {
+                    if let Some(p) = &path_finish {
+                        let mut value = value;
+                        if let Some(map) = value.as_object_mut() {
+                            map.insert("path".into(), json!(p.display().to_string()));
+                        }
+                        value
+                    } else {
+                        value
+                    }
+                })
+            } else {
+                let outcome = result?;
+                Ok(outcome.value)
+            }
+        },
+    )
+}
+
+/// Parses a comment data format name.
+fn parse_comment_format(name: &str) -> Result<(pdfcraft_engine::DataFormat, &'static str), String> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "xfdf" => Ok((pdfcraft_engine::DataFormat::Xfdf, "xfdf")),
+        "fdf" => Ok((pdfcraft_engine::DataFormat::Fdf, "fdf")),
+        other => Err(format!("unknown comment format `{other}` (use xfdf or fdf)")),
+    }
+}
+
+/// The `comment.export` command: exports every comment as XFDF or FDF, off the
+/// UI thread with progress and cancel.
+fn command_export(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    let format_arg = args.opt::<String>("format")?.unwrap_or_else(|| "xfdf".to_string());
+    let (format, format_name) = parse_comment_format(&format_arg)?;
+    if let Some(path) = args.opt::<String>("path")? {
+        return start_comment_export(ws, doc, Some(PathBuf::from(path)), format, format_name);
+    }
+    if command::from_automation() {
+        return start_comment_export(ws, doc, None, format, format_name);
+    }
+    let dir = doc
+        .path
+        .get_untracked()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let stem = doc
+        .name
+        .get_untracked()
+        .rsplit_once('.')
+        .map_or_else(|| doc.name.get_untracked(), |(stem, _)| stem.to_string());
+    let name = format!("{stem}.{format_name}");
+    spawn_local(async move {
+        if let Some(path) = ripplet::dialogs::save(dir, Some(&name)).await
+            && let Err(error) = start_comment_export(ws, doc, Some(path), format, format_name)
+        {
+            toast::error(error);
+        }
+    })
+    .detach();
+    Ok(json!({ "prompted": true, "format": format_name }))
+}
+
+/// Imports comments from XFDF/FDF files or another PDF onto `doc`.
+fn import_comment_paths(doc: Doc, paths: &[std::path::PathBuf]) -> Result<Value, String> {
+    ensure_editable(doc)?;
+    if paths.is_empty() {
+        return Err("Choose at least one comment file".to_string());
+    }
+    let mut imported = 0usize;
+    let mut files = Vec::new();
+    for path in paths {
+        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        let name =
+            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let before = comment_count(doc);
+        doc.apply(Edit::ImportData { name: name.clone(), bytes: std::sync::Arc::new(bytes) })?;
+        let after = comment_count(doc);
+        let added = after.saturating_sub(before);
+        imported += added;
+        files.push(json!({
+            "path": path.display().to_string(),
+            "name": name,
+            "comments": added,
+        }));
+    }
+    if imported > 0 {
+        toast::success(format!("Imported {imported} comment{}", if imported == 1 { "" } else { "s" }));
+    }
+    Ok(json!({
+        "imported": imported,
+        "files": files,
+        "comments": comment_count(doc),
+    }))
+}
+
+/// The `comment.import` command: imports comments from XFDF/FDF files or
+/// another PDF.
+fn command_import(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    ensure_editable(doc)?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(value) = args.opt::<Value>("paths")? {
+        let list = value.as_array().ok_or_else(|| "paths must be an array of file paths".to_string())?;
+        for item in list {
+            let path = item.as_str().ok_or_else(|| "paths must hold strings".to_string())?;
+            paths.push(PathBuf::from(path));
+        }
+    }
+    if let Some(path) = args.opt::<String>("path")? {
+        paths.push(PathBuf::from(path));
+    }
+    if !paths.is_empty() {
+        return import_comment_paths(doc, &paths);
+    }
+    if command::from_automation() {
+        return Err("Pass path or paths to import comments from automation".to_string());
+    }
+    spawn_local(async move {
+        if let Some(paths) =
+            ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().multiple().prompt("Import Comments"))
+                .await
+            && let Err(error) = import_comment_paths(doc, &paths)
+        {
+            toast::error(error);
+        }
+    })
+    .detach();
+    Ok(json!({ "prompted": true }))
+}
+
+/// Finds a built-in stamp by its name or label, ignoring case, spaces and
+/// punctuation.
+fn find_stamp(name: &str) -> Result<StampKind, String> {
+    let key = name.trim().to_ascii_lowercase().replace([' ', '_', '-'], "");
+    let norm = |s: &str| s.to_ascii_lowercase().replace([' ', '_', '-'], "");
+    StampKind::ALL
+        .into_iter()
+        .find(|k| {
+            let name = norm(k.name());
+            name == key || name.strip_prefix("pc") == Some(key.as_str()) || norm(k.label()) == key
+        })
+        .ok_or_else(|| {
+            format!(
+                "unknown stamp `{name}` ({})",
+                StampKind::ALL.iter().map(|k| k.name()).collect::<Vec<_>>().join(", ")
+            )
+        })
+}
+
+/// The view-space rectangle of a built-in stamp centred at `center`.
+fn stamp_view_rect(info: &PageInfo, kind: StampKind, center: [f32; 2]) -> [f32; 4] {
+    let (w, h) = kind.size();
+    let (w, h) = (w as f32, h as f32);
+    let x = (center[0] - w / 2.0).clamp(0.0, (info.width - w).max(0.0));
+    let y = (center[1] - h / 2.0).clamp(0.0, (info.height - h).max(0.0));
+    [x, y, x + w, y + h]
+}
+
+fn add_builtin_stamp(
+    doc: Doc,
+    page: usize,
+    kind: StampKind,
+    rect_view: Option<[f32; 4]>,
+    by: Option<String>,
+    author_name: String,
+) -> Result<Value, String> {
+    ensure_editable(doc)?;
+    let pages = doc.pages.get_untracked();
+    let info = pages.get(page).cloned().ok_or_else(|| "The document has no pages".to_string())?;
+    let r = rect_view.unwrap_or_else(|| stamp_view_rect(&info, kind, [info.width / 2.0, info.height / 2.0]));
+    let rect = view_rect_to_user(&info, r);
+    let dynamic_line = if kind.group() == pdfcraft_engine::StampGroup::Dynamic {
+        Some(by.unwrap_or_else(|| {
+            let who = author_name.clone();
+            crate::doc::with_session(|s| s.stamp_by_line(&who))
+        }))
+    } else {
+        None
+    };
+    let shape = Shape::Stamp { rect, stamp: kind, by: dynamic_line };
+    let style = Style::default_for(&shape);
+    let before: HashSet<(usize, usize)> = doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
+    doc.apply(Edit::AddAnnotation(NewAnnotation {
+        page,
+        shape,
+        style,
+        contents: String::new(),
+        author: author_name,
+    }))?;
+    match added_result(doc, page, &before)? {
+        Some(value) => Ok(value),
+        None => Ok(json!({ "added": true, "type": "stamp", "page": page + 1 })),
+    }
+}
+
+/// The `comment.stamp` command: places a built-in or custom stamp.
+fn command_stamp(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    let stamp_arg =
+        args.opt::<String>("stamp")?.or(args.opt::<String>("kind")?.or(args.opt::<String>("type")?));
+    let path_arg = args.opt::<String>("path")?.or(args.opt::<String>("file")?);
+    let has_placement = args.opt::<Value>("page")?.is_some()
+        || args.opt::<Value>("rect")?.is_some()
+        || args.opt::<Value>("at")?.is_some();
+    if command::from_automation() && stamp_arg.is_none() && path_arg.is_none() {
+        let stamps: Vec<Value> = StampKind::ALL
+            .into_iter()
+            .map(|k| {
+                json!({ "name": k.name(), "label": k.label(), "group": match k.group() {
+                pdfcraft_engine::StampGroup::StandardBusiness => "standard",
+                pdfcraft_engine::StampGroup::SignHere => "sign-here",
+                pdfcraft_engine::StampGroup::Dynamic => "dynamic",
+            } })
+            })
+            .collect();
+        return Ok(json!({ "stamps": stamps, "count": stamps.len(), "prompted": false }));
+    }
+    if !command::from_automation() && !has_placement && stamp_arg.is_none() && path_arg.is_none() {
+        open_stamp(doc);
+        return Ok(json!({ "prompted": true }));
+    }
+    let pages = doc.pages.get_untracked();
+    if pages.is_empty() {
+        return Err("The document has no pages".to_string());
+    }
+    let page = match args.opt::<Value>("page")? {
+        Some(spec) => crate::doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+        None => doc.current.get_untracked().min(pages.len() - 1),
+    };
+    let info = pages.get(page).cloned().ok_or_else(|| "The page no longer exists".to_string())?;
+    let center = match args.opt::<Value>("at")?.as_ref() {
+        Some(v) => parse_point(v, "at")?,
+        None => [info.width / 2.0, info.height / 2.0],
+    };
+    let rect_view = match args.opt::<Value>("rect")?.as_ref() {
+        Some(v) => parse_rect(Some(v), "rect")?,
+        None => None,
+    };
+    let author_name = args.opt::<String>("author")?.unwrap_or_else(author);
+    if let Some(path) = path_arg {
+        ensure_editable(doc)?;
+        let path = PathBuf::from(path);
+        let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        let name =
+            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let rect_user = match rect_view {
+            Some(r) => view_rect_to_user(&info, r),
+            None => {
+                let point = view_point_to_user(&info, center);
+                [point[0], point[1], point[0], point[1]]
+            }
+        };
+        let before: HashSet<(usize, usize)> =
+            doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
+        doc.apply(Edit::AddCustomStamp {
+            page,
+            rect: rect_user,
+            name: name.clone(),
+            file: pdfcraft_engine::MarkFile {
+                name: name.clone(),
+                bytes: std::sync::Arc::new(bytes),
+                page: 0,
+            },
+            author: author_name,
+            line: args.opt::<String>("line")?,
+        })?;
+        return match added_result(doc, page, &before)? {
+            Some(value) => Ok(value),
+            None => Ok(json!({ "added": true, "type": "custom-stamp", "name": name, "page": page + 1 })),
+        };
+    }
+    let kind = match stamp_arg.as_deref() {
+        Some(name) => find_stamp(name)?,
+        None => StampKind::Approved,
+    };
+    let by = args.opt::<String>("by")?;
+    add_builtin_stamp(doc, page, kind, rect_view, by, author_name)
+}
+
+/// Opens the built-in stamp chooser for the current page.
+fn open_stamp(doc: Doc) {
+    let ui = ui();
+    untrack(|| {
+        batch(|| {
+            ui.stamp_doc.set(Some(doc));
+            ui.stamp_choice.set(0);
+            ui.stamp_open.set(true);
+        });
+    });
+}
+
+fn confirm_stamp(ui_handle: Ui) {
+    let Some(doc) = ui_handle.stamp_doc.get_untracked() else {
+        ui_handle.stamp_open.set(false);
+        return;
+    };
+    let kind =
+        StampKind::ALL.get(ui_handle.stamp_choice.get_untracked()).copied().unwrap_or(StampKind::Approved);
+    let page = doc.current.get_untracked();
+    match add_builtin_stamp(doc, page, kind, None, None, author()) {
+        Ok(_) => ui_handle.stamp_open.set(false),
+        Err(error) => {
+            toast::error(error);
+        }
+    }
+}
+
+fn stamp_body(ui_handle: Ui) -> impl IntoElement {
+    let t = use_theme();
+    let choices: Vec<(usize, SharedString)> = StampKind::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (i, SharedString::from(format!("{} ({})", k.label(), k.name()))))
+        .collect();
+    div()
+        .w(px(420.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .text_color(t.muted)
+                .child("Choose a stamp to place in the middle of the current page."),
+        )
+        .child(select("stamp-choice", ui_handle.stamp_choice, choices))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("stamp-cancel", "Cancel", Variant::Ghost)
+                        .on_click(move |_, _, _| ui_handle.stamp_open.set(false)),
+                )
+                .child(
+                    button("stamp-place", "Place", Variant::Primary)
+                        .on_click(move |_, _, _| confirm_stamp(ui_handle)),
+                ),
+        )
+}
+
+/// The `annot.replace` command: replaces selected text (or given quads/rect)
+/// with a grouped strikeout and caret holding replacement text.
+fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    ensure_editable(doc)?;
+    let pages = doc.pages.get_untracked();
+    if pages.is_empty() {
+        return Err("The document has no pages".to_string());
+    }
+    let text = args.opt::<String>("text")?;
+    let height = args.opt::<f64>("height")?;
+    let _ = height;
+    let (page, quads) = if let Some(value) = args.opt::<Value>("quads")? {
+        let parsed = parse_quads(&value)?;
+        if parsed.is_empty() {
+            return Err("quads must not be empty".to_string());
+        }
+        let page = match args.opt::<Value>("page")? {
+            Some(spec) => crate::doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+            None => doc.current.get_untracked().min(pages.len() - 1),
+        };
+        let info = pages.get(page).cloned().ok_or_else(|| "The document has no pages".to_string())?;
+        let quads = parsed.iter().map(|q| view_quad_to_user(&info, q)).collect();
+        (page, quads)
+    } else if let Some(r) = parse_rect(args.opt::<Value>("rect")?.as_ref(), "rect")? {
+        let page = match args.opt::<Value>("page")? {
+            Some(spec) => crate::doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+            None => doc.current.get_untracked().min(pages.len() - 1),
+        };
+        let info = pages.get(page).cloned().ok_or_else(|| "The document has no pages".to_string())?;
+        (page, vec![info.view_rect_to_quad(r)])
+    } else {
+        let selection =
+            doc.selection.get_untracked().ok_or_else(|| "Select some text to replace".to_string())?;
+        let (start, end) = selection.ordered();
+        if start.page != end.page {
+            return Err("Replace text works on one page: select text on a single page".to_string());
+        }
+        let page = start.page;
+        let info = pages.get(page).cloned().ok_or_else(|| "The page no longer exists".to_string())?;
+        let texts = text::ensure_pages_sync(doc, &[page])?;
+        let Some(page_text) = texts.first() else {
+            return Err("Couldn't read the page's text".to_string());
+        };
+        let Some(range) = selection.range_on(page, page_text.glyphs.len()) else {
+            return Err("Select some text to replace".to_string());
+        };
+        let rects = page_text.line_rects(range);
+        let quads: Vec<[f64; 8]> = rects.iter().map(|r| info.view_rect_to_quad(*r)).collect();
+        if quads.is_empty() {
+            return Err("Select some text to replace".to_string());
+        }
+        (page, quads)
+    };
+    if let Some(text) = text {
+        let strike = Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
+        let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
+        let author_name = args.opt::<String>("author")?.unwrap_or_else(author);
+        doc.apply(Edit::ReplaceText { page, quads, text: text.clone(), author: author_name, strike, caret })?;
+        return Ok(json!({
+            "replaced": true,
+            "page": page + 1,
+            "text": text,
+        }));
+    }
+    if command::from_automation() {
+        return Err("Pass text to replace from automation".to_string());
+    }
+    let ui_handle = ui();
+    COMPOSER_DOC.with(|d| *d.borrow_mut() = Some(doc));
+    COMPOSER.with(|c| *c.borrow_mut() = Some(Composer::Replace { page, quads }));
+    untrack(|| {
+        ui_handle.composer_title.set("Replace Text".to_string());
+        ui_handle.composer_text.set(String::new());
+        ui_handle.composer_error.set(String::new());
+        ui_handle.composer_open.set(true);
+    });
+    Ok(json!({ "prompted": true, "page": page + 1 }))
+}
+
 /// Selects a commenting tool, switches to the Comment tool, and applies text
 /// markup at once when text is selected.
 fn select_tool(ws: Workspace, tool: AnnotTool) -> CommandResult {
@@ -1684,26 +2661,203 @@ pub fn register_commands(ws: Workspace) {
             .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
             .run_with(move |args| command_reply(ws, args)),
     );
+    command::register(
+        Command::new("annot.replace", "Replace Text")
+            .category("Comment")
+            .description("Replace selected text (or rect/quads) with a grouped strikeout and caret holding replacement text")
+            .param(Param::string("text", "Replacement text (opens the composer when left out)").optional())
+            .param(Param::json("page", "Page number from 1 or label").optional())
+            .param(Param::json("rect", "Text box [x0, y0, x1, y1] in displayed page points").optional())
+            .param(Param::json("quads", "Text quads in displayed page points, as annot.add takes them").optional())
+            .param(Param::string("author", "Author name").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
+            .run_with(move |args| command_replace(ws, args)),
+    );
+    command::register(
+        Command::new("comment.copy", "Copy comments")
+            .category("Comment")
+            .description("Copy the selected comment, or the one named by id, as XFDF")
+            .param(Param::json("id", "Annotation id \"PAGE:INDEX\" (defaults to the selection)").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| command_copy(ws, args)),
+    );
+    command::register(
+        Command::new("comment.paste", "Paste comments")
+            .category("Comment")
+            .description("Paste copied comments onto a page as new comments")
+            .param(Param::json("page", "Page number from 1 or label (defaults to the shown page)").optional())
+            .param(Param::json("offset", "Offset [dx, dy] in PDF user-space points").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
+            .run_with(move |args| command_paste(ws, args)),
+    );
+    command::register(
+        Command::new("comment.flatten", "Flatten comments")
+            .category("Comment")
+            .description("Flatten every comment on every page into page content, as one undoable edit")
+            .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
+            .run_with(move |_| command_flatten(ws)),
+    );
+    command::register(
+        Command::new("comment.hide_all", "Hide all comments")
+            .category("Comment")
+            .description("Hide or show every comment on the page; form fields and links still draw")
+            .param(Param::boolean("hide", "Hide comments (default toggles)").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| command_hide_all(ws, args)),
+    );
+    command::register(
+        Command::new("comment.summarize", "Summarize comments")
+            .category("Comment")
+            .description("Create a new PDF listing every comment with author, type, date, text and replies, off the UI thread with progress and cancel")
+            .param(Param::string("sort", "Sort order: Page (default), Author, Date or Type").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| command_summarize(ws, args)),
+    );
+    command::register(
+        Command::new("comment.export", "Export all comments to data file…")
+            .category("Comment")
+            .description("Export every comment as XFDF or FDF, off the UI thread with progress and cancel; returns the data inline under automation when no path is given")
+            .param(Param::string("path", "The file to write (asks when left out)").optional())
+            .param(Param::string("format", "Data format: xfdf (default) or fdf").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| command_export(ws, args)),
+    );
+    command::register(
+        Command::new("comment.import", "Import comments…")
+            .category("Comment")
+            .description("Import comments from XFDF or FDF files, or from another PDF, as undoable edits")
+            .param(Param::string("path", "Comment file to import").optional())
+            .param(Param::json("paths", "Comment files to import, as a JSON array").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
+            .run_with(move |args| command_import(ws, args)),
+    );
+    command::register(
+        Command::new("comment.stamp", "Add a stamp")
+            .category("Comment")
+            .description("Place a built-in or custom stamp on a page; lists the built-in stamps under automation when called with no arguments")
+            .param(Param::string("stamp", "Built-in stamp name (e.g. Approved, Draft, Confidential, SignHere, DynApproved)").optional())
+            .param(Param::string("kind", "Alias for stamp").optional())
+            .param(Param::string("path", "Custom stamp picture or PDF file").optional())
+            .param(Param::json("page", "Page number from 1 or label (defaults to the shown page)").optional())
+            .param(Param::json("rect", "Box [x0, y0, x1, y1] in displayed page points").optional())
+            .param(Param::json("at", "Centre [x, y] in displayed page points").optional())
+            .param(Param::string("by", "Dynamic stamp's second line").optional())
+            .param(Param::string("line", "Custom stamp's text line template").optional())
+            .param(Param::string("author", "Author name").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| command_stamp(ws, args)),
+    );
     for tool in AnnotTool::ALL {
         let description = match tool {
             AnnotTool::Note => "Place a sticky note by clicking the page, then type its text".to_string(),
-            AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut => {
+            AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut | AnnotTool::Squiggly => {
                 format!("Mark the selected text, or drag over text to {}", tool.label().to_lowercase())
             }
             AnnotTool::Rectangle => "Drag a rectangle on the page".to_string(),
-            AnnotTool::Ellipse => "Drag an ellipse on the page".to_string(),
+            AnnotTool::Ellipse => "Drag an oval on the page".to_string(),
             AnnotTool::Line => "Drag a line on the page".to_string(),
             AnnotTool::Arrow => "Drag an arrow on the page".to_string(),
+            AnnotTool::Polygon => "Drag out a polygon on the page".to_string(),
+            AnnotTool::PolyLine => "Drag out connected lines on the page".to_string(),
+            AnnotTool::Cloud => "Drag out a cloud on the page".to_string(),
             AnnotTool::Ink => "Draw freehand on the page".to_string(),
+            AnnotTool::FreehandHighlight => "Sweep a translucent highlight across the page".to_string(),
             AnnotTool::FreeText => "Drag a box and type text in it".to_string(),
+            AnnotTool::Callout => "Drag a box to place a callout with a leader line".to_string(),
+            AnnotTool::Caret => "Click where text should be inserted, then type it".to_string(),
+            AnnotTool::Attach => "Click the page and choose a file to attach".to_string(),
+            AnnotTool::Eraser => "Drag over freehand drawings to erase them".to_string(),
         };
-        command::register(
-            Command::new(tool.command_id(), tool.label())
-                .category("Comment")
-                .description(description)
-                .enabled_when(move || ws.doc().is_some())
-                .run_with(move |_| select_tool(ws, tool)),
-        );
+        let mut cmd = Command::new(tool.command_id(), tool.label())
+            .category("Comment")
+            .description(description)
+            .enabled_when(move || ws.doc().is_some());
+        if tool == AnnotTool::Attach {
+            cmd = cmd
+                .param(
+                    Param::string("path", "File to attach (omitted: click the page and pick a file)")
+                        .optional(),
+                )
+                .param(
+                    Param::json("page", "Page number from 1 or label (defaults to the shown page)")
+                        .optional(),
+                )
+                .param(Param::json("at", "Icon top-left [x, y] in displayed page points").optional());
+        }
+        if tool == AnnotTool::Eraser {
+            cmd = cmd
+                .param(
+                    Param::json("id", "Drawing annotation id \"PAGE:INDEX\" (defaults to the selection)")
+                        .optional(),
+                )
+                .param(Param::json("points", "Eraser path [[x, y], …] in displayed page points").optional())
+                .param(Param::json("path", "Alias for points").optional())
+                .param(Param::number("radius", "Eraser radius in PDF points (default 8)").optional());
+        }
+        command::register(cmd.run_with(move |args| {
+            if tool == AnnotTool::Attach && args.opt::<String>("path")?.is_some() {
+                let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                ensure_editable(doc)?;
+                let pages = doc.pages.get_untracked();
+                if pages.is_empty() {
+                    return Err("The document has no pages".to_string());
+                }
+                let page = match args.opt::<Value>("page")? {
+                    Some(spec) => crate::doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?,
+                    None => doc.current.get_untracked().min(pages.len() - 1),
+                };
+                let info = pages.get(page).cloned().ok_or_else(|| "The page no longer exists".to_string())?;
+                let at_view = match args.opt::<Value>("at")?.as_ref() {
+                    Some(value) => parse_point(value, "at")?,
+                    None => [36.0, 36.0],
+                };
+                let path = args.opt::<String>("path")?.unwrap_or_default();
+                return attach_file(
+                    doc,
+                    page,
+                    view_point_to_user(&info, at_view),
+                    std::path::Path::new(&path),
+                );
+            }
+            if tool == AnnotTool::Eraser
+                && (args.opt::<Value>("id")?.is_some()
+                    || args.opt::<Value>("points")?.is_some()
+                    || args.opt::<Value>("path")?.is_some())
+            {
+                let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                ensure_editable(doc)?;
+                let id_value = args.opt::<Value>("id")?;
+                let (page, index) = target_key(doc, id_value.as_ref())?;
+                let info = doc
+                    .pages
+                    .get_untracked()
+                    .get(page)
+                    .cloned()
+                    .ok_or_else(|| "The page no longer exists".to_string())?;
+                let points_value = args
+                    .opt::<Value>("points")?
+                    .or(args.opt::<Value>("path")?)
+                    .ok_or_else(|| "pass points or path to erase a drawing from automation".to_string())?;
+                let path: Vec<[f64; 2]> = parse_points(&points_value, "points")?
+                    .into_iter()
+                    .map(|p| view_point_to_user(&info, p))
+                    .collect();
+                if path.len() < 2 {
+                    return Err("The eraser path needs at least two points".to_string());
+                }
+                let radius = args.opt::<f64>("radius")?.unwrap_or(8.0);
+                if !radius.is_finite() || radius <= 0.0 || radius > 500.0 {
+                    return Err("radius must be a positive number up to 500".to_string());
+                }
+                doc.apply(Edit::EraseInk { page, index, path, radius })?;
+                return Ok(json!({
+                    "erased": true,
+                    "id": format!("{}:{}", page + 1, index),
+                    "page": page + 1,
+                }));
+            }
+            select_tool(ws, tool)
+        }));
     }
 }
 
@@ -1808,7 +2962,7 @@ pub fn paint_draft(
     let preview = Hsla { a: (color.a * opacity).clamp(0.1, 1.0), ..color };
     let line = (ui.width.get_untracked().max(1.0) * zoom).max(1.5);
     match draft.tool {
-        AnnotTool::Ink => {
+        AnnotTool::Ink | AnnotTool::FreehandHighlight | AnnotTool::Eraser => {
             if draft.points.len() < 2 {
                 let (x, y) = view_point_screen(first, page_bounds, zoom, rotation, info);
                 paint_dot(window, x, y, (line / 2.).max(1.5), preview);
@@ -1825,7 +2979,17 @@ pub fn paint_draft(
                 }
             }
         }
-        AnnotTool::Line | AnnotTool::Arrow => {
+        AnnotTool::Line | AnnotTool::Arrow | AnnotTool::Polygon | AnnotTool::PolyLine | AnnotTool::Cloud => {
+            if draft.points.len() >= 2
+                && matches!(draft.tool, AnnotTool::Polygon | AnnotTool::PolyLine | AnnotTool::Cloud)
+            {
+                for pair in draft.points.windows(2) {
+                    let (x0, y0) = view_point_screen(pair[0], page_bounds, zoom, rotation, info);
+                    let (x1, y1) = view_point_screen(pair[1], page_bounds, zoom, rotation, info);
+                    paint_dot(window, x0, y0, (line / 2.).max(1.25), preview);
+                    paint_dot(window, x1, y1, (line / 2.).max(1.25), preview);
+                }
+            }
             let last = *draft.points.last().unwrap_or(&first);
             let (x0, y0) = view_point_screen(first, page_bounds, zoom, rotation, info);
             let (x1, y1) = view_point_screen(last, page_bounds, zoom, rotation, info);
@@ -1836,7 +3000,11 @@ pub fn paint_draft(
                 paint_dot(window, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (line / 2.).max(1.5), preview);
             }
         }
-        AnnotTool::Rectangle | AnnotTool::Ellipse | AnnotTool::FreeText => {
+        AnnotTool::Rectangle
+        | AnnotTool::Ellipse
+        | AnnotTool::FreeText
+        | AnnotTool::Callout
+        | AnnotTool::Caret => {
             let last = *draft.points.last().unwrap_or(&first);
             let r =
                 [first[0].min(last[0]), first[1].min(last[1]), first[0].max(last[0]), first[1].max(last[1])];
@@ -1860,7 +3028,8 @@ pub fn paint_draft(
             let (x, y) = view_point_screen(first, page_bounds, zoom, rotation, info);
             paint_outline(window, x, y, 20.0 * zoom, 20.0 * zoom, preview, line);
         }
-        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut => {}
+        AnnotTool::Highlight | AnnotTool::Underline | AnnotTool::StrikeOut | AnnotTool::Squiggly => {}
+        AnnotTool::Attach => {}
     }
 }
 

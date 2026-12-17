@@ -17,6 +17,7 @@ mod a11y;
 mod actions;
 mod annot;
 mod attachments;
+mod bookmarks;
 mod commands;
 mod compare;
 mod content;
@@ -39,6 +40,7 @@ mod menubar;
 mod ocr;
 mod optimize;
 mod organize;
+mod pageops;
 mod pages;
 mod prepress;
 mod print;
@@ -58,6 +60,7 @@ mod standards;
 mod text;
 mod view;
 mod viewer;
+mod wordcount;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -119,6 +122,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         text::init();
         find::init();
         organize::init();
+        pageops::init();
         files::init();
         jobs::init();
         marks::init(ws);
@@ -133,11 +137,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         search::init(ws);
         create::init(ws);
         export::init();
+        optimize::init();
         recovery::init();
         safety::init(cx);
         properties::init();
         properties::watch_active(ws);
         annot::init();
+        bookmarks::init();
         annot::watch_active(ws);
         fillsign::init();
         fillsign::watch_active(ws);
@@ -207,15 +213,18 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 root = root.child(status_bar(ws));
             }
             root.child(organize::dialog())
+                .child(pageops::dialogs())
+                .child(view::dialogs())
                 .child(files::dialog())
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
                 .child(forms_author::dialogs(ws))
                 .child(annot::dialog())
+                .child(bookmarks::dialogs())
                 .child(fillsign::dialog())
                 .child(sign::dialogs())
-                .child(redact::dialog())
+                .child(redact::dialog(ws))
                 .child(sanitize::dialog())
                 .child(print::dialog())
                 .child(security::dialog())
@@ -223,6 +232,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .children(home::dialogs(ws))
                 .child(create::dialogs())
                 .child(export::dialogs(ws))
+                .child(optimize::dialogs(ws))
                 .child(marks::dialogs())
                 .child(content::dialogs())
                 .child(search::dialogs(ws))

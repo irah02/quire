@@ -98,6 +98,12 @@ pub fn request_close_others(ws: Workspace, keep: DocId) {
     close_sequence(ws, ids);
 }
 
+/// Asks to close every open document, prompting for each dirty one.
+pub fn request_close_all(ws: Workspace) {
+    let ids: Vec<DocId> = ws.docs.get_untracked().iter().map(|d| d.id).collect();
+    close_sequence(ws, ids);
+}
+
 fn close_sequence(ws: Workspace, ids: Vec<DocId>) {
     for (i, &id) in ids.iter().enumerate() {
         let Some(doc) = find_doc(ws, id) else { continue };

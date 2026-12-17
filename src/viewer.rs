@@ -88,6 +88,8 @@ pub struct Layout {
     pub cover: bool,
     /// View-only rotation in degrees clockwise.
     pub rotation: u16,
+    /// Whether pages show gaps between them.
+    pub page_gaps: bool,
 }
 
 impl Layout {
@@ -102,6 +104,7 @@ impl Layout {
         let (vw, vh) = (viewport.0.max(0.), viewport.1.max(0.));
         let rotation = view::normalize_rotation(view.rotation);
         let mode = view.mode;
+        let vgap = if view.page_gaps { GAP } else { 0. };
         let continuous = match mode {
             ViewMode::Continuous => true,
             ViewMode::SinglePage => false,
@@ -139,9 +142,9 @@ impl Layout {
                     rects[i] = [(content_w - w) / 2., y, w, h];
                     row_bounds.push((y, y + h));
                     row_scroll.push(y - PAD / 2.);
-                    y += h + GAP;
+                    y += h + vgap;
                 }
-                content_h = if pages.is_empty() { vh } else { (y - GAP + PAD).max(vh) };
+                content_h = if pages.is_empty() { vh } else { (y - vgap + PAD).max(vh) };
             }
             ViewMode::SinglePage => {
                 let mut slot_top = 0f32;
@@ -206,9 +209,9 @@ impl Layout {
                         }
                         row_bounds.push((y, y + row_h));
                         row_scroll.push(y - PAD / 2.);
-                        y += row_h + GAP;
+                        y += row_h + vgap;
                     }
-                    content_h = if pages.is_empty() { vh } else { (y - GAP + PAD).max(vh) };
+                    content_h = if pages.is_empty() { vh } else { (y - vgap + PAD).max(vh) };
                 }
             }
         }
@@ -224,6 +227,7 @@ impl Layout {
             continuous,
             cover: view.cover,
             rotation,
+            page_gaps: view.page_gaps,
         };
         let max_y = layout.max_scroll().1;
         for scroll in &mut layout.row_scroll {
@@ -239,6 +243,7 @@ impl Layout {
             two_up_continuous: self.continuous,
             cover: self.cover,
             rotation: self.rotation,
+            page_gaps: self.page_gaps,
         }
     }
 
@@ -340,7 +345,8 @@ impl Layout {
                 });
             return self.rows.get(row).map_or(0, |r| r.0);
         }
-        let row = self.row_bounds.partition_point(|(_, bottom)| *bottom + GAP / 2. < middle);
+        let gap = if self.page_gaps { GAP } else { 0. };
+        let row = self.row_bounds.partition_point(|(_, bottom)| *bottom + gap / 2. < middle);
         let row = row.min(self.rows.len() - 1);
         self.rows.get(row).map_or(0, |r| r.0)
     }
@@ -425,6 +431,7 @@ enum DragMode {
     FormPrepare,
     CameraCorner,
     Sign,
+    MarqueeZoom,
 }
 
 thread_local! {
@@ -436,6 +443,27 @@ thread_local! {
     static PAGE_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
     /// The drag currently in progress on the page view.
     static DRAG_MODE: RefCell<DragMode> = const { RefCell::new(DragMode::None) };
+    /// The marquee-zoom rectangle in view-local pixels while dragging.
+    static MARQUEE: RefCell<Option<[f32; 4]>> = const { RefCell::new(None) };
+    /// Per-document view navigation history.
+    static HISTORY: RefCell<HashMap<DocId, ViewHistory>> = RefCell::new(HashMap::new());
+    /// Set while restoring a history entry so it is not recorded again.
+    static RESTORING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// One spot in a document's view history.
+#[derive(Clone, Copy, Debug)]
+struct ViewSpot {
+    page: usize,
+    scroll: (f32, f32),
+    zoom: f32,
+}
+
+/// Page/scroll spots visited in a document.
+#[derive(Clone, Debug, Default)]
+struct ViewHistory {
+    spots: Vec<ViewSpot>,
+    at: usize,
 }
 
 /// Creates the page view's focus handle. Call once in the app's setup.
@@ -477,11 +505,218 @@ fn with_layout<R>(id: DocId, f: impl FnOnce(&Layout) -> R) -> Option<R> {
 pub fn show_page(doc: Doc, page: usize) {
     match layout(doc) {
         Some(l) => {
-            doc.scroll.update(|s| s.1 = l.scroll_to(page));
-            doc.current.set(page.min(l.rects.len().saturating_sub(1)));
+            let target = l.scroll_to(page);
+            let page = page.min(l.rects.len().saturating_sub(1));
+            if !RESTORING.with(|r| r.get()) {
+                let empty = HISTORY.with(|h| h.borrow().get(&doc.id).is_none_or(|v| v.spots.is_empty()));
+                if empty {
+                    let prev = doc.current.get_untracked().min(l.rects.len().saturating_sub(1));
+                    record_spot(
+                        doc,
+                        ViewSpot { page: prev, scroll: doc.scroll.get_untracked(), zoom: l.zoom },
+                    );
+                }
+            }
+            doc.scroll.update(|s| s.1 = target);
+            doc.current.set(page);
+            if !RESTORING.with(|r| r.get()) {
+                record_spot(
+                    doc,
+                    ViewSpot { page, scroll: (doc.scroll.get_untracked().0, target), zoom: l.zoom },
+                );
+            }
         }
         None => doc.go_to.set(Some(page)),
     }
+}
+
+/// Records `spot` in a document's view history, dropping anything after the
+/// current position and capping the list.
+fn record_spot(doc: Doc, spot: ViewSpot) {
+    HISTORY.with(|h| {
+        let mut guard = h.borrow_mut();
+        let history = guard.entry(doc.id).or_default();
+        if history.spots.get(history.at).is_some_and(|s| {
+            s.page == spot.page
+                && (s.scroll.1 - spot.scroll.1).abs() < 1.0
+                && (s.zoom - spot.zoom).abs() < 1e-3
+        }) {
+            return;
+        }
+        history.spots.truncate(history.at + 1);
+        history.spots.push(spot);
+        if history.spots.len() > 80 {
+            history.spots.remove(0);
+        }
+        history.at = history.spots.len().saturating_sub(1);
+    });
+}
+
+/// Steps through a document's view history (`forward`: next view).
+pub fn history_step(doc: Doc, forward: bool) -> serde_json::Value {
+    let Some(spot) = HISTORY.with(|h| {
+        let mut map = h.borrow_mut();
+        let history = map.entry(doc.id).or_default();
+        if history.spots.is_empty() {
+            return None;
+        }
+        let next = if forward { history.at + 1 } else { history.at.saturating_sub(1) };
+        if next == history.at || next >= history.spots.len() {
+            return None;
+        }
+        history.at = next;
+        Some(history.spots[next])
+    }) else {
+        return serde_json::json!({ "moved": false, "current_page": doc.current.get_untracked() + 1 });
+    };
+    RESTORING.with(|r| r.set(true));
+    untrack(|| {
+        if let Some(l) = layout(doc) {
+            let pages = doc.pages.get_untracked();
+            let view = view::layout_untracked();
+            let new = Layout::new_with(&pages, spot.zoom, l.viewport, view);
+            let max = new.max_scroll();
+            LAYOUTS.with(|layouts| layouts.borrow_mut().insert(doc.id, new));
+            doc.fit.set(Fit::Zoom(spot.zoom));
+            doc.zoom.set(spot.zoom);
+            doc.scroll.set((spot.scroll.0.clamp(0., max.0), spot.scroll.1.clamp(0., max.1)));
+            doc.current.set(spot.page);
+        } else {
+            doc.go_to.set(Some(spot.page));
+        }
+    });
+    RESTORING.with(|r| r.set(false));
+    serde_json::json!({
+        "moved": true,
+        "current_page": doc.current.get_untracked() + 1,
+        "page_count": doc.page_count(),
+    })
+}
+
+/// Drops a closed document's layout and view history.
+pub fn forget(id: DocId) {
+    LAYOUTS.with(|l| {
+        l.borrow_mut().remove(&id);
+    });
+    HISTORY.with(|h| {
+        h.borrow_mut().remove(&id);
+    });
+}
+
+/// Zooms so the non-white content on the current page fills the view.
+pub fn fit_visible(doc: Doc) -> Result<serde_json::Value, String> {
+    let pages = doc.pages.get_untracked();
+    if pages.is_empty() {
+        return Err("The document has no pages".to_string());
+    }
+    let current = doc.current.get_untracked().min(pages.len() - 1);
+    let info = pages.get(current).cloned().ok_or_else(|| "The page no longer exists".to_string())?;
+    let Some(l) = layout(doc) else { return Err("The page view is not laid out yet".to_string()) };
+    let (bytes, config) =
+        crate::doc::render_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
+    let long_side = info.width.max(info.height).max(1.0);
+    let scale = (600.0 / long_side).clamp(0.05, 4.0);
+    let out = renderer.render(pdfcraft_render::RenderRequest {
+        page: current,
+        kind: pdfcraft_render::RequestKind::Pixels,
+        scale,
+        ..Default::default()
+    });
+    if let Some(error) = out.error {
+        return Err(error);
+    }
+    let (rw, rh) = (out.width as usize, out.height as usize);
+    let mut min_x = rw;
+    let mut min_y = rh;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..rh {
+        for x in 0..rw {
+            let i = (y * rw + x) * 4;
+            let Some(px) = out.rgba.get(i..i + 4) else { continue };
+            let ink = px[3] > 8 && (px[0] < 244 || px[1] < 244 || px[2] < 244);
+            if ink {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    let rect = if min_x <= max_x && min_y <= max_y {
+        let pad = 4.0;
+        let r = [
+            (min_x as f32 / scale - pad).max(0.0),
+            (min_y as f32 / scale - pad).max(0.0),
+            ((max_x + 1) as f32 / scale + pad).min(info.width),
+            ((max_y + 1) as f32 / scale + pad).min(info.height),
+        ];
+        rotate_rect(r, info.width, info.height, l.rotation)
+    } else {
+        [0.0, 0.0, info.width, info.height]
+    };
+    let (vw, vh) = l.viewport;
+    if vw <= 0. || vh <= 0. {
+        return Err("The page view is not laid out yet".to_string());
+    }
+    let rw = (rect[2] - rect[0]).max(1.0);
+    let rh = (rect[3] - rect[1]).max(1.0);
+    let zoom = (((vw - 2. * PAD) / rw).min((vh - 2. * PAD) / rh)).clamp(MIN_ZOOM, MAX_ZOOM);
+    let view = view::layout_untracked();
+    let new = Layout::new_with(&pages, zoom, l.viewport, view);
+    let Some(page_rect) = new.rects.get(current).copied() else {
+        return Err("The page no longer exists".to_string());
+    };
+    let max = new.max_scroll();
+    let (sx, sy) = (
+        (page_rect[0] + (rect[2] - rect[0]) * zoom / 2. - vw / 2.).clamp(0., max.0),
+        (page_rect[1] + (rect[3] - rect[1]) * zoom / 2. - vh / 2.).clamp(0., max.1),
+    );
+    LAYOUTS.with(|layouts| layouts.borrow_mut().insert(doc.id, new));
+    untrack(|| {
+        doc.fit.set(Fit::Zoom(zoom));
+        doc.zoom.set(zoom);
+        doc.scroll.set((sx, sy));
+    });
+    Ok(serde_json::json!({
+        "fitted": true,
+        "page": current + 1,
+        "rect": rect,
+        "zoom_percent": (zoom * 100.0).round(),
+    }))
+}
+
+/// Zooms to a rectangle in view-local pixels (Marquee zoom).
+fn zoom_to_view_rect(doc: Doc, rect: [f32; 4]) {
+    let Some(old) = layout(doc) else { return };
+    let (vw, vh) = old.viewport;
+    let rw = (rect[2] - rect[0]).abs();
+    let rh = (rect[3] - rect[1]).abs();
+    if rw < 4. || rh < 4. || vw <= 0. || vh <= 0. {
+        return;
+    }
+    let zoom = (old.zoom * (vw / rw).min(vh / rh)).clamp(MIN_ZOOM, MAX_ZOOM);
+    let (sx, sy) = doc.scroll.get_untracked();
+    let local_center = ((rect[0] + rect[2]) / 2., (rect[1] + rect[3]) / 2.);
+    let content_center = (sx + local_center.0, sy + local_center.1);
+    let page = old
+        .page_at_point(content_center.0, content_center.1)
+        .unwrap_or_else(|| old.page_at(content_center.1 - vh / 2.));
+    let r = old.rects.get(page).copied().unwrap_or([0., 0., 1., 1.]);
+    let on_page = ((content_center.0 - r[0]) / old.zoom, (content_center.1 - r[1]) / old.zoom);
+    let pages = doc.pages.get_untracked();
+    let new = Layout::new_with(&pages, zoom, old.viewport, old.view_layout());
+    let nr = new.rects.get(page).copied().unwrap_or([0., 0., 1., 1.]);
+    let target = (nr[0] + on_page.0 * zoom - vw / 2., nr[1] + on_page.1 * zoom - vh / 2.);
+    let max = new.max_scroll();
+    LAYOUTS.with(|layouts| layouts.borrow_mut().insert(doc.id, new));
+    untrack(|| {
+        doc.fit.set(Fit::Zoom(zoom));
+        doc.zoom.set(zoom);
+        doc.scroll.set((target.0.clamp(0., max.0), target.1.clamp(0., max.1)));
+        doc.current.set(page);
+    });
 }
 
 /// The page the next or previous page command should show, stepping by a
@@ -667,6 +902,7 @@ fn render(
     let current = doc.current.get_untracked();
     let view = view::layout();
     let tool = view::state().tool.get();
+    let _rulers = view::state().rulers.get();
     let selection = doc.selection.get();
     let annotations = doc.annotations.get();
     let selected_annot = doc.selected_annot.get();
@@ -744,6 +980,12 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::MarqueeZoom {
+                    MARQUEE.with(|m| *m.borrow_mut() = Some([local.0, local.1, local.0, local.1]));
+                    set_drag_mode(DragMode::MarqueeZoom);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::Measure {
                     if let Err(err) = crate::measure::pointer_click(
                         doc,
@@ -1007,6 +1249,16 @@ fn render(
                         s.1 = (s.1 - dy).clamp(0., max.1);
                     });
                 }
+                DragMode::MarqueeZoom => {
+                    let local = (f32::from(e.local.x), f32::from(e.local.y));
+                    MARQUEE.with(|m| {
+                        if let Some(r) = m.borrow_mut().as_mut() {
+                            r[2] = local.0;
+                            r[3] = local.1;
+                        }
+                    });
+                    window.refresh();
+                }
                 DragMode::Select | DragMode::AnnotMarkup => {
                     let pages = doc.pages.get_untracked();
                     if let Some(pos) =
@@ -1063,6 +1315,13 @@ fn render(
             DragPhase::End => {
                 let mode = drag_mode();
                 set_drag_mode(DragMode::None);
+                if mode == DragMode::MarqueeZoom {
+                    let rect = MARQUEE.with(|m| m.borrow_mut().take());
+                    if let Some(mut r) = rect {
+                        r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+                        zoom_to_view_rect(doc, r);
+                    }
+                }
                 if mode == DragMode::AnnotMarkup {
                     let active = annot::active_tool();
                     if doc.selection.get_untracked().is_some()
@@ -1429,6 +1688,10 @@ fn update_cursor(
         window.set_window_cursor_style(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
         return;
     }
+    if tool == view::Tool::MarqueeZoom {
+        window.set_window_cursor_style(CursorStyle::Crosshair);
+        return;
+    }
     if tool == view::Tool::Redact || tool == view::Tool::Measure || tool == view::Tool::Camera {
         window.set_window_cursor_style(CursorStyle::Crosshair);
         return;
@@ -1653,7 +1916,72 @@ fn paint_pages(
                 accent,
             );
         }
+        paint_marquee(window, bounds);
+        if view::state().rulers.get_untracked() {
+            paint_rulers(window, bounds, layout, scroll, edge);
+        }
     });
+}
+
+/// Paints the live marquee-zoom rectangle in view-local coordinates.
+fn paint_marquee(window: &mut Window, bounds: Bounds<Pixels>) {
+    let rect = MARQUEE.with(|m| *m.borrow());
+    let Some(r) = rect else { return };
+    let r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+    let w = r[2] - r[0];
+    let h = r[3] - r[1];
+    if w < 1. || h < 1. {
+        return;
+    }
+    let x = f32::from(bounds.origin.x) + r[0];
+    let y = f32::from(bounds.origin.y) + r[1];
+    let b = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let color = hsla(217. / 360., 0.91, 0.55, 0.95);
+    window.paint_quad(fill(b, Hsla { a: 0.12, ..color }).border_widths(px(1.5)).border_color(color));
+}
+
+/// Paints simple tick-mark rulers along the top and left edges of the view.
+fn paint_rulers(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    layout: &Layout,
+    scroll: (f32, f32),
+    edge: Hsla,
+) {
+    let strip = 16.0f32;
+    let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if bw <= strip || bh <= strip {
+        return;
+    }
+    let bg = Hsla { a: 0.88, ..edge };
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    window.paint_quad(fill(Bounds::new(point(px(ox), px(oy)), size(px(bw), px(strip))), bg));
+    window.paint_quad(fill(Bounds::new(point(px(ox), px(oy)), size(px(strip), px(bh))), bg));
+    let zoom = layout.zoom.max(0.01);
+    let step_pt = [1., 2., 5., 10., 20., 50., 100., 200., 500., 1000.]
+        .into_iter()
+        .find(|step| step * zoom >= 44.0)
+        .unwrap_or(1000.0);
+    let step = step_pt * zoom;
+    let line = Hsla { a: 0.55, ..edge };
+    let mut x = -(scroll.0 % step);
+    while x < bw {
+        let wx = ox + x;
+        if wx >= ox + strip {
+            window.paint_quad(fill(Bounds::new(point(px(wx), px(oy)), size(px(1.), px(strip * 0.55))), line));
+        }
+        x += step;
+    }
+    let mut y = -(scroll.1 % step) + (PAD % step);
+    y %= step;
+    let mut yy = y - step;
+    while yy < bh {
+        let wy = oy + yy;
+        if wy >= oy + strip {
+            window.paint_quad(fill(Bounds::new(point(px(ox), px(wy)), size(px(strip * 0.55), px(1.))), line));
+        }
+        yy += step;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1734,7 +2062,13 @@ mod tests {
     #[test]
     fn two_up_rows_fit_and_cover_sits_on_the_right() {
         let pages = vec![page(300., 400.); 5];
-        let view = ViewLayout { mode: ViewMode::TwoUp, two_up_continuous: true, cover: false, rotation: 0 };
+        let view = ViewLayout {
+            mode: ViewMode::TwoUp,
+            two_up_continuous: true,
+            cover: false,
+            rotation: 0,
+            page_gaps: true,
+        };
         let laid = Layout::new_with(&pages, 1., VIEW, view);
         assert_eq!(laid.rows, vec![(0, 2), (2, 4), (4, 5)]);
         assert_eq!(laid.rects[0][1], laid.rects[1][1]);
@@ -1780,7 +2114,13 @@ mod tests {
     #[test]
     fn two_up_cover_fit_page_fits_the_spread() {
         let pages = vec![page(300., 400.); 3];
-        let view = ViewLayout { mode: ViewMode::TwoUp, two_up_continuous: false, cover: true, rotation: 0 };
+        let view = ViewLayout {
+            mode: ViewMode::TwoUp,
+            two_up_continuous: false,
+            cover: true,
+            rotation: 0,
+            page_gaps: true,
+        };
         let fit = Layout::zoom_for_view(Fit::Page, &pages, 1, VIEW, &view);
         let laid = Layout::new_with(&pages, fit, VIEW, view);
         let top = laid.scroll_to(1);

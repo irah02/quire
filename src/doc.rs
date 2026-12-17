@@ -456,6 +456,16 @@ impl Doc {
         result
     }
 
+    /// Reverts to the last saved version (or the file as opened), clearing
+    /// the undo history. Not available for a document with no engine editor
+    /// (such as a restricted one).
+    pub fn revert(&self) -> Result<(), String> {
+        let result = with_session(|s| s.revert(self.id)).map_err(|e| e.to_string());
+        self.selected_annot.set(None);
+        self.sync();
+        result
+    }
+
     /// Saves to `path` (its current file when `None`). An ordinary save
     /// appends the edits to the original bytes, which stay untouched.
     pub fn save(&self, path: Option<&Path>) -> Result<PathBuf, String> {
@@ -508,6 +518,7 @@ impl Doc {
         crate::a11y::forget(self.id);
         crate::scripts::forget(self.id);
         crate::sign::forget(self.id);
+        crate::viewer::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -547,6 +558,9 @@ struct Snapshot {
 /// invalidates cached rasters and text even though the file bytes are the same.
 fn look_value(doc: &Document) -> usize {
     let mut look = Arc::as_ptr(&doc.display) as usize;
+    if doc.comments_hidden() {
+        look = look.wrapping_mul(0x9e37_79b9usize).wrapping_add(1);
+    }
     for layer in &doc.info.layers {
         look = look
             .wrapping_mul(0x9e37_79b9usize)

@@ -70,6 +70,58 @@ pub struct PageInfo {
     pub height: f32,
     /// The page label ("iv", "12"), or its number.
     pub label: String,
+    /// Effective crop box in user space [x0, y0, x1, y1].
+    pub crop: [f32; 4],
+    /// Clockwise page rotation in degrees (0, 90, 180 or 270).
+    pub rotation: u16,
+}
+
+impl PageInfo {
+    /// A point in view space (points, y down, after `/Rotate`; what the text
+    /// layer uses) → PDF user space, in f64.
+    pub fn view_to_user_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
+        let (a, b) = (x / f64::from(self.width).max(1e-3), y / f64::from(self.height).max(1e-3));
+        let (u, v) = match self.rotation {
+            90 => (b, 1.0 - a),
+            180 => (1.0 - a, 1.0 - b),
+            270 => (1.0 - b, a),
+            _ => (a, b),
+        };
+        [cx0 + u * (cx1 - cx0), cy1 - v * (cy1 - cy0)]
+    }
+
+    /// PDF user space → view space (points, top-left origin, y down, after
+    /// `/Rotate`).
+    pub fn user_to_view(&self, x: f32, y: f32) -> [f32; 2] {
+        let [vx, vy] = self.user_to_view_f64(f64::from(x), f64::from(y));
+        [vx as f32, vy as f32]
+    }
+
+    /// The inverse of [`Self::view_to_user_f64`], in f64.
+    pub fn user_to_view_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
+        let (u, v) = ((x - cx0) / (cx1 - cx0).max(1e-3), (cy1 - y) / (cy1 - cy0).max(1e-3));
+        let (a, b) = match self.rotation {
+            90 => (1.0 - v, u),
+            180 => (1.0 - u, 1.0 - v),
+            270 => (v, 1.0 - u),
+            _ => (u, v),
+        };
+        [a * f64::from(self.width), b * f64::from(self.height)]
+    }
+
+    /// A view-space rectangle as a text-markup quad in user space: top-left,
+    /// top-right, bottom-left, bottom-right as read on screen.
+    pub fn view_rect_to_quad(&self, r: [f32; 4]) -> [f64; 8] {
+        let mut q = [0.0; 8];
+        for (i, (x, y)) in [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].into_iter().enumerate() {
+            let [ux, uy] = self.view_to_user_f64(f64::from(x), f64::from(y));
+            q[2 * i] = ux;
+            q[2 * i + 1] = uy;
+        }
+        q
+    }
 }
 
 /// One bookmark of the outline.
@@ -135,6 +187,10 @@ pub struct Doc {
     pub go_to: Signal<Option<usize>>,
     /// The selected text, as reading-order anchor and head glyph positions.
     pub selection: Signal<Option<crate::selection::Selection>>,
+    /// Comments and annotations mirrored from the engine, by page and index.
+    pub annotations: Signal<Arc<Vec<crate::annot::AnnotInfo>>>,
+    /// The selected annotation, as (0-based page, `/Annots` index).
+    pub selected_annot: Signal<Option<(usize, usize)>>,
 }
 
 impl Doc {
@@ -205,6 +261,8 @@ impl Doc {
             organize: signal(false),
             go_to: signal(None),
             selection: signal(None),
+            annotations: signal(Arc::new(Vec::new())),
+            selected_annot: signal(None),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
         doc.sync();
@@ -221,7 +279,13 @@ impl Doc {
                 .info
                 .pages
                 .iter()
-                .map(|p| PageInfo { width: p.width, height: p.height, label: p.label.clone() })
+                .map(|p| PageInfo {
+                    width: p.width,
+                    height: p.height,
+                    label: p.label.clone(),
+                    crop: p.crop,
+                    rotation: p.rotation,
+                })
                 .collect();
             let description = DescriptionInfo::read(d);
             let fonts = FontEntry::read(d);
@@ -255,6 +319,7 @@ impl Doc {
             .chain(security.restricted.then(|| ("Restricted".to_string(), "Yes".to_string())))
             .collect::<Vec<_>>();
             let read_only = read_only_reason(d);
+            let annotations = crate::annot::snapshot(d);
             Snapshot {
                 pages,
                 outline: bookmarks(&d.info.outline),
@@ -268,6 +333,7 @@ impl Doc {
                 redo: d.can_redo().map(str::to_string),
                 look: Arc::as_ptr(&d.display) as usize,
                 read_only,
+                annotations,
             }
         }) else {
             return;
@@ -285,6 +351,7 @@ impl Doc {
         set_if_changed(self.redo, state.redo);
         set_if_changed(self.look, state.look);
         set_if_changed(self.read_only, state.read_only);
+        set_if_changed(self.annotations, Arc::new(state.annotations));
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
@@ -302,6 +369,14 @@ impl Doc {
             && (selection.anchor.page >= count || selection.head.page >= count)
         {
             crate::selection::clear(*self);
+        }
+        if let Some((page, index)) = self.selected_annot.get_untracked() {
+            let still = self
+                .annotations
+                .with_untracked(|list| list.iter().any(|a| a.page == page && a.index == index));
+            if !still {
+                self.selected_annot.set(None);
+            }
         }
         let anchor = self.select_anchor.get_untracked();
         if let Some(a) = anchor {
@@ -330,6 +405,7 @@ impl Doc {
     /// Reverses the last edit.
     pub fn undo(&self) -> Result<(), String> {
         let result = with_session(|s| s.undo(self.id)).map(|_| ()).map_err(|e| e.to_string());
+        self.selected_annot.set(None);
         self.sync();
         result
     }
@@ -337,6 +413,7 @@ impl Doc {
     /// Re-applies the last undone edit.
     pub fn redo(&self) -> Result<(), String> {
         let result = with_session(|s| s.redo(self.id)).map(|_| ()).map_err(|e| e.to_string());
+        self.selected_annot.set(None);
         self.sync();
         result
     }
@@ -371,6 +448,7 @@ impl Doc {
         crate::pages::forget(self.id);
         crate::find::forget(self.id);
         crate::text::forget(self.id);
+        crate::annot::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -397,6 +475,7 @@ struct Snapshot {
     redo: Option<String>,
     look: usize,
     read_only: Option<String>,
+    annotations: Vec<crate::annot::AnnotInfo>,
 }
 
 /// Why editing the document is refused, if it is: either the structure could

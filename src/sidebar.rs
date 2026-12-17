@@ -19,6 +19,7 @@ use crate::viewer;
 
 pub const THUMBNAILS: &str = "thumbnails";
 pub const OUTLINE: &str = "outline";
+pub const COMMENTS: &str = "comments";
 pub const PROPERTIES: &str = "properties";
 
 /// How wide a thumbnail is drawn, in logical pixels.
@@ -104,6 +105,7 @@ fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
     match name? {
         THUMBNAILS => Some(THUMBNAILS),
         OUTLINE => Some(OUTLINE),
+        COMMENTS => Some(COMMENTS),
         PROPERTIES => Some(PROPERTIES),
         _ => None,
     }
@@ -157,12 +159,14 @@ fn rail(side: Sidebar) -> impl IntoElement {
         .border_color(t.border)
         .child(button(THUMBNAILS, "Thumbnails", Icon::Images))
         .child(button(OUTLINE, "Outline", Icon::Bookmark))
+        .child(button(COMMENTS, "Comments", Icon::MessageSquare))
         .child(button(PROPERTIES, "Properties", Icon::Info))
 }
 
 fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
     match name {
         OUTLINE => outline_panel(doc).into_any_element(),
+        COMMENTS => crate::annot::comments_panel(doc).into_any_element(),
         PROPERTIES => properties_panel(doc).into_any_element(),
         _ => thumbnails_panel(doc, side).into_any_element(),
     }
@@ -170,10 +174,15 @@ fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
 
 /// A panel's frame: a compact caps-like header over its content, with an
 /// optional control at the right of the header.
-fn panel_frame(name: &'static str, extra: Option<AnyElement>, body: impl IntoElement) -> Stateful<Div> {
+pub(crate) fn panel_frame(
+    name: &'static str,
+    extra: Option<AnyElement>,
+    body: impl IntoElement,
+) -> Stateful<Div> {
     let t = use_theme();
     let title = match name {
         OUTLINE => "OUTLINE",
+        COMMENTS => "COMMENTS",
         PROPERTIES => "PROPERTIES",
         _ => "THUMBNAILS",
     };

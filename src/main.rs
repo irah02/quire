@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 
+mod annot;
 mod commands;
 mod doc;
 mod files;
@@ -93,6 +94,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         safety::init(cx);
         properties::init();
         properties::watch_active(ws);
+        annot::init();
+        annot::watch_active(ws);
         security::init(ws);
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
@@ -135,6 +138,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
+                .child(annot::dialog())
                 .child(security::dialog())
                 .child(command_palette())
                 .child(pages::finish())
@@ -207,6 +211,7 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "-",
                 "view.select-tool",
                 "view.hand-tool",
+                "tool.comment",
                 "-",
                 "view.rotate-cw",
                 "view.rotate-ccw",
@@ -229,7 +234,30 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "-",
                 "view.thumbnails",
                 "view.outline",
+                "view.comments",
                 "view.properties",
+            ]),
+        ),
+        AppMenu::new(
+            "Comment",
+            items(&[
+                "tool.comment",
+                "view.comments",
+                "-",
+                "annot.note",
+                "annot.highlight",
+                "annot.underline",
+                "annot.strikeout",
+                "-",
+                "annot.rectangle",
+                "annot.ellipse",
+                "annot.line",
+                "annot.arrow",
+                "annot.ink",
+                "annot.freetext",
+                "-",
+                "annot.edit",
+                "annot.delete",
             ]),
         ),
         AppMenu::new(

@@ -179,7 +179,7 @@ pub fn copy(doc: Doc) -> Result<Value, String> {
 
 /// Maps a point in the rotated page view (points from the page's top-left)
 /// back to page view space (the text layer's coordinates).
-fn unrotate_point(vx: f32, vy: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32, f32) {
+pub(crate) fn unrotate_point(vx: f32, vy: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32, f32) {
     match rotation % 360 {
         90 => (vy, page_h - vx),
         180 => (page_w - vx, page_h - vy),

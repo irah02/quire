@@ -52,11 +52,15 @@ impl ViewMode {
 /// The active pointer tool on the page view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
-    /// Select text by dragging, double- or triple-clicking.
+    /// Select text by dragging, double- or triple-clicking, and annotations
+    /// by clicking them.
     #[default]
     Select,
     /// Drag the page view to pan.
     Hand,
+    /// The commenting tools: the toolbar appears above the page view and
+    /// drags/clicks place annotations.
+    Comment,
 }
 
 impl Tool {
@@ -65,6 +69,7 @@ impl Tool {
         match self {
             Tool::Select => "select",
             Tool::Hand => "hand",
+            Tool::Comment => "comment",
         }
     }
 }
@@ -234,8 +239,8 @@ pub fn set_tool(tool: Tool) -> Tool {
 /// Switches between the Select and Hand tools, returning the new tool.
 pub fn toggle_hand_tool() -> Tool {
     let next = match state().tool.get_untracked() {
-        Tool::Select => Tool::Hand,
         Tool::Hand => Tool::Select,
+        _ => Tool::Hand,
     };
     set_tool(next)
 }

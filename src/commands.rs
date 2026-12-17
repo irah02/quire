@@ -8,6 +8,7 @@ use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
 use serde_json::json;
 
+use crate::annot;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::find;
 use crate::organize;
@@ -761,10 +762,11 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.select-tool", "Select Tool")
             .category("View")
-            .description("Select text by dragging, double- or triple-clicking")
+            .description("Select text by dragging, double- or triple-clicking, and comments by clicking")
             .keys("v")
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
+                annot::cancel_draft();
                 view::set_tool(Tool::Select);
                 Ok(view::json(ws.doc()))
             }),
@@ -776,8 +778,30 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .keys("h")
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
+                annot::cancel_draft();
                 view::toggle_hand_tool();
                 Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("tool.comment", "Comment Tool")
+            .category("Comment")
+            .description("Show or hide the commenting tools above the page view")
+            .keys("c")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                let next = if view::tool() == Tool::Comment { Tool::Select } else { Tool::Comment };
+                if next != Tool::Comment {
+                    annot::cancel_draft();
+                }
+                view::set_tool(next);
+                let mut value = view::json(ws.doc());
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("tool".into(), json!(next.as_str()));
+                    obj.insert("comment_tool".into(), json!(annot::active_tool().as_str()));
+                    obj.insert("active".into(), json!(next == Tool::Comment));
+                }
+                Ok(value)
             }),
     );
     command::register(
@@ -909,6 +933,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     };
     panel_command("view.thumbnails", "Thumbnails", sidebar::THUMBNAILS, "Show or hide page thumbnails");
     panel_command("view.outline", "Outline", sidebar::OUTLINE, "Show or hide the document outline");
+    panel_command("view.comments", "Comments", sidebar::COMMENTS, "Show or hide the comments panel");
     panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
 
     // ---- Go ----------------------------------------------------------------
@@ -1231,6 +1256,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 })
             }),
     );
+
+    // ---- Comments and annotations -----------------------------------------
+    annot::register_commands(ws);
 }
 
 /// Parses an optional rectangle argument `[x0, y0, x1, y1]`.

@@ -18,6 +18,7 @@ use ripplet::gpui::{
 };
 use ripplet::prelude::*;
 
+use crate::annot::{self, AnnotInfo};
 use crate::doc::{Doc, Fit, PageInfo};
 use crate::pages;
 use crate::selection::{self, Selection};
@@ -381,6 +382,8 @@ enum DragMode {
     Word,
     Line,
     Pan,
+    AnnotMarkup,
+    AnnotDraw,
 }
 
 thread_local! {
@@ -511,7 +514,7 @@ pub fn zoom_to(doc: Doc, zoom: f32, anchor: Option<(f32, f32)>) {
 
 /// Maps a point in page points (document displayed orientation, top-left
 /// origin) into view points after the view rotation (clockwise).
-fn rotate_point(x: f32, y: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32, f32) {
+pub(crate) fn rotate_point(x: f32, y: f32, page_w: f32, page_h: f32, rotation: u16) -> (f32, f32) {
     match rotation % 360 {
         90 => (page_h - y, x),
         180 => (page_w - x, page_h - y),
@@ -604,6 +607,8 @@ fn render(
     let view = view::layout();
     let tool = view::state().tool.get();
     let selection = doc.selection.get();
+    let annotations = doc.annotations.get();
+    let selected_annot = doc.selected_annot.get();
     let space_down = space.get();
     let panning_now = panning.get();
     let zoom = if vw > 0. { Layout::zoom_for_view(fit, &pages_info, current, (vw, vh), &view) } else { 1. };
@@ -653,6 +658,7 @@ fn render(
     let backdrop = t.background;
     let paper_edge: Hsla = t.border;
     let selection_color = t.accent.opacity(0.32);
+    let accent = t.accent;
     let focus = page_focus();
 
     let on_drag = move |e: &DragEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
@@ -663,7 +669,8 @@ fn render(
         let local = (f32::from(e.local.x), f32::from(e.local.y));
         let (sx, sy) = doc.scroll.get_untracked();
         let content_pos = (local.0 + sx, local.1 + sy);
-        let pan = view::state().tool.get_untracked() == view::Tool::Hand || space.get_untracked();
+        let tool_now = view::state().tool.get_untracked();
+        let pan = tool_now == view::Tool::Hand || space.get_untracked();
         match e.phase {
             DragPhase::Start => {
                 if pan {
@@ -673,6 +680,65 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::Comment {
+                    if let Some(reason) = doc.read_only.get_untracked() {
+                        toast::error(reason);
+                        set_drag_mode(DragMode::None);
+                        return;
+                    }
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    let active = annot::active_tool();
+                    if active.markup_kind().is_some() {
+                        let Some(pos) =
+                            selection::glyph_box_at(doc, &l, &pages, content_pos.0, content_pos.1)
+                        else {
+                            set_drag_mode(DragMode::None);
+                            return;
+                        };
+                        if e.click_count >= 3 {
+                            selection::select_line(doc, pos);
+                        } else if e.click_count == 2 {
+                            selection::select_word(doc, pos);
+                        } else {
+                            selection::set(doc, pos, pos);
+                        }
+                        set_drag_mode(DragMode::AnnotMarkup);
+                    } else {
+                        annot::draft_start(doc, page, active, view_pt);
+                        set_drag_mode(DragMode::AnnotDraw);
+                        window.refresh();
+                    }
+                    return;
+                }
+                if tool_now == view::Tool::Select
+                    && let Some(key) = annot::annotation_at(doc, &l, &pages, content_pos.0, content_pos.1)
+                {
+                    if e.click_count >= 2 {
+                        if let Err(err) = annot::open_edit(doc, key.0, key.1) {
+                            toast::error(err);
+                        }
+                    } else {
+                        doc.selected_annot.set(Some(key));
+                        if doc.current.get_untracked() != key.0 {
+                            doc.current.set(key.0);
+                        }
+                    }
+                    set_drag_mode(DragMode::None);
+                    window.refresh();
+                    return;
+                }
+                if tool_now == view::Tool::Select && doc.selected_annot.get_untracked().is_some() {
+                    doc.selected_annot.set(None);
+                }
                 let Some(pos) = selection::glyph_box_at(doc, &l, &pages, content_pos.0, content_pos.1) else {
                     selection::clear(doc);
                     set_drag_mode(DragMode::None);
@@ -698,18 +764,39 @@ fn render(
                         s.1 = (s.1 - dy).clamp(0., max.1);
                     });
                 }
-                DragMode::Select => {
+                DragMode::Select | DragMode::AnnotMarkup => {
                     let pages = doc.pages.get_untracked();
                     if let Some(pos) =
                         selection::hit_test(doc, &l, &pages, content_pos.0, content_pos.1, true)
                     {
                         selection::extend_to(doc, pos);
                     }
+                    if drag_mode() == DragMode::AnnotMarkup {
+                        window.refresh();
+                    }
+                }
+                DragMode::AnnotDraw => {
+                    let pages = doc.pages.get_untracked();
+                    annot::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
                 }
                 _ => {}
             },
             DragPhase::End => {
+                let mode = drag_mode();
                 set_drag_mode(DragMode::None);
+                if mode == DragMode::AnnotMarkup {
+                    let active = annot::active_tool();
+                    if doc.selection.get_untracked().is_some()
+                        && let Err(err) = annot::apply_markup(doc, active)
+                    {
+                        toast::error(err);
+                    }
+                } else if mode == DragMode::AnnotDraw
+                    && let Err(err) = annot::draft_finish(doc)
+                {
+                    toast::error(err);
+                }
                 if panning.get_untracked() {
                     panning.set(false);
                 }
@@ -787,6 +874,9 @@ fn render(
                         paper_edge,
                         selection.as_ref(),
                         selection_color,
+                        &annotations,
+                        selected_annot,
+                        accent,
                     );
                     update_cursor(
                         window,
@@ -807,13 +897,27 @@ fn render(
 
     let menu = context_menu("page-view-menu", area, || {
         vec![
+            command::menu_item("annot.edit"),
+            command::menu_item("annot.delete"),
+            MenuItem::separator(),
             command::menu_item("edit.copy"),
             command::menu_item("edit.select-all"),
             command::menu_item("find.selection"),
         ]
     })
     .fill();
-    div().id("page-view-shell").relative().size_full().bg(backdrop).child(menu).child(crate::find::bar(doc))
+    let shell = div()
+        .id("page-view-shell")
+        .relative()
+        .size_full()
+        .bg(backdrop)
+        .child(menu)
+        .child(crate::find::bar(doc));
+    let mut root = div().size_full().flex().flex_col().min_h_0();
+    if tool == view::Tool::Comment {
+        root = root.child(annot::toolbar(doc));
+    }
+    root.child(div().flex_1().min_h_0().relative().child(shell))
 }
 
 fn is_space_key(key: &str) -> bool {
@@ -853,6 +957,20 @@ fn update_cursor(
     }
     let cx = mx - origin.0 + scroll.0;
     let cy = my - origin.1 + scroll.1;
+    if tool == view::Tool::Comment {
+        let active = annot::active_tool();
+        let style = if active.markup_kind().is_some() && selection::over_text(doc, layout, pages, cx, cy) {
+            CursorStyle::IBeam
+        } else {
+            CursorStyle::Crosshair
+        };
+        window.set_window_cursor_style(style);
+        return;
+    }
+    if tool == view::Tool::Select && annot::annotation_at(doc, layout, pages, cx, cy).is_some() {
+        window.set_window_cursor_style(CursorStyle::PointingHand);
+        return;
+    }
     if selection::over_text(doc, layout, pages, cx, cy) {
         window.set_window_cursor_style(CursorStyle::IBeam);
     }
@@ -874,6 +992,9 @@ fn paint_pages(
     edge: Hsla,
     selection: Option<&Selection>,
     selection_color: Hsla,
+    annotations: &[AnnotInfo],
+    selected_annot: Option<(usize, usize)>,
+    accent: Hsla,
 ) {
     let id = doc.id;
     let device = window.scale_factor();
@@ -923,6 +1044,18 @@ fn paint_pages(
                     selection_color,
                 );
             }
+            annot::paint_selection(
+                window,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                annotations,
+                selected_annot,
+                accent,
+            );
+            annot::paint_draft(window, doc, i, painted, layout.zoom, layout.rotation, info);
         }
     });
 }
@@ -997,7 +1130,7 @@ mod tests {
     use crate::doc::PageInfo;
 
     fn page(w: f32, h: f32) -> PageInfo {
-        PageInfo { width: w, height: h, label: String::new() }
+        PageInfo { width: w, height: h, label: String::new(), crop: [0., 0., w, h], rotation: 0 }
     }
 
     const VIEW: (f32, f32) = (1000., 800.);

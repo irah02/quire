@@ -25,12 +25,6 @@ use crate::view::use_theme;
 /// How many recent files are kept, newest first.
 pub const MAX_RECENT: usize = 12;
 
-/// Preferred order of the command categories in the catalogue.
-const CATEGORY_ORDER: &[&str] = &[
-    "File", "Edit", "View", "Go", "Pages", "Document", "Comment", "Sign", "Protect", "Find", "Forms",
-    "Redact", "Text", "Recovery",
-];
-
 /// One recently opened file, as persisted in the app's state file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentEntry {
@@ -293,7 +287,7 @@ pub fn screen(ws: Workspace) -> Component {
                         .flex_col()
                         .gap(px(28.))
                         .child(hero())
-                        .child(recent_section())
+                        .when(has_recent(), |d| d.child(recent_section()))
                         .child(catalogue_section(ws)),
                 )
         }
@@ -301,51 +295,46 @@ pub fn screen(ws: Workspace) -> Component {
 }
 
 /// The Quire mark, name, tagline and big Open button.
+/// Quire's app icon, for the title bar and the home screen.
+pub fn logo() -> std::sync::Arc<ripplet::gpui::Image> {
+    static LOGO: std::sync::LazyLock<std::sync::Arc<ripplet::gpui::Image>> = std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(ripplet::gpui::Image::from_bytes(
+            ripplet::gpui::ImageFormat::Png,
+            include_bytes!("../assets/quire-128.png").to_vec(),
+        ))
+    });
+    LOGO.clone()
+}
+
 fn hero() -> impl IntoElement {
     let t = use_theme();
     div()
         .flex()
-        .flex_col()
         .items_center()
-        .gap_3()
-        .pt_4()
-        .pb_2()
+        .gap_4()
+        .pt_2()
+        .child(ripplet::gpui::img(logo()).size(px(56.)).flex_none())
         .child(
             div()
-                .size(px(64.))
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .justify_center()
-                .rounded_xl()
-                .bg(t.accent.opacity(0.14))
-                .border_1()
-                .border_color(t.accent.opacity(0.35))
-                .child(div().text_color(t.accent).child(icon(Icon::Book).size(px(32.)))),
+                .flex_col()
+                .gap_1()
+                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Quire"))
+                .child(div().text_size(t.scaled(13.)).text_color(t.muted).child(format!(
+                    "Drop PDFs anywhere to open them · {} for every command",
+                    command::format_keys("mod-shift-p")
+                ))),
         )
-        .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child("Quire"))
-        .child(div().text_color(t.muted).child("Read, organise and save PDFs."))
         .child(
             button("home-open", "Open a PDF…", Variant::Primary)
-                .h(px(42.))
+                .h(px(40.))
                 .px_5()
-                .text_size(t.scaled(15.))
+                .flex_none()
+                .text_size(t.scaled(14.))
                 .tooltip(tooltip(format!("Open a PDF ({})", command::format_keys("mod-o"))))
                 .on_click(|_, _, _| command::trigger("file.open", Args::new())),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .justify_center()
-                .gap_2()
-                .text_xs()
-                .text_color(t.muted)
-                .child(format!("{} to open", command::format_keys("mod-o")))
-                .child("·")
-                .child("Drop PDFs anywhere to open them")
-                .child("·")
-                .child(format!("{} for every command", command::format_keys("mod-shift-p"))),
         )
 }
 
@@ -565,12 +554,7 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_3()
-        .child(section_heading(
-            Icon::Grid2x2,
-            "All tools",
-            "Every command in Quire, grouped by category. Click one to run it.",
-            None,
-        ))
+        .child(section_heading(Icon::Grid2x2, "Tools", "What do you want to do with a PDF?", None))
         .child(
             div()
                 .flex()
@@ -601,123 +585,129 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
 // All Tools catalogue
 // ===========================================================================
 
-fn category_icon(category: &str) -> Icon {
-    match category {
-        "File" => Icon::Folder,
-        "Edit" => Icon::Pen,
-        "View" => Icon::Eye,
-        "Go" => Icon::Compass,
-        "Pages" => Icon::Images,
-        "Document" => Icon::FileText,
-        "Comment" => Icon::MessageSquare,
-        "Find" => Icon::Search,
-        "Forms" => Icon::Clipboard,
-        "Redact" => Icon::Eraser,
-        "Text" => Icon::Type,
-        "Recovery" => Icon::History,
-        "Tools" => Icon::Shapes,
-        _ => Icon::Play,
-    }
-}
-
-fn matches_query(info: &CommandInfo, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let haystack = [
-        info.label.as_ref(),
-        info.category.as_deref().unwrap_or(""),
-        info.description.as_deref().unwrap_or(""),
-        info.id.as_ref(),
-    ]
-    .join(" ")
-    .to_lowercase();
-    haystack.contains(needle)
-}
-
 /// The catalogue: every registered command grouped by category. `row_width`
 /// lays rows out in wrapped columns; `max_height` makes the body scroll.
-fn catalogue(ws: Workspace, row_width: Option<f32>, max_height: Option<f32>) -> AnyElement {
+/// The tools shown on the home screen and in All Tools, by task. Everything
+/// else is a menu item or in the command palette.
+const TOOL_GROUPS: &[(&str, &[(&str, Icon, &str, &str)])] = &[
+    (
+        "Organize",
+        &[
+            ("view.organize", Icon::Images, "Organize Pages", "Reorder, rotate, insert and delete pages"),
+            ("file.combine", Icon::Merge, "Combine Files", "Merge several PDFs into one"),
+            ("file.split", Icon::Split, "Split PDF", "Split into smaller files"),
+            ("pages.extract", Icon::FileOutput, "Extract Pages", "Save chosen pages as a new PDF"),
+        ],
+    ),
+    (
+        "Review",
+        &[
+            ("tool.comment", Icon::Highlighter, "Comment", "Highlight, draw shapes and add notes"),
+            ("find.show", Icon::Search, "Find Text", "Find text anywhere in the document"),
+            ("tool.redact", Icon::Eraser, "Redact", "Permanently black out sensitive content"),
+        ],
+    ),
+    (
+        "Sign & Protect",
+        &[
+            ("sign.fill.signature", Icon::Signature, "Fill & Sign", "Sign, initial, date and tick any PDF"),
+            ("view.fields", Icon::Clipboard, "Fill Form", "Fill in the document's form fields"),
+            ("protect.password", Icon::Lock, "Protect", "Require a password to open or change"),
+            ("document.sanitize", Icon::ShieldCheck, "Sanitize", "Remove hidden data and metadata"),
+        ],
+    ),
+    (
+        "Create & Export",
+        &[
+            ("create.images", Icon::FileImage, "Images to PDF", "Turn images into a PDF"),
+            ("create.blank", Icon::FilePlus, "Blank PDF", "Start from a blank page"),
+            ("export.image", Icon::Image, "PDF to Images", "Save pages as PNG or JPEG"),
+            ("export.text", Icon::FileText, "PDF to Text", "Extract all the text"),
+        ],
+    ),
+    (
+        "Optimize & Print",
+        &[
+            ("document.optimize", Icon::Gauge, "Compress", "Make the file smaller"),
+            ("file.print", Icon::Printer, "Print", "Print with page range and scaling"),
+        ],
+    ),
+];
+
+/// The tools grid: cards grouped by task, filtered by the search query.
+/// `max_height` makes the body scroll.
+fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) -> AnyElement {
     let t = use_theme();
     let query = state().query.get();
     let needle = query.trim().to_lowercase();
     let all = command::commands();
-
-    let mut present: Vec<String> = Vec::new();
-    for info in &all {
-        let category = info.category.as_deref().unwrap_or("Other");
-        if !present.iter().any(|c| c == category) {
-            present.push(category.to_string());
-        }
-    }
-    let mut ordered: Vec<String> = Vec::new();
-    for preferred in CATEGORY_ORDER {
-        if let Some(pos) = present.iter().position(|c| c == preferred) {
-            ordered.push(present.remove(pos));
-        }
-    }
-    present.sort();
-    ordered.extend(present);
 
     let mut body = div()
         .id("all-tools-catalogue")
         .debug_selector(|| "all-tools-catalogue".into())
         .flex()
         .flex_col()
-        .gap_3();
+        .gap(px(22.));
     let mut shown = 0usize;
-    for category in ordered {
-        let mut items: Vec<CommandInfo> = all
-            .iter()
-            .filter(|c| c.category.as_deref().unwrap_or("Other") == category)
-            .filter(|c| matches_query(c, &needle))
-            .cloned()
-            .collect();
-        if items.is_empty() {
+    for (group, tools) in TOOL_GROUPS {
+        let mut cards = div().grid().grid_cols(4).gap_3();
+        let mut count = 0;
+        for &(id, ic, name, blurb) in tools.iter() {
+            let Some(info) = all.iter().find(|c| c.id.as_ref() == id) else { continue };
+            let haystack = format!("{} {} {} {}", name, info.label, blurb, group).to_lowercase();
+            if !needle.is_empty() && !haystack.contains(&needle) {
+                continue;
+            }
+            cards = cards.child(tool_card(ws, info, ic, name, blurb));
+            count += 1;
+        }
+        if count == 0 {
             continue;
         }
-        items.sort_by(|a, b| a.label.cmp(&b.label));
-        let count = items.len();
         shown += count;
-        let mut rows = div().flex().flex_wrap().gap_1();
-        for info in items {
-            rows = rows.child(tool_row(ws, &info, row_width));
-        }
         body = body.child(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(t.surface)
-                .border_1()
-                .border_color(t.border)
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_color(t.accent).child(icon(category_icon(&category)).size(px(15.))))
-                        .child(
-                            div()
-                                .text_size(t.scaled(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.muted)
-                                .child(category.to_uppercase()),
-                        )
-                        .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(format!("{count}"))),
+                        .text_size(t.scaled(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child(group.to_uppercase()),
                 )
-                .child(rows),
+                .child(cards),
         );
     }
     if shown == 0 {
         body = body.child(empty_state(
             Icon::Search,
             "No tools match your search",
-            "Try another word or clear the filter.",
+            "Every command is in the command palette: Ctrl+Shift+P.",
         ));
     }
+    body = body.child(
+        div()
+            .id("all-tools-palette")
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(t.scaled(12.))
+            .text_color(t.muted)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(t.text))
+            .on_click(move |_, _, _| {
+                let state = state();
+                if state.catalogue_open.get_untracked() {
+                    state.catalogue_open.set(false);
+                }
+                command::trigger("palette.open", Args::new());
+            })
+            .child(icon(Icon::Search).size(px(13.)))
+            .child("Looking for something else? Search every command")
+            .child(command::format_keys("mod-shift-p")),
+    );
 
     let mut scroll = div().id("all-tools-scroll").flex().flex_col();
     if let Some(height) = max_height {
@@ -726,41 +716,51 @@ fn catalogue(ws: Workspace, row_width: Option<f32>, max_height: Option<f32>) -> 
     scroll.child(body).into_any_element()
 }
 
-fn tool_row(ws: Workspace, info: &CommandInfo, row_width: Option<f32>) -> Stateful<Div> {
+/// One tool: an icon tile, the command's label and what it is for.
+fn tool_card(
+    ws: Workspace,
+    info: &CommandInfo,
+    ic: Icon,
+    name: &'static str,
+    blurb: &'static str,
+) -> Stateful<Div> {
     let t = use_theme();
     let label = info.label.clone();
-    let description = info.description.clone().unwrap_or_else(|| "No description".into());
-    let keys = info.keys.clone();
-    let enabled = info.enabled;
+    let enabled = info.enabled || (ws.doc().is_none() && needs_document(&info.id));
     let needs_args = info.params.iter().any(|p| p.required);
-    let automation_only = !info.in_palette;
-    let category = info.category.as_deref().unwrap_or("Other");
     let selector = format!("tool-{}", info.id);
-    let click_id = info.id.clone();
-    let click_label = label.clone();
-    let row = div()
-        .id(SharedString::from(format!("tool-row-{}", info.id)))
+    let (click_id, click_label, click_enabled) = (info.id.clone(), label.clone(), info.enabled);
+    div()
+        .id(SharedString::from(format!("tool-card-{}", info.id)))
         .debug_selector(move || selector.clone())
         .role(Role::Button)
         .aria_label(label.clone())
+        .min_w_0()
         .flex()
         .items_start()
-        .gap_2()
-        .p_2()
-        .rounded_md()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.border)
         .cursor_pointer()
-        .when(enabled, |d| d.text_color(t.text))
-        .when(!enabled, |d| d.opacity(0.58))
-        .hover(move |s| s.bg(t.border.opacity(0.45)))
+        .when(!enabled, |d| d.opacity(0.5))
+        .hover(move |s| s.border_color(t.accent.opacity(0.7)).bg(t.accent.opacity(0.06)))
         .on_click(move |_, _, _| {
-            run_tool(ws, click_id.clone(), click_label.clone(), enabled, needs_args);
+            run_tool(ws, click_id.clone(), click_label.clone(), click_enabled, needs_args);
         })
         .child(
             div()
                 .flex_none()
-                .mt(px(1.))
-                .text_color(if enabled { t.accent } else { t.muted })
-                .child(icon(category_icon(category)).size(px(14.))),
+                .size(px(34.))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(t.accent.opacity(0.14))
+                .text_color(t.accent)
+                .child(icon(ic).size(px(17.))),
         )
         .child(
             div()
@@ -771,61 +771,14 @@ fn tool_row(ws: Workspace, info: &CommandInfo, row_width: Option<f32>) -> Statef
                 .gap_0p5()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(t.scaled(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if enabled { t.text } else { t.muted })
-                                .child(label),
-                        )
-                        .when(needs_args, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(t.background)
-                                    .text_size(t.scaled(10.))
-                                    .text_color(t.muted)
-                                    .child("Args"),
-                            )
-                        })
-                        .when(automation_only && !needs_args, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(t.background)
-                                    .text_size(t.scaled(10.))
-                                    .text_color(t.muted)
-                                    .child("Automation"),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .when_some(keys, |d, keys| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(t.background)
-                                    .border_1()
-                                    .border_color(t.border)
-                                    .text_size(t.scaled(10.))
-                                    .text_color(t.muted)
-                                    .child(keys),
-                            )
-                        }),
+                        .truncate()
+                        .text_size(t.scaled(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child(name),
                 )
-                .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(description)),
-        );
-    row.when_some(row_width, |d, width| d.w(px(width)))
+                .child(div().text_size(t.scaled(11.5)).text_color(t.muted).child(blurb)),
+        )
 }
 
 /// Whether this command needs an open document to run.
@@ -848,6 +801,12 @@ fn needs_document(id: &str) -> bool {
             | "view.sidebar"
             | "view.thumbnail-size"
             | "palette.open"
+            | "create.blank"
+            | "create.file"
+            | "create.images"
+            | "create.clipboard"
+            | "create.multiple"
+            | "create.multiple_separate"
             | "recovery.snapshot"
             | "recovery.list"
             | "recovery.restore"

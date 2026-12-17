@@ -858,7 +858,7 @@ fn start_export_office(ws: Workspace, doc: Doc, kind: OfficeKind, path: PathBuf)
 /// Registers the `export.*` commands on the workspace.
 pub fn register_commands(ws: Workspace) {
     command::register(
-        Command::new("export.image", "Export to image…")
+        Command::new("export.image", "Export Pages as Images…")
             .category("File")
             .description("Export pages to PNG, JPEG or TIFF images at a chosen DPI and page range")
             .param(Param::string("dir", "Output folder (asks in a dialog when left out)").optional())
@@ -897,7 +897,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("export.text", "Export to text…")
+        Command::new("export.text", "Export Text…")
             .category("File")
             .description("Export the reading-order text of pages to a plain-text file")
             .param(Param::string("path", "The text file to write (asks when left out)").optional())
@@ -923,7 +923,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("export.all_images", "Export all images…")
+        Command::new("export.all_images", "Export All Images…")
             .category("File")
             .description("Export every embedded image on the chosen pages, each image once")
             .param(Param::string("dir", "Output folder (asks in a dialog when left out)").optional())

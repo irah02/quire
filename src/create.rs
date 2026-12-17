@@ -891,7 +891,7 @@ fn open_or_create_file(ws: Workspace, path: PathBuf) -> CommandResult {
 /// Registers the `create.*` commands on the workspace.
 pub fn register_commands(ws: Workspace) {
     command::register(
-        Command::new("create.blank", "New blank PDF")
+        Command::new("create.blank", "New Blank PDF")
             .category("File")
             .description("Create a new, unsaved blank PDF with a chosen page size and page count")
             .param(
@@ -914,7 +914,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("create.file", "Create PDF from file…")
+        Command::new("create.file", "Create PDF from File…")
             .category("File")
             .description("Open a PDF, or convert an image, text or Office file into a new PDF")
             .param(Param::string("path", "A file to open or convert (asks when left out)").optional())
@@ -938,7 +938,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("create.images", "Create PDF from images…")
+        Command::new("create.images", "Create PDF from Images…")
             .category("File")
             .description("Create a new PDF with one page per image file, at embedded, 72 or custom DPI")
             .param(Param::json("paths", "Image files, as a JSON array (asks when left out)").optional())
@@ -968,7 +968,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("create.multiple", "Create PDF from multiple files…")
+        Command::new("create.multiple", "Combine into One PDF…")
             .category("File")
             .description("Convert files and combine them in order into one new unsaved PDF")
             .param(
@@ -996,7 +996,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("create.multiple_separate", "Create separate PDFs…")
+        Command::new("create.multiple_separate", "Convert to Separate PDFs…")
             .category("File")
             .description("Convert each selected file into its own PDF written to a chosen folder")
             .param(Param::json("paths", "Files to convert, as a JSON array (asks when left out)").optional())
@@ -1040,7 +1040,7 @@ pub fn register_commands(ws: Workspace) {
             }),
     );
     command::register(
-        Command::new("create.clipboard", "Create PDF from clipboard")
+        Command::new("create.clipboard", "Create PDF from Clipboard")
             .category("File")
             .description("Create a new PDF from the clipboard's text or image")
             .param(

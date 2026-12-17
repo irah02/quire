@@ -220,7 +220,7 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .pr_2()
-                .child(div().text_color(t.accent).child(icon(Icon::Book)))
+                .child(ripplet::gpui::img(home::logo()).size(px(18.)))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Quire")),
         )
         .child(menubar::bar(ws))

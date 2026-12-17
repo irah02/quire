@@ -1685,7 +1685,7 @@ pub fn register_commands(ws: Workspace) {
         );
     }
     command::register(
-        Command::new("sign.fill.signature.change", "Fill & Sign: change signature")
+        Command::new("sign.fill.signature.change", "Change Saved Signature…")
             .category("Sign")
             .description("Save a new signature (from `text` or `strokes`), or open the signature pad to draw or type one")
             .param(Param::string("text", "Type the signature as text in the script face").optional())
@@ -1695,7 +1695,7 @@ pub fn register_commands(ws: Workspace) {
             .run_with(move |args| command_signature_change("signature", "change", args)),
     );
     command::register(
-        Command::new("sign.fill.initials.change", "Fill & Sign: change initials")
+        Command::new("sign.fill.initials.change", "Change Saved Initials…")
             .category("Sign")
             .description("Save new initials (from `text` or `strokes`), or open the signature pad to draw or type them")
             .param(Param::string("text", "Type the initials as text in the script face").optional())
@@ -1705,13 +1705,13 @@ pub fn register_commands(ws: Workspace) {
             .run_with(move |args| command_signature_change("initials", "initials", args)),
     );
     command::register(
-        Command::new("sign.fill.signature.remove", "Fill & Sign: remove saved signature")
+        Command::new("sign.fill.signature.remove", "Remove Saved Signature")
             .category("Sign")
             .description("Remove the saved signature from this app's data folder")
             .run_with(move |_| command_signature_remove("signature")),
     );
     command::register(
-        Command::new("sign.fill.initials.remove", "Fill & Sign: remove saved initials")
+        Command::new("sign.fill.initials.remove", "Remove Saved Initials")
             .category("Sign")
             .description("Remove the saved initials from this app's data folder")
             .run_with(move |_| command_signature_remove("initials")),

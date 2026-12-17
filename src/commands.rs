@@ -1198,7 +1198,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("protect.unlock", "Enter permissions password…")
+        Command::new("protect.unlock", "Enter Permissions Password…")
             .category("Protect")
             .description("Enter the owner (permissions) password to lift this document's restrictions")
             .param(Param::string("password", "The owner (permissions) password").optional())
@@ -1206,7 +1206,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |args| with_doc(ws, |doc| protect_unlock(doc, args))),
     );
     command::register(
-        Command::new("protect.password", "Protect using password…")
+        Command::new("protect.password", "Protect with Password…")
             .category("Protect")
             .description(
                 "Open the Protect Using Password dialog, or apply open/permissions passwords and permissions from arguments; applied when saved",
@@ -1243,7 +1243,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |args| with_doc(ws, |doc| protect_password(doc, args))),
     );
     command::register(
-        Command::new("protect.remove", "Remove security")
+        Command::new("protect.remove", "Remove Security")
             .category("Protect")
             .description("Remove password protection from the document; applied when saved")
             .enabled_when(move || {
@@ -1255,7 +1255,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |_| with_doc(ws, protect_remove)),
     );
     command::register(
-        Command::new("protect.properties", "Security properties…")
+        Command::new("protect.properties", "Security Properties…")
             .category("Protect")
             .description(
                 "Show the document's Security properties: encryption, permissions and security actions",

@@ -619,7 +619,7 @@ fn security_body(dialog: PropertiesDialog) -> impl IntoElement {
                 div()
                     .flex()
                     .gap_2()
-                    .child(button("security-protect", "Protect using password…", Variant::Primary).on_click(
+                    .child(button("security-protect", "Protect with Password…", Variant::Primary).on_click(
                         move |_, _, _| {
                             close(dialog);
                             command::trigger("protect.password", Args::new());
@@ -692,7 +692,7 @@ fn security_body(dialog: PropertiesDialog) -> impl IntoElement {
                 .into_any_element(),
         );
         actions.push(
-            button("security-remove", "Remove security", Variant::Ghost)
+            button("security-remove", "Remove Security", Variant::Ghost)
                 .on_click(move |_, _, _| {
                     close(dialog);
                     command::trigger("protect.remove", Args::new());

@@ -1,0 +1,83 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [8 0 R 9 0 R 10 0 R] /D << /BaseState /ON /ON [8 0 R 10 0 R] /OFF [9 0 R] /Order [8 0 R 9 0 R 10 0 R] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /BG 8 0 R /DRAFT 9 0 R /MARK 10 0 R >> >> >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /BG 8 0 R /DRAFT 9 0 R /MARK 10 0 R >> >> >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Length 692 >>
+stream
+/OC /BG BDC
+q 0.90 0.94 1.00 rg 0 0 612 792 re f Q
+EMC
+BT /F1 28 Tf 72 700 Td 0.10 0.14 0.25 rg (Layered Sample Document) Tj ET
+BT /F1 12 Tf 72 672 Td 0.35 0.38 0.45 rg (Toggle optional content groups in the Layers panel.) Tj ET
+/OC /DRAFT BDC
+q 1.00 0.92 0.80 rg 72 470 468 120 re f Q
+q 0.85 0.33 0.10 RG 2 w 72 470 468 120 re S Q
+BT /F1 18 Tf 92 548 Td 0.55 0.20 0.05 rg (DRAFT NOTES) Tj ET
+BT /F1 12 Tf 92 520 Td 0.35 0.15 0.05 rg (This review layer is hidden in the default configuration.) Tj ET
+BT /F1 12 Tf 92 498 Td 0.35 0.15 0.05 rg (Turn it on to see the notes.) Tj ET
+EMC
+/OC /MARK BDC
+q 0.18 0.62 0.34 rg 380 160 160 70 re f Q
+BT /F1 22 Tf 1 1 1 rg 404 190 Td (APPROVED) Tj ET
+EMC
+endstream
+endobj
+7 0 obj
+<< /Length 451 >>
+stream
+/OC /BG BDC
+q 0.92 0.96 0.92 rg 0 0 612 792 re f Q
+EMC
+BT /F1 24 Tf 72 700 Td 0.12 0.20 0.16 rg (Second Page) Tj ET
+BT /F1 12 Tf 72 672 Td 0.35 0.38 0.45 rg (The background layer covers both pages.) Tj ET
+/OC /DRAFT BDC
+q 1.00 0.94 0.82 rg 72 500 468 100 re f Q
+BT /F1 16 Tf 92 560 Td 0.55 0.20 0.05 rg (Draft note on page 2) Tj ET
+EMC
+/OC /MARK BDC
+q 0.18 0.62 0.34 rg 72 180 200 50 re f Q
+BT /F1 16 Tf 1 1 1 rg 92 198 Td (Approval: final) Tj ET
+EMC
+endstream
+endobj
+8 0 obj
+<< /Type /OCG /Name (Background) >>
+endobj
+9 0 obj
+<< /Type /OCG /Name (Draft notes) >>
+endobj
+10 0 obj
+<< /Type /OCG /Name (Approval mark) >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000195 00000 n 
+0000000282 00000 n 
+0000000438 00000 n 
+0000000594 00000 n 
+0000000664 00000 n 
+0000001406 00000 n 
+0000001907 00000 n 
+0000001958 00000 n 
+0000002010 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+2065
+%%EOF

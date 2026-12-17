@@ -22,7 +22,24 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Sidebar.** Page thumbnails in a virtualized list (each row as tall as its page, with
   multi-select), the bookmark outline, and document properties. Its width and the open
   panel are remembered.
+* **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
+  click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
+  delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
+  every edit is undoable and Undo/Redo in the Edit menu name the step.
 * **Tabs.** Open several documents at once, each with its own zoom, position and undo history.
+* **Home screen.** With no document open, Quire shows its mark, a big Open button, recent files
+  (with their last-opened times and missing files greyed out) and an All Tools catalogue of every
+  command grouped by category. Drop PDFs onto the window or page view to open them.
+* **Fill & Sign.** Type text onto a page, place checkmarks, crosses, dots, lines and today's
+  date, and sign or initial with a drawn or typed signature saved in the app's data folder and
+  reusable across documents. The Signature and Protect menus expose every tool, and the toolbar
+  shows the saved signature and initials for change or removal.
+* **Password protection.** Protect a document with open and permissions passwords, choose
+  encryption (AES-256, AES-128, RC4-128 or RC4-40), printing, changes, copying and accessibility
+  permissions, unlock a restricted document with its owner password, remove security and inspect
+  Security properties. Protection is applied by the engine when the document is saved.
+* **Menus and tools.** File ▸ Open Recent lists the recent files; every command appears with its
+  shortcut in the menus, the palette and the All Tools catalogue.
 * **Commands everywhere.** Every action is a command, so it has a shortcut, a menu item and an
   entry in the command palette (Ctrl+Shift+P). Commands can also run from the command line or
   over automation:
@@ -32,8 +49,7 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
 
-Quire is young: organizing pages (rotate, reorder, delete, extract), annotations and forms are
-next. The engine already supports them.
+Quire is young; more of the engine's capabilities are still to come.
 
 ## Download
 
@@ -75,8 +91,8 @@ ripplet = { path = "../ripplet/crates/ripplet" }
   handles stand-in images while sharp ones render and a GPU memory budget. Quire adds the
   engine's render queues.
 * `src/viewer.rs` lays out and paints the page view on a GPUI canvas.
-* `src/sidebar.rs` and `src/find.rs` hold the sidebar and find. `src/commands.rs` holds every
-  command.
+* `src/sidebar.rs`, `src/find.rs` and `src/organize.rs` hold the sidebar, find and the page
+  organizer. `src/commands.rs` holds every command.
 
 ## Credits and license
 

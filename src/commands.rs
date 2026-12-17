@@ -14,6 +14,7 @@ use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::fillsign;
 use crate::find;
 use crate::forms;
+use crate::forms_author;
 use crate::home;
 use crate::layers;
 use crate::optimize;
@@ -1409,6 +1410,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
 
     // ---- Forms -------------------------------------------------------------
     forms::register_commands(ws);
+    forms_author::register_commands(ws, side);
 
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);

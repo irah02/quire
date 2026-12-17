@@ -25,6 +25,7 @@ mod files;
 mod fillsign;
 mod find;
 mod forms;
+mod forms_author;
 mod home;
 mod jobs;
 mod layers;
@@ -131,6 +132,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         sanitize::init();
         print::init();
         forms::init();
+        forms_author::init();
         forms::bind_keys(cx);
         security::init(ws);
         security::watch_active(ws);
@@ -183,6 +185,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
+                .child(forms_author::dialogs(ws))
                 .child(annot::dialog())
                 .child(fillsign::dialog())
                 .child(redact::dialog())

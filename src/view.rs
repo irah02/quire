@@ -77,6 +77,8 @@ pub enum Tool {
     Snapshot,
     /// Column select: drag a rectangle to select the text inside it.
     ColumnSelect,
+    /// Prepare a form: add, select, move, resize and delete form fields on the page.
+    PrepareForm,
 }
 
 impl Tool {
@@ -93,6 +95,7 @@ impl Tool {
             Tool::Link => "link",
             Tool::Snapshot => "snapshot",
             Tool::ColumnSelect => "column-select",
+            Tool::PrepareForm => "prepare-form",
         }
     }
 }
@@ -269,6 +272,9 @@ pub fn set_tool(tool: Tool) -> Tool {
     }
     if tool != Tool::Snapshot && tool != Tool::ColumnSelect {
         crate::snapshot::leave_tool();
+    }
+    if tool != Tool::PrepareForm {
+        crate::forms_author::leave_tool();
     }
     state().tool.set(tool);
     tool

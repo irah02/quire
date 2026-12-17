@@ -389,6 +389,7 @@ enum DragMode {
     Link,
     Snapshot,
     ColumnSelect,
+    FormPrepare,
 }
 
 thread_local! {
@@ -699,6 +700,16 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::PrepareForm {
+                    if let Err(err) =
+                        crate::forms_author::pointer_down(doc, &l, &pages, content_pos, e.click_count)
+                    {
+                        toast::error(err);
+                    }
+                    set_drag_mode(DragMode::FormPrepare);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::AddText {
                     if let Some(page) = l.page_at_point(content_pos.0, content_pos.1)
                         && let Some(info) = pages.get(page)
@@ -950,6 +961,11 @@ fn render(
                     crate::snapshot::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
                     window.refresh();
                 }
+                DragMode::FormPrepare => {
+                    let pages = doc.pages.get_untracked();
+                    crate::forms_author::pointer_move(doc, &l, &pages, content_pos);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -989,6 +1005,11 @@ fn render(
                 }
                 if mode == DragMode::ColumnSelect
                     && let Err(err) = crate::snapshot::draft_finish_column(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::FormPrepare
+                    && let Err(err) = crate::forms_author::pointer_up(doc, &l)
                 {
                     toast::error(err);
                 }
@@ -1059,6 +1080,37 @@ fn render(
                 cx.stop_propagation();
                 return;
             }
+            if view::state().tool.get_untracked() == view::Tool::PrepareForm {
+                let lower = key.to_lowercase();
+                let prepare_key = if lower == "backspace" {
+                    "backspace"
+                } else if lower == "delete" {
+                    "delete"
+                } else if lower == "escape" {
+                    "escape"
+                } else if lower == "enter" || lower == "return" {
+                    "enter"
+                } else {
+                    ""
+                };
+                if !prepare_key.is_empty() {
+                    match crate::forms_author::key_pressed(doc, prepare_key) {
+                        Ok(true) => {
+                            window.refresh();
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            toast::error(err);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
+                }
+            }
             if view::state().tool.get_untracked() == view::Tool::EditText
                 && key.eq_ignore_ascii_case("backspace")
                 && !crate::edit_text::is_editing()
@@ -1096,9 +1148,10 @@ fn render(
                     }
                     bounds
                 },
-                move |_, bounds: Bounds<Pixels>, window: &mut Window, _| {
+                move |_, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut ripplet::gpui::App| {
                     paint_pages(
                         window,
+                        cx,
                         bounds,
                         doc,
                         look,
@@ -1167,6 +1220,8 @@ fn render(
         root = root.child(crate::content::toolbar(doc));
     } else if tool == view::Tool::Snapshot || tool == view::Tool::ColumnSelect {
         root = root.child(crate::snapshot::toolbar(doc));
+    } else if tool == view::Tool::PrepareForm {
+        root = root.child(crate::forms_author::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1208,6 +1263,10 @@ fn update_cursor(
     }
     let cx = mx - origin.0 + scroll.0;
     let cy = my - origin.1 + scroll.1;
+    if tool == view::Tool::PrepareForm {
+        window.set_window_cursor_style(crate::forms_author::cursor_at(doc, layout, pages, cx, cy));
+        return;
+    }
     if tool == view::Tool::EditText {
         window.set_window_cursor_style(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
         return;
@@ -1263,6 +1322,7 @@ fn layout_of(id: DocId) -> Option<Layout> {
 #[allow(clippy::too_many_arguments)]
 fn paint_pages(
     window: &mut Window,
+    cx: &mut ripplet::gpui::App,
     bounds: Bounds<Pixels>,
     doc: Doc,
     look: usize,
@@ -1352,6 +1412,18 @@ fn paint_pages(
                 fields,
                 highlight_fields,
                 focused_field,
+                accent,
+            );
+            crate::forms_author::paint_overlay(
+                window,
+                cx,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                fields,
                 accent,
             );
             crate::edit_text::paint_page(

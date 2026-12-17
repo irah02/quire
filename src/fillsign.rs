@@ -174,11 +174,11 @@ impl FillTool {
             FillTool::Text => Icon::Type,
             FillTool::Check => Icon::Check,
             FillTool::Cross => Icon::X,
-            FillTool::Dot => Icon::Circle,
+            FillTool::Dot => Icon::CircleDot,
             FillTool::Line => Icon::Minus,
-            FillTool::Date => Icon::Clock,
-            FillTool::Signature => Icon::Stamp,
-            FillTool::Initials => Icon::Pen,
+            FillTool::Date => Icon::Calendar,
+            FillTool::Signature => Icon::Signature,
+            FillTool::Initials => Icon::PenLine,
         }
     }
 

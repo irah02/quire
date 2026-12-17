@@ -119,6 +119,8 @@ pub struct ViewState {
     pub read_mode: Signal<bool>,
     /// The requested full-screen state, mirrored for the status/automation.
     pub full_screen: Signal<bool>,
+    /// Whether form fields are highlighted on the page.
+    pub highlight_fields: Signal<bool>,
 }
 
 impl ViewState {
@@ -177,6 +179,7 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         tool: signal(Tool::Select),
         read_mode: signal(false),
         full_screen: signal(false),
+        highlight_fields: signal(false),
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
     let win = (window.window_handle(), cx.to_async());
@@ -349,6 +352,7 @@ pub fn json(doc: Option<Doc>) -> Value {
         "tool": s.tool.get_untracked().as_str(),
         "read_mode": s.read_mode.get_untracked(),
         "full_screen": s.full_screen.get_untracked(),
+        "highlight_fields": s.highlight_fields.get_untracked(),
     });
     if let Some(doc) = doc
         && let Value::Object(map) = &mut value

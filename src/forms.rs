@@ -1,0 +1,1410 @@
+//! Interactive forms: the engine's AcroForm fields mirrored into signals,
+//! the Fields sidebar panel, on-page filling overlays, highlight painting and
+//! the `form.*` automation commands.
+//!
+//! Every value change goes through [`Doc::apply`] as an engine
+//! `Edit::SetFieldValue` (or `Edit::ResetForm`), so filling is undoable and
+//! the page re-renders from the engine's own appearance streams.
+
+use std::cell::RefCell;
+
+use pdfcraft_engine::{DocId, Document, Edit, FieldValue, FormFieldKind, field_flags};
+use ripplet::command::{self, Command, CommandResult, Param};
+use ripplet::gpui::{Bounds, Hsla, KeyBinding, Pixels, Window, fill, point, px, size};
+use ripplet::prelude::*;
+use ripplet::ui::icon_button;
+use serde_json::{Value, json};
+
+use crate::doc::{Doc, PageInfo, Workspace};
+use crate::sidebar::{FIELDS, panel_frame};
+use crate::view::{self, use_theme};
+use crate::viewer::{self, Layout};
+
+// ===========================================================================
+// Mirrored field data
+// ===========================================================================
+
+/// The kind of a form field, named for the UI and automation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormKind {
+    Text,
+    CheckBox,
+    Radio,
+    PushButton,
+    Combo,
+    List,
+    Signature,
+}
+
+impl FormKind {
+    /// The stable lowercase name used in automation results.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FormKind::Text => "text",
+            FormKind::CheckBox => "checkbox",
+            FormKind::Radio => "radio",
+            FormKind::PushButton => "push-button",
+            FormKind::Combo => "combo",
+            FormKind::List => "list",
+            FormKind::Signature => "signature",
+        }
+    }
+
+    /// The human label shown beside a field in the Fields panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            FormKind::Text => "Text",
+            FormKind::CheckBox => "Check Box",
+            FormKind::Radio => "Radio",
+            FormKind::PushButton => "Push Button",
+            FormKind::Combo => "Dropdown",
+            FormKind::List => "List Box",
+            FormKind::Signature => "Signature",
+        }
+    }
+
+    fn from_engine(kind: FormFieldKind) -> Self {
+        match kind {
+            FormFieldKind::Text => FormKind::Text,
+            FormFieldKind::CheckBox => FormKind::CheckBox,
+            FormFieldKind::Radio => FormKind::Radio,
+            FormFieldKind::PushButton => FormKind::PushButton,
+            FormFieldKind::Combo => FormKind::Combo,
+            FormFieldKind::List => FormKind::List,
+            FormFieldKind::Signature => FormKind::Signature,
+        }
+    }
+}
+
+/// One widget of a form field as the UI sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormWidgetInfo {
+    /// 0-based page index, when the widget is placed on a page.
+    pub page: Option<usize>,
+    /// The widget rectangle in PDF user space, normalized [x0, y0, x1, y1].
+    pub rect: [f32; 4],
+    /// Check boxes and radio buttons: the name of the "on" appearance.
+    pub on_state: Option<String>,
+    /// Check boxes and radio buttons: the export value.
+    pub export: Option<String>,
+    /// Position in the document's tab order.
+    pub tab: usize,
+    pub hidden: bool,
+    pub read_only: bool,
+    /// Check boxes and radio buttons: whether this widget is currently on.
+    pub checked: bool,
+}
+
+/// One form field as the UI sees it, copied from the engine by
+/// [`Doc::sync`](crate::doc::Doc::sync).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormFieldInfo {
+    pub name: String,
+    pub kind: FormKind,
+    /// Text: the text. Check box / radio: the selected state. Choice: selected
+    /// export values.
+    pub value: Vec<String>,
+    pub default: Vec<String>,
+    /// The value as one readable string (Yes/No for check boxes, the selected
+    /// display texts for choice fields).
+    pub display_value: String,
+    pub read_only: bool,
+    pub multiline: bool,
+    pub password: bool,
+    pub editable_combo: bool,
+    pub multi_select: bool,
+    pub no_toggle_to_off: bool,
+    /// Choice options: (export value, display text).
+    pub options: Vec<(String, String)>,
+    /// Choice fields: the selected options, as positions in `options`.
+    pub selected: Vec<usize>,
+    /// Choice fields: selected options in pick order.
+    pub picked: Vec<usize>,
+    pub tooltip: Option<String>,
+    pub caption: Option<String>,
+    pub widgets: Vec<FormWidgetInfo>,
+}
+
+impl FormFieldInfo {
+    /// Whether the field can be filled in (not read-only, not a push button or
+    /// signature).
+    pub fn fillable(&self) -> bool {
+        !self.read_only && !matches!(self.kind, FormKind::PushButton | FormKind::Signature)
+    }
+
+    /// A JSON description for automation.
+    pub fn json(&self) -> Value {
+        let mut pages: Vec<usize> = Vec::new();
+        for page in self.widgets.iter().filter_map(|w| w.page.map(|p| p + 1)) {
+            if !pages.contains(&page) {
+                pages.push(page);
+            }
+        }
+        let mut value = json!({
+            "name": self.name,
+            "type": self.kind.as_str(),
+            "kind": self.kind.as_str(),
+            "value": self.display_value,
+            "values": self.value,
+            "default": self.default,
+            "read_only": self.read_only,
+            "page": pages.first().copied(),
+            "pages": pages,
+            "widgets": self.widgets.len(),
+        });
+        if let Some(map) = value.as_object_mut() {
+            if self.multiline {
+                map.insert("multiline".into(), json!(true));
+            }
+            if self.password {
+                map.insert("password".into(), json!(true));
+            }
+            if self.editable_combo {
+                map.insert("editable_combo".into(), json!(true));
+            }
+            if self.multi_select {
+                map.insert("multi_select".into(), json!(true));
+            }
+            if !self.options.is_empty() {
+                let options: Vec<Value> = self
+                    .options
+                    .iter()
+                    .map(|(export, display)| json!({ "export": export, "display": display }))
+                    .collect();
+                map.insert("options".into(), json!(options));
+                map.insert(
+                    "selected".into(),
+                    json!(
+                        self.picked
+                            .iter()
+                            .map(|&i| self.options.get(i).map(|(_, d)| d.clone()).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
+            if let Some(tip) = &self.tooltip {
+                map.insert("tooltip".into(), json!(tip));
+            }
+            if let Some(caption) = &self.caption {
+                map.insert("caption".into(), json!(caption));
+            }
+        }
+        value
+    }
+}
+
+/// Copies the engine's form fields into the UI's mirror.
+pub fn snapshot(doc: &Document) -> Vec<FormFieldInfo> {
+    doc.form
+        .iter()
+        .map(|f| {
+            let kind = FormKind::from_engine(f.kind);
+            let widgets: Vec<FormWidgetInfo> = f
+                .widgets
+                .iter()
+                .enumerate()
+                .map(|(i, w)| FormWidgetInfo {
+                    page: w.page,
+                    rect: [w.rect[0] as f32, w.rect[1] as f32, w.rect[2] as f32, w.rect[3] as f32],
+                    on_state: w.on_state.clone(),
+                    export: f.export_of(i).map(str::to_owned),
+                    tab: w.tab,
+                    hidden: w.hidden,
+                    read_only: w.read_only,
+                    checked: f.widget_on(i),
+                })
+                .collect();
+            let display_value = match kind {
+                FormKind::CheckBox => {
+                    if (0..f.widgets.len()).any(|i| f.widget_on(i)) {
+                        "Yes".into()
+                    } else {
+                        "No".into()
+                    }
+                }
+                FormKind::Radio => f
+                    .widgets
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| f.widget_on(*i))
+                    .and_then(|(i, _)| f.export_of(i).map(str::to_owned))
+                    .or_else(|| f.value.first().cloned())
+                    .unwrap_or_default(),
+                FormKind::PushButton => f.widgets.iter().find_map(|w| w.caption.clone()).unwrap_or_default(),
+                FormKind::Signature => String::new(),
+                _ => f.display_value(),
+            };
+            FormFieldInfo {
+                name: f.name.clone(),
+                kind,
+                value: f.value.clone(),
+                default: f.default.clone(),
+                display_value,
+                read_only: f.read_only(),
+                multiline: f.has(field_flags::MULTILINE),
+                password: f.has(field_flags::PASSWORD),
+                editable_combo: kind == FormKind::Combo && f.has(field_flags::EDIT),
+                multi_select: kind == FormKind::List && f.has(field_flags::MULTI_SELECT),
+                no_toggle_to_off: f.has(field_flags::NO_TOGGLE_TO_OFF),
+                options: f.options.clone(),
+                selected: f.selected.clone(),
+                picked: f.picked_in_order(),
+                tooltip: f.tooltip.clone(),
+                caption: f.widgets.iter().find_map(|w| w.caption.clone()),
+                widgets,
+            }
+        })
+        .collect()
+}
+
+/// The form field `focus` names, if it still exists and is still the field at
+/// that position.
+fn field_at<'a>(fields: &'a [FormFieldInfo], focus: &Focus) -> Option<&'a FormFieldInfo> {
+    fields.get(focus.field).filter(|f| f.name == focus.name)
+}
+
+// ===========================================================================
+// UI state and key bindings
+// ===========================================================================
+
+/// The focused form widget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Focus {
+    doc: DocId,
+    field: usize,
+    widget: usize,
+    name: String,
+}
+
+#[derive(Clone, Copy)]
+struct Ui {
+    focus: Signal<Option<Focus>>,
+    /// The text being edited in the focused text field.
+    draft: Signal<String>,
+    /// Bumped when another field takes focus, so its editor is rebuilt focused.
+    serial: Signal<u64>,
+    /// Whether the focused combo or list box shows its option list.
+    dropdown_open: Signal<bool>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// Creates the form UI signals. Call once in the app's root component setup.
+pub fn init() {
+    let ui = Ui {
+        focus: signal(None),
+        draft: signal(String::new()),
+        serial: signal(0u64),
+        dropdown_open: signal(false),
+    };
+    UI.with(|slot| *slot.borrow_mut() = Some(ui));
+}
+
+fn ui() -> Ui {
+    UI.with(|slot| slot.borrow().expect("forms::init was not called"))
+}
+
+/// Tab to the next form field (Shift+Tab to the previous one).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FormTab;
+
+impl ripplet::gpui::Action for FormTab {
+    fn boxed_clone(&self) -> Box<dyn ripplet::gpui::Action> {
+        Box::new(self.clone())
+    }
+
+    fn partial_eq(&self, action: &dyn ripplet::gpui::Action) -> bool {
+        action.as_any().is::<Self>()
+    }
+
+    fn name(&self) -> &'static str {
+        "quire_forms::FormTab"
+    }
+
+    fn name_for_type() -> &'static str
+    where
+        Self: Sized,
+    {
+        "quire_forms::FormTab"
+    }
+
+    fn build(_value: serde_json::Value) -> ripplet::gpui::Result<Box<dyn ripplet::gpui::Action>> {
+        Ok(Box::new(Self))
+    }
+}
+
+/// Shift+Tab to the previous form field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FormBackTab;
+
+impl ripplet::gpui::Action for FormBackTab {
+    fn boxed_clone(&self) -> Box<dyn ripplet::gpui::Action> {
+        Box::new(self.clone())
+    }
+
+    fn partial_eq(&self, action: &dyn ripplet::gpui::Action) -> bool {
+        action.as_any().is::<Self>()
+    }
+
+    fn name(&self) -> &'static str {
+        "quire_forms::FormBackTab"
+    }
+
+    fn name_for_type() -> &'static str
+    where
+        Self: Sized,
+    {
+        "quire_forms::FormBackTab"
+    }
+
+    fn build(_value: serde_json::Value) -> ripplet::gpui::Result<Box<dyn ripplet::gpui::Action>> {
+        Ok(Box::new(Self))
+    }
+}
+
+/// Binds Tab and Shift+Tab in the page view and focused form editor to field
+/// navigation.
+pub fn bind_keys(cx: &mut ripplet::gpui::App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FormTab, Some("PageView")),
+        KeyBinding::new("shift-tab", FormBackTab, Some("PageView")),
+        KeyBinding::new("tab", FormTab, Some("FormField")),
+        KeyBinding::new("shift-tab", FormBackTab, Some("FormField")),
+    ]);
+}
+
+/// Drops a closed document's transient form UI state.
+pub fn forget(doc: DocId) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    if ui.focus.get_untracked().is_some_and(|f| f.doc == doc) {
+        ui.focus.set(None);
+        ui.draft.set(String::new());
+        ui.dropdown_open.set(false);
+    }
+}
+
+// ===========================================================================
+// Geometry
+// ===========================================================================
+
+/// A widget's rectangle in the page's displayed orientation (points, top-left
+/// origin, after the page's `/Rotate`, before the view's rotation).
+pub fn widget_page_rect(info: &PageInfo, rect: [f32; 4]) -> [f32; 4] {
+    let [x0, y0, x1, y1] = rect;
+    let [vx0, vy0] = info.user_to_view(x0, y1);
+    let [vx1, vy1] = info.user_to_view(x1, y0);
+    [vx0.min(vx1), vy0.min(vy1), vx0.max(vx1), vy0.max(vy1)]
+}
+
+/// A widget's screen rectangle [x0, y0, x1, y1] relative to the page view.
+fn widget_screen_rect(
+    layout: &Layout,
+    page: usize,
+    info: &PageInfo,
+    widget: &FormWidgetInfo,
+    scroll: (f32, f32),
+) -> Option<[f32; 4]> {
+    let r = *layout.rects.get(page)?;
+    let page_rect = widget_page_rect(info, widget.rect);
+    let rotated = viewer::rotate_rect(page_rect, info.width, info.height, layout.rotation);
+    let zoom = layout.zoom.max(f32::MIN_POSITIVE);
+    let x0 = r[0] + rotated[0] * zoom - scroll.0;
+    let y0 = r[1] + rotated[1] * zoom - scroll.1;
+    let x1 = r[0] + rotated[2] * zoom - scroll.0;
+    let y1 = r[1] + rotated[3] * zoom - scroll.1;
+    Some([x0, y0, x1, y1])
+}
+
+/// The form widget at a content point, if any.
+pub fn widget_at(
+    doc: Doc,
+    layout: &Layout,
+    pages: &[PageInfo],
+    content_x: f32,
+    content_y: f32,
+) -> Option<(usize, usize)> {
+    let page = layout.page_at_point(content_x, content_y)?;
+    let info = pages.get(page)?;
+    let [vx, vy] = crate::annot::content_to_view_point(layout, page, info, content_x, content_y)?;
+    let fields = doc.forms.get_untracked();
+    for (fi, field) in fields.iter().enumerate() {
+        for (wi, widget) in field.widgets.iter().enumerate() {
+            if widget.hidden || widget.page != Some(page) {
+                continue;
+            }
+            let r = widget_page_rect(info, widget.rect);
+            if vx >= r[0] && vx <= r[2] && vy >= r[1] && vy <= r[3] {
+                return Some((fi, wi));
+            }
+        }
+    }
+    None
+}
+
+/// Reveals a widget's page and position in the page view.
+fn reveal_widget(doc: Doc, widget: &FormWidgetInfo) {
+    let Some(page) = widget.page else { return };
+    if doc.organize.get_untracked() {
+        doc.organize.set(false);
+    }
+    let pages = doc.pages.get_untracked();
+    let Some(info) = pages.get(page) else { return };
+    let rect = widget_page_rect(info, widget.rect);
+    viewer::reveal(doc, page, rect);
+}
+
+// ===========================================================================
+// Focus, editing and tab order
+// ===========================================================================
+
+/// Whether focusing `field` opens the on-page text input overlay.
+fn is_text_editor(field: &FormFieldInfo) -> bool {
+    field.kind == FormKind::Text
+}
+
+/// The text a text field's editor opens with.
+fn draft_text(field: &FormFieldInfo) -> String {
+    if field.kind != FormKind::Text {
+        return String::new();
+    }
+    let value = field.value.first().cloned().unwrap_or_default();
+    if field.multiline && value.contains('\r') {
+        return value.replace("\r\n", "\n").replace('\r', "\n");
+    }
+    value
+}
+
+/// The widgets Tab and Shift+Tab visit, in the document's tab order.
+fn tab_order(fields: &[FormFieldInfo]) -> Vec<(usize, usize)> {
+    let mut order: Vec<(usize, usize, usize)> = Vec::new();
+    for (fi, field) in fields.iter().enumerate() {
+        if !field.fillable() {
+            continue;
+        }
+        for (wi, widget) in field.widgets.iter().enumerate() {
+            if widget.hidden || widget.read_only || widget.page.is_none() {
+                continue;
+            }
+            order.push((widget.tab, fi, wi));
+        }
+    }
+    order.sort_by_key(|(tab, _, _)| *tab);
+    order.into_iter().map(|(_, fi, wi)| (fi, wi)).collect()
+}
+
+/// The focused field and widget, if it still exists on the active document.
+pub fn focused_widget(doc: Doc) -> Option<(usize, usize)> {
+    let ui = ui();
+    let focus = ui.focus.get()?;
+    if focus.doc != doc.id {
+        return None;
+    }
+    let fields = doc.forms.get_untracked();
+    field_at(&fields, &focus).map(|_| (focus.field, focus.widget))
+}
+
+/// Applies the focused text field's draft, if it changed.
+fn commit_draft(doc: Doc) -> Result<bool, String> {
+    let ui = ui();
+    let Some(focus) = ui.focus.get_untracked() else { return Ok(false) };
+    if focus.doc != doc.id {
+        return Ok(false);
+    }
+    let fields = doc.forms.get_untracked();
+    let Some(field) = field_at(&fields, &focus) else {
+        return Ok(false);
+    };
+    if !is_text_editor(field) {
+        return Ok(false);
+    }
+    let text = ui.draft.get_untracked();
+    if text == draft_text(field) {
+        return Ok(false);
+    }
+    doc.apply(Edit::SetFieldValue { name: field.name.clone(), value: FieldValue::Text(text) })?;
+    let fields = doc.forms.get_untracked();
+    if let Some(field) = fields.get(focus.field).filter(|f| f.name == focus.name) {
+        ui.draft.set_if_changed(draft_text(field));
+    }
+    Ok(true)
+}
+
+/// Clears the form focus when it belongs to `doc`, without committing.
+fn clear_focus(doc: Doc) {
+    let ui = ui();
+    let belongs = ui.focus.get_untracked().is_some_and(|f| f.doc == doc.id);
+    if belongs {
+        batch(|| {
+            ui.focus.set(None);
+            ui.draft.set(String::new());
+            ui.dropdown_open.set(false);
+        });
+    }
+}
+
+/// Blurs the focused form widget after a click elsewhere: commits an open
+/// text edit, then drops focus and any open dropdown.
+pub fn page_clicked(doc: Doc) {
+    let ui = ui();
+    let Some(focus) = ui.focus.get_untracked() else { return };
+    if focus.doc != doc.id {
+        return;
+    }
+    if let Err(err) = commit_draft(doc) {
+        toast::error(err);
+    }
+    if ui.focus.get_untracked().as_ref() == Some(&focus) {
+        batch(|| {
+            ui.focus.set(None);
+            ui.draft.set(String::new());
+            ui.dropdown_open.set(false);
+        });
+    }
+}
+
+/// Focuses widget `widget_index` of field `field_index`, revealing it,
+/// optionally opening a combo/list dropdown.
+fn focus_widget(
+    doc: Doc,
+    field_index: usize,
+    widget_index: usize,
+    open_dropdown: bool,
+    window: &mut Window,
+    cx: &mut ripplet::gpui::App,
+) -> Result<(), String> {
+    let ui = ui();
+    let fields = doc.forms.get_untracked();
+    let field = fields.get(field_index).ok_or_else(|| "The form field no longer exists".to_string())?;
+    let widget =
+        field.widgets.get(widget_index).ok_or_else(|| "The form widget no longer exists".to_string())?;
+    let Some(page) = widget.page else {
+        return Err("The form field is not placed on a page".to_string());
+    };
+    if doc.pages.with_untracked(|p| page >= p.len()) {
+        return Err("The form field's page no longer exists".to_string());
+    }
+    let focus = Focus { doc: doc.id, field: field_index, widget: widget_index, name: field.name.clone() };
+    if ui.focus.get_untracked().as_ref() != Some(&focus) {
+        commit_draft(doc)?;
+    }
+    reveal_widget(doc, widget);
+    let editor = is_text_editor(field);
+    let draft = if editor { draft_text(field) } else { String::new() };
+    let dropdown = open_dropdown && matches!(field.kind, FormKind::Combo | FormKind::List);
+    batch(|| {
+        ui.focus.set(Some(focus));
+        ui.draft.set(draft);
+        ui.serial.update(|n| *n = n.wrapping_add(1));
+        ui.dropdown_open.set(dropdown);
+    });
+    if !editor {
+        viewer::focus_page(window, cx);
+    }
+    Ok(())
+}
+
+/// Moves focus to the next (`forward`) or previous field in tab order.
+pub fn tab_move(doc: Doc, forward: bool, window: &mut Window, cx: &mut ripplet::gpui::App) {
+    let ui = ui();
+    let order = tab_order(&doc.forms.get_untracked());
+    if order.is_empty() {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        return;
+    }
+    if let Err(err) = commit_draft(doc) {
+        toast::error(err);
+        return;
+    }
+    let current = ui
+        .focus
+        .get_untracked()
+        .filter(|f| f.doc == doc.id)
+        .and_then(|f| order.iter().position(|&(field, widget)| field == f.field && widget == f.widget));
+    let next = match current {
+        Some(i) if forward => (i + 1) % order.len(),
+        Some(i) => (i + order.len() - 1) % order.len(),
+        None if forward => 0,
+        None => order.len() - 1,
+    };
+    let (field, widget) = order[next];
+    if let Err(err) = focus_widget(doc, field, widget, false, window, cx) {
+        toast::error(err);
+    }
+}
+
+/// Handles Space, Enter or Escape while a form field is focused in the page
+/// view. Returns whether the key was consumed.
+pub fn key_pressed(doc: Doc, key: &str) -> bool {
+    let ui = ui();
+    let Some(focus) = ui.focus.get_untracked() else { return false };
+    if focus.doc != doc.id {
+        return false;
+    }
+    match key {
+        "escape" => {
+            if let Err(err) = commit_draft(doc) {
+                toast::error(err);
+            }
+            clear_focus(doc);
+            true
+        }
+        "space" | "enter" => {
+            let fields = doc.forms.get_untracked();
+            let Some(field) = field_at(&fields, &focus).cloned() else { return false };
+            let Some(widget) = field.widgets.get(focus.widget) else { return false };
+            if matches!(field.kind, FormKind::PushButton | FormKind::Signature) {
+                return true;
+            }
+            if field.read_only || widget.read_only {
+                return true;
+            }
+            if doc.read_only.get_untracked().is_some() {
+                return true;
+            }
+            match field.kind {
+                FormKind::CheckBox | FormKind::Radio => {
+                    if let Some(value) = toggle_value(&field, focus.widget)
+                        && let Err(err) = doc.apply(Edit::SetFieldValue { name: field.name.clone(), value })
+                    {
+                        toast::error(err);
+                    }
+                    true
+                }
+                FormKind::Combo | FormKind::List => {
+                    let open = !ui.dropdown_open.get_untracked();
+                    ui.dropdown_open.set(open);
+                    true
+                }
+                _ => true,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The value a click or Space on a check box or radio widget stores.
+fn toggle_value(field: &FormFieldInfo, widget_index: usize) -> Option<FieldValue> {
+    let widget = field.widgets.get(widget_index)?;
+    match field.kind {
+        FormKind::CheckBox => Some(match &widget.on_state {
+            Some(state) if !widget.checked => FieldValue::Text(state.clone()),
+            Some(_) => FieldValue::Check(false),
+            None => FieldValue::Check(!widget.checked),
+        }),
+        FormKind::Radio if widget.checked => {
+            if field.no_toggle_to_off {
+                None
+            } else {
+                Some(FieldValue::Radio(None))
+            }
+        }
+        FormKind::Radio if widget.on_state.is_some() => Some(FieldValue::Widget(widget_index)),
+        _ => None,
+    }
+}
+
+/// Handles a click on a form widget at a content point.
+pub fn press_widget(
+    doc: Doc,
+    field_index: usize,
+    widget_index: usize,
+    window: &mut Window,
+    cx: &mut ripplet::gpui::App,
+) -> Result<(), String> {
+    let ui = ui();
+    let fields = doc.forms.get_untracked();
+    let Some(field) = fields.get(field_index).cloned() else {
+        return Ok(());
+    };
+    let Some(widget) = field.widgets.get(widget_index).cloned() else {
+        return Ok(());
+    };
+    if matches!(field.kind, FormKind::PushButton | FormKind::Signature) {
+        page_clicked(doc);
+        return Ok(());
+    }
+    if field.read_only || widget.read_only {
+        toast::info(format!("{} is read-only", field.name));
+        page_clicked(doc);
+        return Ok(());
+    }
+    if let Some(reason) = doc.read_only.get_untracked() {
+        return Err(reason);
+    }
+    if !field.fillable() {
+        return Ok(());
+    }
+    let focus = Focus { doc: doc.id, field: field_index, widget: widget_index, name: field.name.clone() };
+    let same = ui.focus.get_untracked().as_ref() == Some(&focus);
+    if !same {
+        commit_draft(doc)?;
+    }
+    match field.kind {
+        FormKind::Text => {
+            if same {
+                return Ok(());
+            }
+            reveal_widget(doc, &widget);
+            batch(|| {
+                ui.focus.set(Some(focus));
+                ui.draft.set(draft_text(&field));
+                ui.serial.update(|n| *n = n.wrapping_add(1));
+                ui.dropdown_open.set(false);
+            });
+        }
+        FormKind::CheckBox | FormKind::Radio => {
+            reveal_widget(doc, &widget);
+            batch(|| {
+                ui.focus.set(Some(focus));
+                ui.draft.set(String::new());
+                ui.serial.update(|n| *n = n.wrapping_add(1));
+                ui.dropdown_open.set(false);
+            });
+            viewer::focus_page(window, cx);
+            if let Some(value) = toggle_value(&field, widget_index) {
+                doc.apply(Edit::SetFieldValue { name: field.name.clone(), value })?;
+            }
+        }
+        FormKind::Combo | FormKind::List => {
+            if same && ui.dropdown_open.get_untracked() {
+                ui.dropdown_open.set(false);
+                return Ok(());
+            }
+            reveal_widget(doc, &widget);
+            batch(|| {
+                ui.focus.set(Some(focus));
+                ui.draft.set(String::new());
+                ui.serial.update(|n| *n = n.wrapping_add(1));
+                ui.dropdown_open.set(true);
+            });
+            viewer::focus_page(window, cx);
+        }
+        FormKind::PushButton | FormKind::Signature => {}
+    }
+    Ok(())
+}
+
+// ===========================================================================
+// Fields sidebar panel
+// ===========================================================================
+
+/// The Fields sidebar panel.
+pub fn fields_panel(doc: Doc) -> Component {
+    component(move || {
+        move |_, _| {
+            let t = use_theme();
+            let fields = doc.forms.get();
+            let pages = doc.pages.get();
+            let focus = ui().focus.get();
+            let selected = focus.as_ref().filter(|f| f.doc == doc.id).map(|f| f.field);
+            let highlight = view::state().highlight_fields.get();
+            let header = div().flex().items_center().gap_1().child(
+                icon_button("fields-highlight", Icon::Eye, "Highlight form fields", highlight)
+                    .on_click(|_, _, _| command::trigger("view.highlight-fields", Args::new())),
+            );
+            let body: AnyElement = if fields.is_empty() {
+                div()
+                    .id("fields-empty")
+                    .debug_selector(|| "fields-empty".into())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_size(t.scaled(13.))
+                            .text_color(t.muted)
+                            .text_center()
+                            .child("This document has no form fields"),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .id("fields-list")
+                    .debug_selector(|| "fields-list".into())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_1()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(fields.iter().enumerate().map(|(i, field)| {
+                        let page = field
+                            .widgets
+                            .iter()
+                            .find_map(|w| w.page)
+                            .map(|p| format!("p. {}", crate::doc::page_label(&pages, p)));
+                        field_row(doc, i, field, selected == Some(i), page).into_any_element()
+                    }))
+                    .into_any_element()
+            };
+            panel_frame(FIELDS, Some(header.into_any_element()), body)
+        }
+    })
+    .key(("fields", doc.id.0 as usize))
+}
+
+fn field_row(
+    doc: Doc,
+    index: usize,
+    field: &FormFieldInfo,
+    selected: bool,
+    page: Option<String>,
+) -> impl IntoElement {
+    let t = use_theme();
+    let value = if field.display_value.is_empty() { "—".to_string() } else { field.display_value.clone() };
+    let type_label = if field.read_only {
+        format!("{} · read-only", field.kind.label())
+    } else {
+        field.kind.label().to_string()
+    };
+    div()
+        .id(("field-row", index))
+        .debug_selector(move || format!("field-row-{index}"))
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .w_full()
+        .px_2()
+        .py_1p5()
+        .rounded_md()
+        .cursor_pointer()
+        .when(selected, |d| d.bg(t.accent.opacity(0.16)))
+        .when(!selected, |d| d.hover(move |s| s.bg(t.border.opacity(0.35))))
+        .on_click(move |_, window, cx| {
+            if let Err(err) = click_field(doc, index, window, cx) {
+                toast::error(err);
+            }
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(t.scaled(13.))
+                        .text_color(t.text)
+                        .child(field.name.clone()),
+                )
+                .child(div().flex_none().text_size(t.scaled(10.)).text_color(t.muted).child(type_label)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(t.scaled(12.))
+                        .text_color(t.muted)
+                        .child(value),
+                )
+                .when_some(page, |d, p| {
+                    d.child(div().flex_none().text_size(t.scaled(10.)).text_color(t.muted).child(p))
+                }),
+        )
+}
+
+/// Focuses a field clicked in the Fields panel.
+fn click_field(
+    doc: Doc,
+    field_index: usize,
+    window: &mut Window,
+    cx: &mut ripplet::gpui::App,
+) -> Result<(), String> {
+    let fields = doc.forms.get_untracked();
+    let field = fields.get(field_index).ok_or_else(|| "The form field no longer exists".to_string())?;
+    let current = doc.current.get_untracked();
+    let choose = |wanted: bool| {
+        field.widgets.iter().position(|w| {
+            let placed = w.page.is_some_and(|p| p < doc.pages.with_untracked(|pages| pages.len()));
+            placed && !w.hidden && (!wanted || w.page == Some(current))
+        })
+    };
+    let widget_index = choose(true)
+        .or_else(|| choose(false))
+        .ok_or_else(|| format!("{} is not placed on a page", field.name))?;
+    focus_widget(doc, field_index, widget_index, false, window, cx)
+}
+
+// ===========================================================================
+// On-page overlay: text editor and choice dropdown
+// ===========================================================================
+
+/// The on-page form overlay: a text input over the focused text field, or the
+/// option list of a focused combo/list box.
+pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
+    let ui = ui();
+    let focus = ui.focus.get();
+    let serial = ui.serial.get();
+    let Some(focus) = focus else { return div().into_any_element() };
+    if focus.doc != doc.id {
+        return div().into_any_element();
+    }
+    let fields = doc.forms.get();
+    let Some(field) = field_at(&fields, &focus) else { return div().into_any_element() };
+    let Some(widget) = field.widgets.get(focus.widget) else { return div().into_any_element() };
+    let Some(page) = widget.page else { return div().into_any_element() };
+    let Some(info) = doc.pages.get().get(page).cloned() else { return div().into_any_element() };
+    let Some(rect) = widget_screen_rect(layout, page, &info, widget, scroll) else {
+        return div().into_any_element();
+    };
+    if is_text_editor(field) {
+        return text_editor_overlay(doc, &focus, field, rect, serial);
+    }
+    if matches!(field.kind, FormKind::Combo | FormKind::List) && ui.dropdown_open.get() {
+        return dropdown_overlay(doc, layout, &focus, field, rect);
+    }
+    div().into_any_element()
+}
+
+/// The overlay text input placed over a text widget's rectangle.
+fn text_editor_overlay(
+    doc: Doc,
+    focus: &Focus,
+    field: &FormFieldInfo,
+    rect: [f32; 4],
+    serial: u64,
+) -> AnyElement {
+    let t = use_theme();
+    let state = ui();
+    let w = (rect[2] - rect[0]).max(12.0);
+    let h = (rect[3] - rect[1]).max(14.0);
+    let size = (h * 0.62).clamp(8.0, 24.0);
+    let focus_for_blur = focus.clone();
+    let doc_for_tab = doc;
+    let doc_for_shift = doc;
+    let doc_for_enter = doc;
+    let doc_for_blur = doc;
+    let selector = format!("form-editor-{}", focus.field);
+    let wrapper_id = ("form-editor-wrap", focus.field * 1009 + focus.widget * 37 + serial as usize);
+    div()
+        .id(wrapper_id)
+        .debug_selector(move || selector.clone())
+        .key_context("FormField")
+        .occlude()
+        .absolute()
+        .left(px(rect[0]))
+        .top(px(rect[1]))
+        .w(px(w))
+        .h(px(h))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(t.accent)
+        .bg(t.surface)
+        .shadow_sm()
+        .on_mouse_down_out(move |_, _, _| {
+            let ui = ui();
+            if ui.focus.get_untracked().as_ref() != Some(&focus_for_blur) {
+                return;
+            }
+            if let Err(err) = commit_draft(doc_for_blur) {
+                toast::error(err);
+            }
+            if ui.focus.get_untracked().as_ref() == Some(&focus_for_blur) {
+                clear_focus(doc_for_blur);
+            }
+        })
+        .on_action(move |_: &FormTab, window, cx| {
+            tab_move(doc_for_tab, true, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_action(move |_: &FormBackTab, window, cx| {
+            tab_move(doc_for_shift, false, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(
+            text_input(state.draft)
+                .key(SharedString::from(format!(
+                    "form-input-{}-{}-{}-{serial}",
+                    doc.id.0, focus.field, focus.widget
+                )))
+                .autofocus()
+                .bare()
+                .text_size(px(size))
+                .placeholder(field.name.clone())
+                .on_submit(move |text| {
+                    state.draft.set(text);
+                    if let Err(err) = commit_draft(doc_for_enter) {
+                        toast::error(err);
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+/// The option list popup of a focused combo or list box.
+fn dropdown_overlay(
+    doc: Doc,
+    layout: &Layout,
+    focus: &Focus,
+    field: &FormFieldInfo,
+    rect: [f32; 4],
+) -> AnyElement {
+    let t = use_theme();
+    let row_h = 26.0_f32;
+    let visible = field.options.len().clamp(1, 10);
+    let width = (rect[2] - rect[0]).clamp(140.0, 360.0);
+    let height = visible as f32 * row_h + 8.0;
+    let x = rect[0].clamp(4.0, (layout.viewport.0 - width - 4.0).max(4.0));
+    let below = rect[3] + 2.0;
+    let y = if below + height > layout.viewport.1 { (rect[1] - height - 2.0).max(4.0) } else { below };
+    let focus_out = focus.clone();
+    let doc_out = doc;
+    let rows: Vec<AnyElement> = if field.options.is_empty() {
+        vec![
+            div()
+                .px_2()
+                .py_1()
+                .text_size(t.scaled(12.))
+                .text_color(t.muted)
+                .child("No options")
+                .into_any_element(),
+        ]
+    } else {
+        field
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, (_, label))| {
+                let selected = field.picked.contains(&i) || field.selected.contains(&i);
+                let focus_pick = focus.clone();
+                let selector = format!("form-option-{i}");
+                div()
+                    .id(("form-option", i))
+                    .debug_selector(move || selector.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .h(px(row_h))
+                    .w_full()
+                    .flex_none()
+                    .cursor_pointer()
+                    .rounded_sm()
+                    .when(selected, |d| d.bg(t.accent.opacity(0.18)).text_color(t.accent))
+                    .when(!selected, |d| d.text_color(t.text).hover(move |s| s.bg(t.border.opacity(0.5))))
+                    .on_click(move |_, _, _| {
+                        if let Err(err) = pick_option(doc, &focus_pick, i) {
+                            toast::error(err);
+                        }
+                    })
+                    .child(div().w(px(14.)).flex_none().text_size(t.scaled(11.)).child(if selected {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().text_size(t.scaled(12.)).child(label.clone()))
+                    .into_any_element()
+            })
+            .collect()
+    };
+    div()
+        .id("form-dropdown")
+        .debug_selector(|| "form-dropdown".into())
+        .occlude()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width))
+        .max_h(px(height))
+        .p_1()
+        .flex()
+        .flex_col()
+        .rounded_md()
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface)
+        .shadow_lg()
+        .overflow_y_scroll()
+        .on_mouse_down_out(move |_, _, _| {
+            let ui = ui();
+            if ui.focus.get_untracked().as_ref() != Some(&focus_out) {
+                return;
+            }
+            batch(|| {
+                ui.dropdown_open.set(false);
+                ui.focus.set(None);
+                ui.draft.set(String::new());
+            });
+            let _ = doc_out;
+        })
+        .children(rows)
+        .into_any_element()
+}
+
+/// Picks option `option` of the focused combo or list box.
+fn pick_option(doc: Doc, focus: &Focus, option: usize) -> Result<(), String> {
+    let ui = ui();
+    let fields = doc.forms.get_untracked();
+    let Some(field) = fields.get(focus.field).filter(|f| f.name == focus.name) else {
+        return Err("The form field no longer exists".to_string());
+    };
+    let multi = field.kind == FormKind::List && field.multi_select;
+    let value = if multi {
+        let mut picked = field.picked.clone();
+        if let Some(pos) = picked.iter().position(|&p| p == option) {
+            picked.remove(pos);
+        } else {
+            picked.push(option);
+        }
+        FieldValue::ChoiceIndices(picked)
+    } else {
+        FieldValue::ChoiceIndices(vec![option])
+    };
+    doc.apply(Edit::SetFieldValue { name: field.name.clone(), value })?;
+    if ui.focus.get_untracked().as_ref() == Some(focus) && !multi {
+        ui.dropdown_open.set(false);
+    }
+    Ok(())
+}
+
+// ===========================================================================
+// Painting the field highlights
+// ===========================================================================
+
+/// Paints translucent highlights over page `page`'s form widgets, and an
+/// outline around the focused widget.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_fields(
+    window: &mut Window,
+    page: usize,
+    page_bounds: Bounds<Pixels>,
+    zoom: f32,
+    rotation: u16,
+    info: &PageInfo,
+    fields: &[FormFieldInfo],
+    highlight: bool,
+    focused: Option<(usize, usize)>,
+    accent: Hsla,
+) {
+    let origin = page_bounds.origin;
+    for (fi, field) in fields.iter().enumerate() {
+        for (wi, widget) in field.widgets.iter().enumerate() {
+            if widget.hidden || widget.page != Some(page) {
+                continue;
+            }
+            let page_rect = widget_page_rect(info, widget.rect);
+            let rect = viewer::rotate_rect(page_rect, info.width, info.height, rotation);
+            let w = (rect[2] - rect[0]) * zoom;
+            let h = (rect[3] - rect[1]) * zoom;
+            if w <= 0.5 || h <= 0.5 {
+                continue;
+            }
+            let x = f32::from(origin.x) + rect[0] * zoom;
+            let y = f32::from(origin.y) + rect[1] * zoom;
+            let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+            let is_focused = focused == Some((fi, wi));
+            if is_focused {
+                window.paint_quad(
+                    fill(bounds, accent.opacity(0.16)).border_widths(px(2.)).border_color(accent),
+                );
+            } else if highlight {
+                let alpha = if matches!(field.kind, FormKind::Signature | FormKind::PushButton) {
+                    0.09
+                } else {
+                    0.16
+                };
+                window.paint_quad(
+                    fill(bounds, accent.opacity(alpha))
+                        .border_widths(px(1.))
+                        .border_color(accent.opacity(0.6)),
+                );
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// Commands
+// ===========================================================================
+
+/// Maps an automation JSON value to the engine's field value for `field`.
+fn parse_field_value(field: &FormFieldInfo, value: &Value) -> Result<FieldValue, String> {
+    match field.kind {
+        FormKind::Text => match value {
+            Value::Null => Ok(FieldValue::Text(String::new())),
+            Value::String(s) => Ok(FieldValue::Text(s.clone())),
+            Value::Number(n) => Ok(FieldValue::Text(n.to_string())),
+            _ => Err("a text field takes a string value".to_string()),
+        },
+        FormKind::CheckBox => match value {
+            Value::Bool(b) => Ok(FieldValue::Check(*b)),
+            Value::String(s) => Ok(FieldValue::Text(s.clone())),
+            Value::Number(n) if n.as_i64() == Some(0) => Ok(FieldValue::Check(false)),
+            Value::Number(n) if n.as_i64() == Some(1) => Ok(FieldValue::Check(true)),
+            _ => Err("a check box takes true, false, or a state name".to_string()),
+        },
+        FormKind::Radio => match value {
+            Value::Null => Ok(FieldValue::Radio(None)),
+            Value::Bool(false) => Ok(FieldValue::Radio(None)),
+            Value::String(s) if s.is_empty() => Ok(FieldValue::Radio(None)),
+            Value::String(s) => Ok(FieldValue::Text(s.clone())),
+            Value::Array(items) if items.is_empty() => Ok(FieldValue::Radio(None)),
+            _ => {
+                let options: Vec<String> = field.widgets.iter().filter_map(|w| w.export.clone()).collect();
+                Err(format!(
+                    "a radio group takes one of its options ({}) or an empty value",
+                    options.join(", ")
+                ))
+            }
+        },
+        FormKind::Combo | FormKind::List => {
+            let clear = matches!(value, Value::Null)
+                || matches!(value, Value::String(s) if s.is_empty())
+                || matches!(value, Value::Array(items) if items.is_empty());
+            if clear {
+                return Ok(FieldValue::Choice(Vec::new()));
+            }
+            let values: Vec<String> = match value {
+                Value::String(s) => vec![s.clone()],
+                Value::Number(n) => vec![n.to_string()],
+                Value::Array(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        match item {
+                            Value::String(s) => out.push(s.clone()),
+                            Value::Number(n) => out.push(n.to_string()),
+                            Value::Bool(b) => out.push(b.to_string()),
+                            _ => return Err("choice values must be strings".to_string()),
+                        }
+                    }
+                    out
+                }
+                _ => return Err("a choice field takes a string or an array of strings".to_string()),
+            };
+            Ok(FieldValue::Choice(values))
+        }
+        FormKind::PushButton => Err(format!("\"{}\" is a push button and has no value", field.name)),
+        FormKind::Signature => {
+            Err(format!("\"{}\" is a signature field; signing isn't supported", field.name))
+        }
+    }
+}
+
+fn list_json(doc: Doc) -> Value {
+    let fields = doc.forms.get_untracked();
+    json!({
+        "count": fields.len(),
+        "fields": fields.iter().map(FormFieldInfo::json).collect::<Vec<_>>(),
+    })
+}
+
+/// The `form.set` command body.
+fn command_set(doc: Doc, name: &str, value: &Value) -> CommandResult {
+    let fields = doc.forms.get_untracked();
+    let field = fields
+        .iter()
+        .find(|f| f.name == name)
+        .cloned()
+        .ok_or_else(|| format!("The document has no form field named \"{name}\""))?;
+    let parsed = parse_field_value(&field, value)?;
+    doc.apply(Edit::SetFieldValue { name: field.name.clone(), value: parsed })?;
+    let fields = doc.forms.get_untracked();
+    if let Some(ui) = UI.with(|slot| *slot.borrow())
+        && let Some(focus) = ui.focus.get_untracked()
+        && focus.doc == doc.id
+        && focus.name == name
+        && let Some(updated) = fields.get(focus.field).filter(|f| f.name == name)
+    {
+        ui.draft.set_if_changed(draft_text(updated));
+    }
+    let updated = fields.iter().find(|f| f.name == name).cloned();
+    let mut result = updated.as_ref().map_or_else(|| json!({ "name": name }), FormFieldInfo::json);
+    if let Some(map) = result.as_object_mut() {
+        map.insert("applied".into(), json!(true));
+    }
+    Ok(result)
+}
+
+/// The `form.reset` command body.
+fn command_reset(doc: Doc, names: Option<Vec<String>>) -> CommandResult {
+    doc.apply(Edit::ResetForm { names: names.clone() })?;
+    let ui = ui();
+    if ui.focus.get_untracked().is_some_and(|f| f.doc == doc.id) {
+        batch(|| {
+            ui.focus.set(None);
+            ui.draft.set(String::new());
+            ui.dropdown_open.set(false);
+        });
+    }
+    let fields = doc.forms.get_untracked();
+    Ok(json!({
+        "reset": true,
+        "names": names,
+        "count": fields.len(),
+        "fields": fields.iter().map(FormFieldInfo::json).collect::<Vec<_>>(),
+    }))
+}
+
+/// Registers the `form.*` automation commands on the workspace.
+pub fn register_commands(ws: Workspace) {
+    command::register(
+        Command::new("form.list", "List Form Fields")
+            .category("Forms")
+            .description("List every form field with its name, type, value and pages as JSON")
+            .hide_from_palette()
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |_| {
+                let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                Ok(list_json(doc))
+            }),
+    );
+    command::register(
+        Command::new("form.set", "Set Form Field")
+            .category("Forms")
+            .description("Set a form field's value by name, as an undoable edit")
+            .param(Param::string("name", "The field's fully qualified name"))
+            .param(
+                Param::json(
+                    "value",
+                    "The new value: text, true/false, an option display text or export value; an array for multi-select lists",
+                ),
+            )
+            .hide_from_palette()
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| {
+                let name: String = args.get("name")?;
+                let value: Value = args.get("value")?;
+                let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                command_set(doc, &name, &value)
+            }),
+    );
+    command::register(
+        Command::new("form.reset", "Reset Form")
+            .category("Forms")
+            .description("Clear form fields back to their defaults: all, or the named fields")
+            .param(Param::string("name", "A single field to reset").optional())
+            .param(Param::json("names", "Field names to reset, as a JSON array").optional())
+            .enabled_when(move || ws.doc().is_some())
+            .run_with(move |args| {
+                let name = args.opt::<String>("name")?;
+                let names = args.opt::<Vec<String>>("names")?;
+                let names = match (name, names) {
+                    (Some(name), _) => Some(vec![name]),
+                    (None, names) => names,
+                };
+                let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+                command_reset(doc, names)
+            }),
+    );
+}

@@ -18,6 +18,7 @@ mod commands;
 mod doc;
 mod files;
 mod find;
+mod forms;
 mod organize;
 mod pages;
 mod properties;
@@ -96,6 +97,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         properties::watch_active(ws);
         annot::init();
         annot::watch_active(ws);
+        forms::init();
+        forms::bind_keys(cx);
         security::init(ws);
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
@@ -235,9 +238,13 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "view.thumbnails",
                 "view.outline",
                 "view.comments",
+                "view.fields",
                 "view.properties",
+                "-",
+                "view.highlight-fields",
             ]),
         ),
+        AppMenu::new("Forms", items(&["view.fields", "view.highlight-fields", "-", "form.reset"])),
         AppMenu::new(
             "Comment",
             items(&[

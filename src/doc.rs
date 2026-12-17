@@ -189,6 +189,8 @@ pub struct Doc {
     pub selection: Signal<Option<crate::selection::Selection>>,
     /// Comments and annotations mirrored from the engine, by page and index.
     pub annotations: Signal<Arc<Vec<crate::annot::AnnotInfo>>>,
+    /// AcroForm fields mirrored from the engine.
+    pub forms: Signal<Arc<Vec<crate::forms::FormFieldInfo>>>,
     /// The selected annotation, as (0-based page, `/Annots` index).
     pub selected_annot: Signal<Option<(usize, usize)>>,
 }
@@ -262,6 +264,7 @@ impl Doc {
             go_to: signal(None),
             selection: signal(None),
             annotations: signal(Arc::new(Vec::new())),
+            forms: signal(Arc::new(Vec::new())),
             selected_annot: signal(None),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
@@ -320,6 +323,7 @@ impl Doc {
             .collect::<Vec<_>>();
             let read_only = read_only_reason(d);
             let annotations = crate::annot::snapshot(d);
+            let forms = crate::forms::snapshot(d);
             Snapshot {
                 pages,
                 outline: bookmarks(&d.info.outline),
@@ -334,6 +338,7 @@ impl Doc {
                 look: Arc::as_ptr(&d.display) as usize,
                 read_only,
                 annotations,
+                forms,
             }
         }) else {
             return;
@@ -352,6 +357,7 @@ impl Doc {
         set_if_changed(self.look, state.look);
         set_if_changed(self.read_only, state.read_only);
         set_if_changed(self.annotations, Arc::new(state.annotations));
+        set_if_changed(self.forms, Arc::new(state.forms));
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
@@ -449,6 +455,7 @@ impl Doc {
         crate::find::forget(self.id);
         crate::text::forget(self.id);
         crate::annot::forget(self.id);
+        crate::forms::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -476,6 +483,7 @@ struct Snapshot {
     look: usize,
     read_only: Option<String>,
     annotations: Vec<crate::annot::AnnotInfo>,
+    forms: Vec<crate::forms::FormFieldInfo>,
 }
 
 /// Why editing the document is refused, if it is: either the structure could

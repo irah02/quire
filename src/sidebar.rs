@@ -21,6 +21,7 @@ pub const THUMBNAILS: &str = "thumbnails";
 pub const OUTLINE: &str = "outline";
 pub const COMMENTS: &str = "comments";
 pub const PROPERTIES: &str = "properties";
+pub const FIELDS: &str = "fields";
 
 /// How wide a thumbnail is drawn, in logical pixels.
 const THUMB_W: f32 = 150.;
@@ -107,6 +108,7 @@ fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
         OUTLINE => Some(OUTLINE),
         COMMENTS => Some(COMMENTS),
         PROPERTIES => Some(PROPERTIES),
+        FIELDS => Some(FIELDS),
         _ => None,
     }
 }
@@ -160,6 +162,7 @@ fn rail(side: Sidebar) -> impl IntoElement {
         .child(button(THUMBNAILS, "Thumbnails", Icon::Images))
         .child(button(OUTLINE, "Outline", Icon::Bookmark))
         .child(button(COMMENTS, "Comments", Icon::MessageSquare))
+        .child(button(FIELDS, "Form Fields", Icon::Clipboard))
         .child(button(PROPERTIES, "Properties", Icon::Info))
 }
 
@@ -167,6 +170,7 @@ fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
     match name {
         OUTLINE => outline_panel(doc).into_any_element(),
         COMMENTS => crate::annot::comments_panel(doc).into_any_element(),
+        FIELDS => crate::forms::fields_panel(doc).into_any_element(),
         PROPERTIES => properties_panel(doc).into_any_element(),
         _ => thumbnails_panel(doc, side).into_any_element(),
     }
@@ -183,6 +187,7 @@ pub(crate) fn panel_frame(
     let title = match name {
         OUTLINE => "OUTLINE",
         COMMENTS => "COMMENTS",
+        FIELDS => "FIELDS",
         PROPERTIES => "PROPERTIES",
         _ => "THUMBNAILS",
     };

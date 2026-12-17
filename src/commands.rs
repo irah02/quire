@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::annot;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::find;
+use crate::forms;
 use crate::organize;
 use crate::properties;
 use crate::security;
@@ -934,7 +935,21 @@ pub fn register(ws: Workspace, side: Sidebar) {
     panel_command("view.thumbnails", "Thumbnails", sidebar::THUMBNAILS, "Show or hide page thumbnails");
     panel_command("view.outline", "Outline", sidebar::OUTLINE, "Show or hide the document outline");
     panel_command("view.comments", "Comments", sidebar::COMMENTS, "Show or hide the comments panel");
+    panel_command("view.fields", "Form Fields", sidebar::FIELDS, "Show or hide the form fields panel");
     panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
+    command::register(
+        Command::new("view.highlight-fields", "Highlight Fields")
+            .category("View")
+            .description("Show or hide a translucent highlight over form fields on the page")
+            .keys("mod-shift-h")
+            .run_with(move |_| {
+                let state = view::state();
+                let on = !state.highlight_fields.get_untracked();
+                state.highlight_fields.set(on);
+                doc::with_session(|s| s.set_field_highlight(on));
+                Ok(view::json(ws.doc()))
+            }),
+    );
 
     // ---- Go ----------------------------------------------------------------
     let go = move |to: fn(usize, usize) -> usize| {
@@ -1256,6 +1271,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 })
             }),
     );
+
+    // ---- Forms -------------------------------------------------------------
+    forms::register_commands(ws);
 
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);

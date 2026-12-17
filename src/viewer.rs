@@ -407,6 +407,13 @@ fn page_focus() -> FocusHandle {
     PAGE_FOCUS.with(|f| f.borrow().clone().expect("viewer::init was not called"))
 }
 
+/// Gives keyboard focus to the page view, so page keys and form field
+/// navigation reach it.
+pub fn focus_page(window: &mut Window, cx: &mut ripplet::gpui::App) {
+    let focus = page_focus();
+    window.focus(&focus, cx);
+}
+
 fn drag_mode() -> DragMode {
     DRAG_MODE.with(|d| *d.borrow())
 }
@@ -609,6 +616,9 @@ fn render(
     let selection = doc.selection.get();
     let annotations = doc.annotations.get();
     let selected_annot = doc.selected_annot.get();
+    let fields = doc.forms.get();
+    let highlight_fields = view::state().highlight_fields.get();
+    let focused_field = crate::forms::focused_widget(doc);
     let space_down = space.get();
     let panning_now = panning.get();
     let zoom = if vw > 0. { Layout::zoom_for_view(fit, &pages_info, current, (vw, vh), &view) } else { 1. };
@@ -661,7 +671,7 @@ fn render(
     let accent = t.accent;
     let focus = page_focus();
 
-    let on_drag = move |e: &DragEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
+    let on_drag = move |e: &DragEvent, window: &mut Window, cx: &mut ripplet::gpui::App| {
         if e.button != MouseButton::Left {
             return;
         }
@@ -719,6 +729,17 @@ fn render(
                     }
                     return;
                 }
+                if let Some((field, widget)) =
+                    crate::forms::widget_at(doc, &l, &pages, content_pos.0, content_pos.1)
+                {
+                    if let Err(err) = crate::forms::press_widget(doc, field, widget, window, cx) {
+                        toast::error(err);
+                    }
+                    set_drag_mode(DragMode::None);
+                    window.refresh();
+                    return;
+                }
+                crate::forms::page_clicked(doc);
                 if tool_now == view::Tool::Select
                     && let Some(key) = annot::annotation_at(doc, &l, &pages, content_pos.0, content_pos.1)
                 {
@@ -826,6 +847,7 @@ fn render(
         window.refresh();
     };
 
+    let canvas_layout = layout.clone();
     let area = drag_area("page-view-drag", on_drag)
         .debug_selector(|| "page-view".into())
         .key_context("PageView")
@@ -834,8 +856,33 @@ fn render(
         .bg(backdrop)
         .on_scroll(on_scroll)
         .on_mouse_move(|_: &ripplet::gpui::MouseMoveEvent, window, _| window.refresh())
+        .on_action(move |_: &crate::forms::FormTab, window, cx| {
+            crate::forms::tab_move(doc, true, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_action(move |_: &crate::forms::FormBackTab, window, cx| {
+            crate::forms::tab_move(doc, false, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            if is_space_key(&e.keystroke.key) {
+            let key = e.keystroke.key.as_str();
+            let form_key = if is_space_key(key) {
+                "space"
+            } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+                "enter"
+            } else if key.eq_ignore_ascii_case("escape") {
+                "escape"
+            } else {
+                ""
+            };
+            if !form_key.is_empty() && crate::forms::key_pressed(doc, form_key) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if is_space_key(key) {
                 if !space.get_untracked() {
                     space.set(true);
                 }
@@ -869,7 +916,7 @@ fn render(
                         doc,
                         look,
                         &pages_info,
-                        &layout,
+                        &canvas_layout,
                         (sx, sy),
                         paper_edge,
                         selection.as_ref(),
@@ -877,13 +924,16 @@ fn render(
                         &annotations,
                         selected_annot,
                         accent,
+                        &fields,
+                        highlight_fields,
+                        focused_field,
                     );
                     update_cursor(
                         window,
                         bounds,
                         doc,
                         &pages_info,
-                        &layout,
+                        &canvas_layout,
                         (sx, sy),
                         tool,
                         space_down,
@@ -912,6 +962,7 @@ fn render(
         .size_full()
         .bg(backdrop)
         .child(menu)
+        .child(crate::forms::overlay(doc, &layout, (sx, sy)))
         .child(crate::find::bar(doc));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
@@ -995,6 +1046,9 @@ fn paint_pages(
     annotations: &[AnnotInfo],
     selected_annot: Option<(usize, usize)>,
     accent: Hsla,
+    fields: &[crate::forms::FormFieldInfo],
+    highlight_fields: bool,
+    focused_field: Option<(usize, usize)>,
 ) {
     let id = doc.id;
     let device = window.scale_factor();
@@ -1056,6 +1110,18 @@ fn paint_pages(
                 accent,
             );
             annot::paint_draft(window, doc, i, painted, layout.zoom, layout.rotation, info);
+            crate::forms::paint_fields(
+                window,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                fields,
+                highlight_fields,
+                focused_field,
+                accent,
+            );
         }
     });
 }

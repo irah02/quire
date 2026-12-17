@@ -280,7 +280,7 @@ pub fn forget(doc: DocId) {
             untrack(|| ui.doc.set(None));
         }
         if ui.report.get_untracked().is_some_and(|r| r.doc == doc) {
-            untrack(|| ui.report.set(None));
+            untrack(|| ui.report.set_always(None));
         }
     }
 }
@@ -522,7 +522,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                 untrack(|| {
                     if doc.is_some() {
                         ui.doc.set(doc);
-                        ui.report.set(Some(Arc::new(ReportEntry {
+                        ui.report.set_always(Some(Arc::new(ReportEntry {
                             doc: doc_id,
                             look,
                             report: report.clone(),

@@ -552,7 +552,7 @@ fn commit_draft(doc: Doc) -> Result<bool, String> {
     doc.apply(Edit::SetFieldValue { name: field.name.clone(), value: FieldValue::Text(text) })?;
     let fields = doc.forms.get_untracked();
     if let Some(field) = fields.get(focus.field).filter(|f| f.name == focus.name) {
-        ui.draft.set_if_changed(draft_text(field));
+        ui.draft.set(draft_text(field));
     }
     Ok(true)
 }
@@ -1360,7 +1360,7 @@ fn command_set(doc: Doc, name: &str, value: &Value) -> CommandResult {
         && focus.name == name
         && let Some(updated) = fields.get(focus.field).filter(|f| f.name == name)
     {
-        ui.draft.set_if_changed(draft_text(updated));
+        ui.draft.set(draft_text(updated));
     }
     let updated = fields.iter().find(|f| f.name == name).cloned();
     let mut result = updated.as_ref().map_or_else(|| json!({ "name": name }), FormFieldInfo::json);

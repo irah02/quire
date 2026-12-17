@@ -806,7 +806,7 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
                     .unwrap_or(0);
                 let compared = Arc::new(compared);
                 untrack(|| {
-                    ui.result.set(Some(compared));
+                    ui.result.set_always(Some(compared));
                     ui.token.update(|n| *n = n.wrapping_add(1));
                     ui.page.set(first_page);
                     ui.selected.set(None);
@@ -978,11 +978,11 @@ fn compare_view(ui: Ui) -> Component {
             let open = ui.open.get();
             let _ = ui.token.get();
             if !open {
-                untrack(|| preview.set(None));
+                untrack(|| preview.set_always(None));
                 return;
             }
             let Some(result) = ui.result.get_untracked() else {
-                untrack(|| preview.set(None));
+                untrack(|| preview.set_always(None));
                 return;
             };
             let page = ui.page.get();
@@ -1002,7 +1002,7 @@ fn compare_view(ui: Ui) -> Component {
                 })
                 .await;
                 if serial_worker.get() == generation {
-                    preview.set(Some(rendered));
+                    preview.set_always(Some(rendered));
                 }
             })
             .detach();

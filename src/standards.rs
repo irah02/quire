@@ -232,7 +232,7 @@ fn start_verify(ws: Workspace, doc: Doc, level: Level, converted: bool) -> Comma
             let remaining = issues.len();
             let fixed = converted;
             untrack(|| {
-                ui.issues.set(Some(Arc::new(IssueView { level: level_idx, issues: issues.clone() })));
+                ui.issues.set_always(Some(Arc::new(IssueView { level: level_idx, issues: issues.clone() })));
                 ui.error.set(String::new());
                 if doc.is_some() {
                     ui.declared.set(declared.clone());
@@ -278,7 +278,7 @@ fn open_dialog(doc: Doc) {
     untrack(|| {
         ui.doc.set(Some(doc));
         ui.declared.set(declared);
-        ui.issues.set(None);
+        ui.issues.set_always(None);
         ui.error.set(String::new());
         ui.open.set(true);
     });
@@ -319,7 +319,7 @@ fn remove(ws: Workspace, doc: Doc) -> CommandResult {
     if let Some(ui) = try_ui() {
         untrack(|| {
             ui.declared.set(declared.clone());
-            ui.issues.set(None);
+            ui.issues.set_always(None);
             ui.error.set(String::new());
         });
     }

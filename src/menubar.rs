@@ -47,6 +47,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 Cmd("file.open"),
                 Recent,
+                Cmd("file.pin_folder"),
                 Submenu(
                     "New",
                     &[
@@ -302,14 +303,25 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                         Cmd("redact.clear"),
                     ],
                 ),
-                Submenu("Scan & OCR", &[Cmd("ocr.recognize"), Cmd("ocr.enhance"), Sep, Cmd("ocr.correct")]),
+                Submenu(
+                    "Scan & OCR",
+                    &[
+                        Cmd("ocr.recognize"),
+                        Cmd("ocr.correct"),
+                        Sep,
+                        Cmd("ocr.enhance"),
+                        Cmd("ocr.recognize_batch"),
+                    ],
+                ),
                 Submenu(
                     "Measure",
                     &[
+                        Cmd("measure.distance"),
+                        Cmd("measure.perimeter"),
+                        Cmd("measure.area"),
+                        Sep,
                         Cmd("measure.scale"),
                         Cmd("measure.snap"),
-                        Sep,
-                        Cmd("measure.info"),
                         Cmd("measure.export"),
                     ],
                 ),
@@ -332,6 +344,9 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                         Cmd("prepress.hairlines"),
                         Sep,
                         Cmd("standards.pdfa"),
+                        Sep,
+                        Cmd("actions.wizard"),
+                        Cmd("tools.js_console"),
                     ],
                 ),
                 Cmd("doc.compare"),
@@ -377,62 +392,6 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Cmd("pages.delete"),
             ],
         ),
-        (
-            "Measure",
-            vec![
-                Cmd("measure.distance"),
-                Cmd("measure.perimeter"),
-                Cmd("measure.area"),
-                Sep,
-                Cmd("measure.scale"),
-                Cmd("measure.info"),
-                Cmd("measure.snap"),
-                Cmd("measure.export"),
-            ],
-        ),
-        (
-            "Scan & OCR",
-            vec![
-                Cmd("ocr.recognize"),
-                Cmd("ocr.correct"),
-                Sep,
-                Cmd("ocr.enhance"),
-                Cmd("ocr.enhance_camera"),
-                Sep,
-                Cmd("ocr.recognize_batch"),
-            ],
-        ),
-        (
-            "Accessibility",
-            vec![
-                Cmd("a11y.check"),
-                Cmd("a11y.find_untagged"),
-                Cmd("a11y.report"),
-                Sep,
-                Cmd("a11y.autotag"),
-                Cmd("a11y.autotag_fields"),
-                Cmd("a11y.alt_text"),
-                Sep,
-                Cmd("a11y.reading_options"),
-                Cmd("a11y.tags"),
-            ],
-        ),
-        (
-            "Prepress",
-            vec![
-                Cmd("prepress.marks"),
-                Cmd("prepress.marks.remove"),
-                Sep,
-                Cmd("prepress.convert_colors"),
-                Cmd("prepress.hairlines"),
-            ],
-        ),
-        ("Standards", vec![Cmd("standards.pdfa")]),
-        (
-            "Actions",
-            vec![Cmd("actions.wizard"), Sep, Cmd("actions.distribution"), Cmd("actions.optimize_scans")],
-        ),
-        ("JavaScript", vec![Cmd("tools.js_console"), Cmd("tools.document_js")]),
         ("Help", vec![Cmd("help.shortcuts"), Sep, Cmd("help.about")]),
     ]
 }

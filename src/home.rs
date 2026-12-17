@@ -377,7 +377,7 @@ pub fn screen(ws: Workspace) -> Component {
                         .flex_col()
                         .gap(px(28.))
                         .child(hero())
-                        .child(pinned_section())
+                        .when(!pinned_folders().is_empty(), |d| d.child(pinned_section()))
                         .when(has_recent(), |d| d.child(recent_section()))
                         .child(catalogue_section(ws)),
                 )

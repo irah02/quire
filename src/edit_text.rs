@@ -1712,7 +1712,8 @@ pub fn toolbar(doc: Doc) -> Component {
                         .items_center()
                         .gap_2()
                         .px_2()
-                        .py_1()
+                        .h(px(crate::view::TOOL_ROW_HEIGHT))
+                        .flex_none()
                         .child(
                             icon_button(
                                 "edit-text-toolbar-select",
@@ -1731,8 +1732,20 @@ pub fn toolbar(doc: Doc) -> Component {
                                 .text_size(t.scaled(12.))
                                 .font_weight(ripplet::gpui::FontWeight::MEDIUM)
                                 .child(icon(Icon::Type).size(px(14.)))
-                                .child("Edit text & images"),
+                                .child("Edit Text & Images"),
                         )
+                        // The hint shares the bar's one line, like the other tools'.
+                        .when(editing.is_none() && image.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .ml_2()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(t.scaled(12.))
+                                    .text_color(t.muted)
+                                    .child("Click a text block to edit it, or an image to move, resize or replace it"),
+                            )
+                        })
                         .child(div().flex_1()),
                 );
             if let Some(editing) = editing {
@@ -1892,15 +1905,6 @@ pub fn toolbar(doc: Doc) -> Component {
                             button("edit-image-delete", "Delete", Variant::Danger)
                                 .on_click(|_, _, _| command::trigger("edit.edit-text.delete", Args::new())),
                         ),
-                );
-            } else {
-                row = row.child(
-                    div()
-                        .px_2()
-                        .pb_2()
-                        .text_size(t.scaled(11.))
-                        .text_color(t.muted)
-                        .child("Click a text block to edit it in place, or an image to move, resize, replace or delete it."),
                 );
             }
             row

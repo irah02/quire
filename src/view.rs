@@ -756,3 +756,7 @@ pub fn dialogs() -> AnyElement {
 pub fn apply_two_paged() {
     set_mode(ViewMode::TwoUp);
 }
+
+/// The height of every tool's options bar, so switching tools never moves
+/// the page.
+pub const TOOL_ROW_HEIGHT: f32 = 40.;

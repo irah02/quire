@@ -3268,7 +3268,8 @@ pub fn toolbar(doc: Doc) -> Component {
                         .items_center()
                         .gap_1()
                         .px_2()
-                        .py_1()
+                        .h(px(crate::view::TOOL_ROW_HEIGHT))
+                        .flex_none()
                         .child(
                             icon_button(
                                 "annot-toolbar-select",

@@ -736,9 +736,7 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex_none()
                 .flex()
                 .flex_col()
-                .gap_1()
                 .px_2()
-                .py_1()
                 .bg(t.surface)
                 .border_b_1()
                 .border_color(t.border)
@@ -747,6 +745,8 @@ pub fn toolbar(doc: Doc) -> Component {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .h(px(crate::view::TOOL_ROW_HEIGHT))
+                        .flex_none()
                         .child(
                             icon_button(
                                 "measure-toolbar-select",

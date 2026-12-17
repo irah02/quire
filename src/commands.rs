@@ -376,6 +376,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Edit")
             .description("Redo the last undone edit")
             .keys("mod-shift-z")
+            .also_keys("mod-y")
             .yield_to_text_input()
             .enabled_when(move || ws.doc().is_some_and(|d| d.redo.get().is_some()))
             .run_with(move |_| with_doc(ws, |d| d.redo().map(|_| json!(null)))),
@@ -1211,6 +1212,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("View")
             .description("Zoom in one step")
             .keys("mod-=")
+            .also_keys("mod-add")
+            .also_keys("mod-+")
             .enabled_when(move || doc_ok(ws))
             .run(zoom(true)),
     );
@@ -1219,6 +1222,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("View")
             .description("Zoom out one step")
             .keys("mod--")
+            .also_keys("mod-subtract")
             .enabled_when(move || doc_ok(ws))
             .run(zoom(false)),
     );

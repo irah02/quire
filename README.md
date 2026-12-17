@@ -91,7 +91,8 @@ pages for its CPU time. These are measurements of three runs or more, not a cont
 Prebuilt binaries are on the [releases page](https://github.com/irah02/quire/releases):
 
 * **Windows**: `Quire-windows-x86_64.zip`, then run `quire.exe`.
-* **macOS** (Apple Silicon and Intel): `Quire-macos-universal.zip`. The app isn't notarized by
+* **macOS** (Apple Silicon: M1 and later; Intel Macs aren't supported):
+  `Quire-macos-apple-silicon.zip`. The app isn't notarized by
   Apple, so macOS blocks it the first time. Move `Quire.app` to Applications and try to open it,
   then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run
   `xattr -dr com.apple.quarantine /Applications/Quire.app` once (this also fixes a "damaged"

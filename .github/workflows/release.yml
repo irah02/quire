@@ -63,18 +63,18 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      # Apple Silicon only: Intel Macs aren't supported (macOS 26 is the last
+      # release for them), which halves the build and the download.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked --target aarch64-apple-darwin
-      - run: cargo build --release --locked --target x86_64-apple-darwin
-      - name: App bundle (universal)
+      - name: App bundle (Apple Silicon)
         run: |
           APPDIR="$APP_NAME.app/Contents"
           mkdir -p "$APPDIR/MacOS" "$APPDIR/Resources"
-          lipo -create -output "$APPDIR/MacOS/$APP" \
-            target/aarch64-apple-darwin/release/$APP target/x86_64-apple-darwin/release/$APP
+          cp target/aarch64-apple-darwin/release/$APP "$APPDIR/MacOS/$APP"
           cp packaging/Info.plist "$APPDIR/Info.plist"
           mkdir icon.iconset
           for s in 16 32 128 256 512; do
@@ -84,7 +84,7 @@ jobs:
           iconutil -c icns icon.iconset -o "$APPDIR/Resources/$APP_NAME.icns"
           # Ad-hoc signature so Apple Silicon will run it; not notarized.
           codesign --force --deep --sign - "$APP_NAME.app"
-          ditto -c -k --keepParent "$APP_NAME.app" "$APP_NAME-macos-universal.zip"
+          ditto -c -k --keepParent "$APP_NAME.app" "$APP_NAME-macos-apple-silicon.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: macos

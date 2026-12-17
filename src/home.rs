@@ -431,26 +431,26 @@ fn hero() -> impl IntoElement {
 
 fn section_heading(ic: Icon, title: &'static str, subtitle: &'static str, right: Option<AnyElement>) -> Div {
     let t = use_theme();
-    let mut row = div()
+    // One left edge for the icon, the subtitle and the content below; the
+    // icon, title and action share one centred line.
+    let mut line = div()
         .flex()
-        .items_start()
-        .gap_3()
+        .items_center()
+        .gap_2()
         .w_full()
-        .child(div().mt(px(2.)).text_color(t.accent).child(icon(ic).size(px(18.))))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_size(t.scaled(12.)).text_color(t.muted).child(subtitle)),
-        );
+        .h(t.scaled(28.))
+        .child(div().flex().items_center().text_color(t.accent).child(icon(ic).size(t.scaled(18.))))
+        .child(div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).child(title));
     if let Some(right) = right {
-        row = row.child(right);
+        line = line.child(right);
     }
-    row
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .w_full()
+        .child(line)
+        .child(div().text_size(t.scaled(12.)).text_color(t.muted).child(subtitle))
 }
 
 fn empty_state(
@@ -912,9 +912,20 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
         .flex()
         .flex_col()
         .gap(px(22.));
+    // Columns follow the room there is: the home screen's column, or the
+    // All Tools sheet (at most 920 px wide).
+    let width = window_size().0;
+    let room = if max_height.is_some() { width.min(920.) } else { width - 160. };
+    let columns = if room >= 960. {
+        4
+    } else if room >= 700. {
+        3
+    } else {
+        2
+    };
     let mut shown = 0usize;
     for (group, tools) in TOOL_GROUPS {
-        let mut cards = div().grid().grid_cols(4).gap_3();
+        let mut cards = div().grid().grid_cols(columns).gap_3();
         let mut count = 0;
         for &(id, ic, name, blurb) in tools.iter() {
             let Some(info) = all.iter().find(|c| c.id.as_ref() == id) else { continue };

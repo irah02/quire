@@ -435,6 +435,9 @@ pub(crate) fn page_at_point_fast(layout: &Layout, x: f32, y: f32) -> Option<usiz
 enum DragMode {
     None,
     Select,
+    /// A press on blank space with the Select tool: dragging from it selects
+    /// from the nearest glyph ([`BLANK_ANCHOR`]), as Acrobat does.
+    SelectFromBlank,
     Word,
     Line,
     Pan,
@@ -504,6 +507,13 @@ pub fn focus_page(window: &mut Window, cx: &mut ripplet::gpui::App) {
 
 fn drag_mode() -> DragMode {
     DRAG_MODE.with(|d| *d.borrow())
+}
+
+thread_local! {
+    /// [`DragMode::SelectFromBlank`]: the glyph nearest the press, and where
+    /// the press was (content coordinates).
+    static BLANK_ANCHOR: std::cell::Cell<Option<(selection::GlyphPos, (f32, f32))>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn set_drag_mode(mode: DragMode) {
@@ -788,6 +798,7 @@ pub fn layout_changed(doc: Doc) {
 /// view, logical pixels) where it is.
 pub fn zoom_to(doc: Doc, zoom: f32, anchor: Option<(f32, f32)>) {
     let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    crate::pages::zoom_changed();
     let Some(old) = layout(doc) else {
         untrack(|| {
             doc.fit.set(Fit::Zoom(zoom));
@@ -1262,7 +1273,13 @@ fn render(
                 }
                 let Some(pos) = selection::glyph_box_at(doc, &l, &pages, content_pos.0, content_pos.1) else {
                     selection::clear(doc);
-                    set_drag_mode(DragMode::None);
+                    // A drag that starts in the margin or between lines still
+                    // selects, from the glyph nearest the press.
+                    let anchor = (tool_now == view::Tool::Select && e.click_count < 2)
+                        .then(|| selection::hit_test(doc, &l, &pages, content_pos.0, content_pos.1, true))
+                        .flatten();
+                    BLANK_ANCHOR.with(|a| a.set(anchor.map(|g| (g, content_pos))));
+                    set_drag_mode(if anchor.is_some() { DragMode::SelectFromBlank } else { DragMode::None });
                     return;
                 };
                 if e.click_count >= 3 {
@@ -1294,6 +1311,22 @@ fn render(
                         }
                     });
                     window.refresh();
+                }
+                DragMode::SelectFromBlank => {
+                    // Start selecting once the pointer has really moved.
+                    if let Some((anchor, start)) = BLANK_ANCHOR.with(|a| a.get())
+                        && (content_pos.0 - start.0).hypot(content_pos.1 - start.1) > 4.
+                    {
+                        BLANK_ANCHOR.with(|a| a.set(None));
+                        selection::set(doc, anchor, anchor);
+                        set_drag_mode(DragMode::Select);
+                        let pages = doc.pages.get_untracked();
+                        if let Some(pos) =
+                            selection::hit_test(doc, &l, &pages, content_pos.0, content_pos.1, true)
+                        {
+                            selection::extend_to(doc, pos);
+                        }
+                    }
                 }
                 DragMode::Select | DragMode::AnnotMarkup => {
                     let pages = doc.pages.get_untracked();
@@ -1455,6 +1488,13 @@ fn render(
         .size_full()
         .bg(backdrop)
         .on_scroll(on_scroll)
+        // Touchpad pinch zooms about the pinch's centre, like Ctrl+scroll.
+        .on_pinch(move |e: &ripplet::gpui::PinchEvent, _, _| {
+            let Some(l) = layout_of(id) else { return };
+            let origin = ORIGIN.with(|o| *o.borrow());
+            let anchor = (f32::from(e.position.x) - origin.0, f32::from(e.position.y) - origin.1);
+            zoom_to(doc, l.zoom * (1. + e.delta).max(0.05), Some(anchor));
+        })
         .on_drop(move |paths: &ripplet::gpui::ExternalPaths, _, _| {
             crate::home::open_dropped(paths.paths());
         })

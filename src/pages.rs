@@ -19,6 +19,12 @@
 //!
 //! A poller on the UI thread collects finished pages while any are pending
 //! and bumps [`tick`], which re-renders the views that painted fallbacks.
+//!
+//! While the zoom is changing ([`zoom_changed`]), pages that already have an
+//! image at another size keep showing it, and their exact size is requested
+//! only once the zoom has held still for [`SETTLE`]: rendering every
+//! in-between zoom would keep the render pool busy with images that are out
+//! of date before they arrive, and upload each of them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -95,6 +101,25 @@ impl Default for Cache {
             rendered: 0,
         }
     }
+}
+
+/// How long the zoom must hold still before pages render at its exact size.
+const SETTLE: Duration = Duration::from_millis(120);
+
+thread_local! {
+    static ZOOMED_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    static SETTLE_TIMER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Notes that a view's zoom just changed (see the module docs).
+pub fn zoom_changed() {
+    ZOOMED_AT.with(|z| z.set(Some(std::time::Instant::now())));
+}
+
+/// Whether the zoom changed less than [`SETTLE`] ago: how long is left.
+fn settling() -> Option<Duration> {
+    let at = ZOOMED_AT.with(|z| z.get())?;
+    SETTLE.checked_sub(at.elapsed()).filter(|left| !left.is_zero())
 }
 
 thread_local! {
@@ -210,6 +235,21 @@ fn best(key: &Key) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// Whether a whole-page image of `key`'s page exists at another size.
+fn has_stand_in(images: &mut ripplet::paint::AsyncImages<Key>, key: &Key) -> bool {
+    let probe = *key;
+    images
+        .get_or_nearest(key, |k| {
+            (k.doc == probe.doc
+                && k.page == probe.page
+                && k.look == probe.look
+                && k.rotation == probe.rotation
+                && k.tile.is_none())
+            .then_some(0u64)
+        })
+        .is_some()
+}
+
 /// A cached whole-page image at any zoom for a page being shown as tiles; a
 /// stand-in while the sharp tiles render, never requested itself. Marks it
 /// used this frame.
@@ -245,10 +285,32 @@ fn end_frame(window: &mut Window) {
         let mut c = c.borrow_mut();
         let c = &mut *c;
         let mut missing: HashMap<DocId, Vec<Key>> = HashMap::new();
+        let settle = settling();
+        let mut deferred = false;
         for key in c.images.finish(window) {
-            if !c.failed.contains(&key) {
-                missing.entry(DocId(key.doc)).or_default().push(key);
+            if c.failed.contains(&key) {
+                continue;
             }
+            // Mid-zoom, a page that has a stand-in waits for the zoom to settle.
+            if settle.is_some() && key.tile.is_none() && has_stand_in(&mut c.images, &key) {
+                deferred = true;
+                continue;
+            }
+            missing.entry(DocId(key.doc)).or_default().push(key);
+        }
+        if deferred
+            && let Some(left) = settle
+            && !SETTLE_TIMER.with(|t| t.replace(true))
+        {
+            // Look again once the zoom has settled.
+            spawn_local(async move {
+                ripplet::sleep(left + Duration::from_millis(5)).await;
+                SETTLE_TIMER.with(|t| t.set(false));
+                if let Some(tick) = TICK.with(|t| t.get()) {
+                    tick.update(|n| *n += 1);
+                }
+            })
+            .detach();
         }
         // Documents with nothing missing keep nothing queued.
         let idle: Vec<DocId> = c.queued.keys().filter(|d| !missing.contains_key(d)).copied().collect();

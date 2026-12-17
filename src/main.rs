@@ -76,6 +76,7 @@ use ripplet::ui::{Theme, icon_button};
 use crate::view::use_theme;
 
 fn main() {
+    bench::launched();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
     let files: Arc<Vec<PathBuf>> =

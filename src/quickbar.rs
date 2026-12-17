@@ -149,12 +149,32 @@ fn action(id: &'static str, ic: Icon, tip: &'static str, cmd: &'static str) -> i
 fn text_bar() -> Div {
     div().child(
         shell("quick-text-bar")
-            .child(action("quick-highlight", Icon::Highlighter, "Highlight", "selection.highlight"))
-            .child(action("quick-underline", Icon::Underline, "Underline", "selection.underline"))
-            .child(action("quick-strikeout", Icon::Strikethrough, "Strike out", "selection.strikeout"))
+            .child(action(
+                "quick-highlight",
+                Icon::Highlighter,
+                "Highlight (Ctrl+Alt+H)",
+                "selection.highlight",
+            ))
+            .child(action(
+                "quick-underline",
+                Icon::Underline,
+                "Underline (Ctrl+Alt+U)",
+                "selection.underline",
+            ))
+            .child(action(
+                "quick-strikeout",
+                Icon::Strikethrough,
+                "Strike out (Ctrl+Alt+S)",
+                "selection.strikeout",
+            ))
             .child(action("quick-squiggly", Icon::LineSquiggle, "Squiggly underline", "selection.squiggly"))
             .child(divider())
-            .child(action("quick-comment", Icon::MessageSquare, "Highlight and comment", "selection.comment"))
+            .child(action(
+                "quick-comment",
+                Icon::MessageSquare,
+                "Highlight and comment (Ctrl+Alt+M)",
+                "selection.comment",
+            ))
             .child(action("quick-copy", Icon::Copy, "Copy", "edit.copy"))
             .child(action("quick-redact", Icon::EyeOff, "Mark for redaction", "redact.mark-selection"))
             .child(action("quick-search", Icon::Search, "Find in document", "find.selection")),
@@ -229,24 +249,27 @@ pub fn register_commands(ws: Workspace) {
             d.read_only.get().is_none() && d.selection.get().is_some_and(|s| s.anchor != s.head)
         })
     };
-    for (id, title, tool) in [
-        ("selection.highlight", "Highlight Selection", AnnotTool::Highlight),
-        ("selection.underline", "Underline Selection", AnnotTool::Underline),
-        ("selection.strikeout", "Strike Out Selection", AnnotTool::StrikeOut),
-        ("selection.squiggly", "Squiggly Underline Selection", AnnotTool::Squiggly),
+    for (id, title, tool, keys) in [
+        ("selection.highlight", "Highlight Selection", AnnotTool::Highlight, Some("mod-alt-h")),
+        ("selection.underline", "Underline Selection", AnnotTool::Underline, Some("mod-alt-u")),
+        ("selection.strikeout", "Strike Out Selection", AnnotTool::StrikeOut, Some("mod-alt-s")),
+        ("selection.squiggly", "Squiggly Underline Selection", AnnotTool::Squiggly, None),
     ] {
-        command::register(
-            Command::new(id, title)
-                .category("Comment")
-                .description("Mark the selected text, without changing the tool")
-                .enabled_when(has_text)
-                .run_with(move |_| mark(ws, tool)),
-        );
+        let mut command = Command::new(id, title)
+            .category("Comment")
+            .description("Mark the selected text, without changing the tool")
+            .enabled_when(has_text)
+            .run_with(move |_| mark(ws, tool));
+        if let Some(keys) = keys {
+            command = command.keys(keys);
+        }
+        command::register(command);
     }
     command::register(
         Command::new("selection.comment", "Comment on Selection")
             .category("Comment")
             .description("Highlight the selected text and write a comment on it")
+            .keys("mod-alt-m")
             .enabled_when(has_text)
             .run_with(move |_| {
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;

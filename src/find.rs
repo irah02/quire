@@ -406,6 +406,20 @@ fn reveal_match(doc: Doc, m: &FindMatch) {
     }
 }
 
+/// The current find matches for `doc`, when the find state belongs to it and
+/// still matches the current query and document state.
+pub fn current_matches(doc: Doc) -> Vec<FindMatch> {
+    let ui = ui();
+    if ui.doc.get_untracked() != Some(doc.id) {
+        return Vec::new();
+    }
+    let key = current_key(doc);
+    if SEARCH.with(|s| s.borrow().matches_key.as_ref() != Some(&key)) {
+        return Vec::new();
+    }
+    ui.matches.get_untracked().as_ref().clone()
+}
+
 /// Runs a search to completion on the UI thread (extracting synchronously when
 /// needed), updating highlights and selecting the first match.
 pub fn search_sync(

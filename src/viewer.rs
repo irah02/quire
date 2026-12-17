@@ -384,6 +384,7 @@ enum DragMode {
     Pan,
     AnnotMarkup,
     AnnotDraw,
+    RedactMark,
 }
 
 thread_local! {
@@ -690,6 +691,27 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::Redact {
+                    if let Some(reason) = doc.read_only.get_untracked() {
+                        toast::error(reason);
+                        set_drag_mode(DragMode::None);
+                        return;
+                    }
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    crate::redact::draft_start(doc, page, view_pt);
+                    set_drag_mode(DragMode::RedactMark);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::Comment {
                     if let Some(reason) = doc.read_only.get_untracked() {
                         toast::error(reason);
@@ -801,6 +823,11 @@ fn render(
                     annot::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
                     window.refresh();
                 }
+                DragMode::RedactMark => {
+                    let pages = doc.pages.get_untracked();
+                    crate::redact::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -815,6 +842,11 @@ fn render(
                     }
                 } else if mode == DragMode::AnnotDraw
                     && let Err(err) = annot::draft_finish(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::RedactMark
+                    && let Err(err) = crate::redact::draft_finish(doc)
                 {
                     toast::error(err);
                 }
@@ -967,6 +999,8 @@ fn render(
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
         root = root.child(annot::toolbar(doc));
+    } else if tool == view::Tool::Redact {
+        root = root.child(crate::redact::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1008,6 +1042,10 @@ fn update_cursor(
     }
     let cx = mx - origin.0 + scroll.0;
     let cy = my - origin.1 + scroll.1;
+    if tool == view::Tool::Redact {
+        window.set_window_cursor_style(CursorStyle::Crosshair);
+        return;
+    }
     if tool == view::Tool::Comment {
         let active = annot::active_tool();
         let style = if active.markup_kind().is_some() && selection::over_text(doc, layout, pages, cx, cy) {
@@ -1109,7 +1147,9 @@ fn paint_pages(
                 selected_annot,
                 accent,
             );
+            crate::redact::paint_marks(window, i, painted, layout.zoom, layout.rotation, info, annotations);
             annot::paint_draft(window, doc, i, painted, layout.zoom, layout.rotation, info);
+            crate::redact::paint_draft(window, doc, i, painted, layout.zoom, layout.rotation, info);
             crate::forms::paint_fields(
                 window,
                 i,

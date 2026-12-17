@@ -61,6 +61,8 @@ pub enum Tool {
     /// The commenting tools: the toolbar appears above the page view and
     /// drags/clicks place annotations.
     Comment,
+    /// The Redact tool: dragging marks rectangular areas for redaction.
+    Redact,
 }
 
 impl Tool {
@@ -70,6 +72,7 @@ impl Tool {
             Tool::Select => "select",
             Tool::Hand => "hand",
             Tool::Comment => "comment",
+            Tool::Redact => "redact",
         }
     }
 }

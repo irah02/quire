@@ -12,8 +12,11 @@ use crate::annot;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::find;
 use crate::forms;
+use crate::optimize;
 use crate::organize;
 use crate::properties;
+use crate::redact;
+use crate::sanitize;
 use crate::security;
 use crate::selection;
 use crate::sidebar::{self, Sidebar};
@@ -1277,6 +1280,12 @@ pub fn register(ws: Workspace, side: Sidebar) {
 
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);
+
+    // ---- Redaction, sanitize, print and optimize --------------------------
+    redact::register_commands(ws);
+    sanitize::register_commands(ws);
+    crate::print::register_commands(ws);
+    optimize::register_commands(ws);
 }
 
 /// Parses an optional rectangle argument `[x0, y0, x1, y1]`.

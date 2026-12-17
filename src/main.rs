@@ -19,11 +19,15 @@ mod doc;
 mod files;
 mod find;
 mod forms;
+mod optimize;
 mod organize;
 mod pages;
+mod print;
 mod properties;
 mod recovery;
+mod redact;
 mod safety;
+mod sanitize;
 mod security;
 mod selection;
 mod sidebar;
@@ -97,6 +101,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         properties::watch_active(ws);
         annot::init();
         annot::watch_active(ws);
+        redact::init();
+        sanitize::init();
+        print::init();
         forms::init();
         forms::bind_keys(cx);
         security::init(ws);
@@ -142,6 +149,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
                 .child(annot::dialog())
+                .child(redact::dialog())
+                .child(sanitize::dialog())
+                .child(print::dialog())
                 .child(security::dialog())
                 .child(command_palette())
                 .child(pages::finish())
@@ -175,7 +185,11 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
         "file.save",
         "file.save-as",
         "-",
+        "file.print",
+        "-",
         "document.properties",
+        "document.sanitize",
+        "document.optimize",
         "-",
         "file.split",
         "-",
@@ -215,6 +229,7 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "view.select-tool",
                 "view.hand-tool",
                 "tool.comment",
+                "tool.redact",
                 "-",
                 "view.rotate-cw",
                 "view.rotate-ccw",
@@ -265,6 +280,18 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
                 "-",
                 "annot.edit",
                 "annot.delete",
+            ]),
+        ),
+        AppMenu::new(
+            "Redact",
+            items(&[
+                "tool.redact",
+                "-",
+                "redact.mark-selection",
+                "redact.mark-matches",
+                "-",
+                "redact.apply",
+                "redact.clear",
             ]),
         ),
         AppMenu::new(
@@ -547,6 +574,13 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
             "Hand tool (H)",
             active_tool == view::Tool::Hand,
             "view.hand-tool",
+        ))
+        .child(tool(
+            "status-redact-tool",
+            Icon::Eraser,
+            "Redact tool",
+            active_tool == view::Tool::Redact,
+            "tool.redact",
         ))
         .child(div().w(px(1.)).h(px(16.)).bg(t.border))
         .child(tool(

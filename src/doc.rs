@@ -16,6 +16,8 @@ use pdfcraft_render::OpenError;
 use ripplet::Root;
 use ripplet::prelude::*;
 
+use crate::attachments::AttachmentInfo;
+use crate::layers::{LayerInfo, LayerRowInfo};
 use crate::properties::{AdvancedInfo, DescriptionInfo, FontEntry};
 use crate::security::SecurityInfo;
 
@@ -193,12 +195,22 @@ pub struct Doc {
     pub go_to: Signal<Option<usize>>,
     /// The selected text, as reading-order anchor and head glyph positions.
     pub selection: Signal<Option<crate::selection::Selection>>,
+    /// A rectangular (column) text selection on one page, if any.
+    pub column: Signal<Option<crate::selection::ColumnSelection>>,
     /// Comments and annotations mirrored from the engine, by page and index.
     pub annotations: Signal<Arc<Vec<crate::annot::AnnotInfo>>>,
     /// AcroForm fields mirrored from the engine.
     pub forms: Signal<Arc<Vec<crate::forms::FormFieldInfo>>>,
+    /// Optional content groups (layers) mirrored from the engine.
+    pub layers: Signal<Arc<Vec<LayerInfo>>>,
+    /// The Layers panel's rows: the document's `/Order` tree plus any unlisted layers.
+    pub layer_order: Signal<Arc<Vec<LayerRowInfo>>>,
+    /// Embedded files and file-attachment annotations mirrored from the engine.
+    pub attachments: Signal<Arc<Vec<AttachmentInfo>>>,
     /// The selected annotation, as (0-based page, `/Annots` index).
     pub selected_annot: Signal<Option<(usize, usize)>>,
+    /// Signature fields and their validation results mirrored from the engine.
+    pub signatures: Signal<Arc<Vec<crate::sign::SignatureEntry>>>,
 }
 
 impl Doc {
@@ -269,9 +281,14 @@ impl Doc {
             organize: signal(false),
             go_to: signal(None),
             selection: signal(None),
+            column: signal(None),
             annotations: signal(Arc::new(Vec::new())),
             forms: signal(Arc::new(Vec::new())),
+            layers: signal(Arc::new(Vec::new())),
+            layer_order: signal(Arc::new(Vec::new())),
+            attachments: signal(Arc::new(Vec::new())),
             selected_annot: signal(None),
+            signatures: signal(Arc::new(Vec::new())),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
         doc.sync();
@@ -330,6 +347,9 @@ impl Doc {
             let read_only = read_only_reason(d);
             let annotations = crate::annot::snapshot(d);
             let forms = crate::forms::snapshot(d);
+            let (layers, layer_order) = crate::layers::snapshot(d);
+            let attachments = crate::attachments::snapshot(d);
+            let signatures = crate::sign::snapshot(d);
             Snapshot {
                 pages,
                 outline: bookmarks(&d.info.outline),
@@ -341,10 +361,14 @@ impl Doc {
                 dirty: d.dirty,
                 undo: d.can_undo().map(str::to_string),
                 redo: d.can_redo().map(str::to_string),
-                look: Arc::as_ptr(&d.display) as usize,
+                look: look_value(d),
                 read_only,
                 annotations,
                 forms,
+                layers,
+                layer_order,
+                attachments,
+                signatures,
             }
         }) else {
             return;
@@ -364,9 +388,14 @@ impl Doc {
         set_if_changed(self.read_only, state.read_only);
         set_if_changed(self.annotations, Arc::new(state.annotations));
         set_if_changed(self.forms, Arc::new(state.forms));
+        set_if_changed(self.layers, Arc::new(state.layers));
+        set_if_changed(self.layer_order, Arc::new(state.layer_order));
+        set_if_changed(self.attachments, Arc::new(state.attachments));
+        set_if_changed(self.signatures, Arc::new(state.signatures));
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
+            crate::edit_text::on_document_changed(*self);
         }
         // Keep page references inside the (possibly shorter) document.
         let count = self.pages.with_untracked(|p| p.len());
@@ -381,6 +410,9 @@ impl Doc {
             && (selection.anchor.page >= count || selection.head.page >= count)
         {
             crate::selection::clear(*self);
+        }
+        if self.column.with_untracked(|c| c.as_ref().is_some_and(|c| c.page >= count)) {
+            self.column.set(None);
         }
         if let Some((page, index)) = self.selected_annot.get_untracked() {
             let still = self
@@ -430,6 +462,16 @@ impl Doc {
         result
     }
 
+    /// Reverts to the last saved version (or the file as opened), clearing
+    /// the undo history. Not available for a document with no engine editor
+    /// (such as a restricted one).
+    pub fn revert(&self) -> Result<(), String> {
+        let result = with_session(|s| s.revert(self.id)).map_err(|e| e.to_string());
+        self.selected_annot.set(None);
+        self.sync();
+        result
+    }
+
     /// Saves to `path` (its current file when `None`). An ordinary save
     /// appends the edits to the original bytes, which stay untouched.
     pub fn save(&self, path: Option<&Path>) -> Result<PathBuf, String> {
@@ -453,6 +495,20 @@ impl Doc {
         Ok(path)
     }
 
+    /// Saves engine-signed bytes to `path` and records the signed document:
+    /// like a save, with the edit history cleared (signing can't be undone).
+    pub fn mark_signed(&self, bytes: Arc<Vec<u8>>, path: &Path) -> Result<(), String> {
+        with_session(|s| s.mark_signed(self.id, bytes, Some(path.display().to_string())))
+            .map_err(|e| e.to_string())?;
+        self.path.set(Some(path.to_path_buf()));
+        if let Some(name) = path.file_name() {
+            self.name.set(name.to_string_lossy().into_owned());
+        }
+        self.sync();
+        crate::recovery::forget(self.id);
+        Ok(())
+    }
+
     /// Closes the document and frees its signals.
     pub fn close(&self) {
         crate::recovery::forget(self.id);
@@ -462,6 +518,13 @@ impl Doc {
         crate::text::forget(self.id);
         crate::annot::forget(self.id);
         crate::forms::forget(self.id);
+        crate::edit_text::forget(self.id);
+        crate::measure::forget(self.id);
+        crate::ocr::forget(self.id);
+        crate::a11y::forget(self.id);
+        crate::scripts::forget(self.id);
+        crate::sign::forget(self.id);
+        crate::viewer::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
@@ -490,6 +553,26 @@ struct Snapshot {
     read_only: Option<String>,
     annotations: Vec<crate::annot::AnnotInfo>,
     forms: Vec<crate::forms::FormFieldInfo>,
+    layers: Vec<LayerInfo>,
+    layer_order: Vec<LayerRowInfo>,
+    attachments: Vec<AttachmentInfo>,
+    signatures: Vec<crate::sign::SignatureEntry>,
+}
+
+/// The cache identity of what the pages currently look like: the displayed
+/// bytes' pointer, mixed with each layer's visibility so toggling a layer
+/// invalidates cached rasters and text even though the file bytes are the same.
+fn look_value(doc: &Document) -> usize {
+    let mut look = Arc::as_ptr(&doc.display) as usize;
+    if doc.comments_hidden() {
+        look = look.wrapping_mul(0x9e37_79b9usize).wrapping_add(1);
+    }
+    for layer in &doc.info.layers {
+        look = look
+            .wrapping_mul(0x9e37_79b9usize)
+            .wrapping_add(usize::from(layer.visible) | ((layer.id.0 as usize) << 1));
+    }
+    look
 }
 
 /// Why editing the document is refused, if it is: either the structure could
@@ -587,6 +670,112 @@ pub fn resolve_page(pages: &[PageInfo], current: usize, spec: &serde_json::Value
             Err(format!("No page is labelled \"{raw}\""))
         }
         _ => Err("page must be a number or a label string".to_string()),
+    }
+}
+
+/// A snapshot of the bytes and settings to render a document's pages outside the UI thread.
+/// Uses the displayed bytes (what the page view shows).
+pub fn render_source(id: DocId) -> Option<(Arc<Vec<u8>>, pdfcraft_render::RenderConfig)> {
+    with_session(|s| {
+        let doc = s.get(id)?;
+        let bytes = doc.display.clone();
+        let config = s.render_config(id)?;
+        Some((bytes, config))
+    })
+}
+
+/// The working bytes and password to plan or search edits for a document off the UI thread.
+pub fn working_source(id: DocId) -> Option<(Arc<Vec<u8>>, Option<String>)> {
+    with_session(|s| {
+        let doc = s.get(id)?;
+        Some((doc.bytes.clone(), doc.password.clone()))
+    })
+}
+
+/// Parses a page range string: `all`, `even`, `odd`, comma-separated numbers,
+/// labels and inclusive ranges (`1-3, 5`), returning sorted, unique 0-based pages.
+pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
+    let n = pages.len();
+    if n == 0 {
+        return Err("The document has no pages".to_string());
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return Ok((0..n).collect());
+    }
+    if trimmed.eq_ignore_ascii_case("even") {
+        return Ok((0..n).filter(|&i| (i + 1) % 2 == 0).collect());
+    }
+    if trimmed.eq_ignore_ascii_case("odd") {
+        return Ok((0..n).filter(|&i| (i + 1) % 2 == 1).collect());
+    }
+    let resolve_end = |raw: &str| -> Result<usize, String> {
+        let raw = raw.trim();
+        if raw.eq_ignore_ascii_case("first") {
+            return Ok(1);
+        }
+        if raw.eq_ignore_ascii_case("last") {
+            return Ok(n);
+        }
+        if let Ok(number) = raw.parse::<usize>() {
+            if (1..=n).contains(&number) {
+                return Ok(number);
+            }
+            return Err(format!("The document has pages 1 to {n}"));
+        }
+        let value = serde_json::Value::String(raw.to_string());
+        Ok(resolve_page(pages, 0, &value)? + 1)
+    };
+    let mut out = Vec::new();
+    for token in trimmed.split([',', ';']) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((from, to)) = token.split_once('-') {
+            if from.trim().is_empty() || to.trim().is_empty() {
+                return Err(format!("Invalid page range `{token}`"));
+            }
+            let (from, to) = (resolve_end(from)?, resolve_end(to)?);
+            let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+            for page in lo..=hi {
+                out.push(page - 1);
+            }
+        } else {
+            out.push(resolve_end(token)? - 1);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    if out.is_empty() {
+        return Err("Select at least one page".to_string());
+    }
+    Ok(out)
+}
+
+/// Parses a page selection from automation JSON: a number, a page label string,
+/// a range string, or an array of numbers/labels, returning sorted unique pages.
+pub fn parse_page_selection(
+    pages: &[PageInfo],
+    current: usize,
+    value: &serde_json::Value,
+) -> Result<Vec<usize>, String> {
+    match value {
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(resolve_page(pages, current, item)?);
+            }
+            out.sort_unstable();
+            out.dedup();
+            if out.is_empty() {
+                return Err("Select at least one page".to_string());
+            }
+            Ok(out)
+        }
+        serde_json::Value::String(text) => parse_page_range_text(pages, text),
+        serde_json::Value::Number(_) => Ok(vec![resolve_page(pages, current, value)?]),
+        _ => Err("pages must be a page number, a range string or an array of pages".to_string()),
     }
 }
 

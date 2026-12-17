@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 
+use pdfcraft_engine::form_scripts::Actions;
 use pdfcraft_engine::{DocId, Document, Edit, FieldValue, FormFieldKind, field_flags};
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::gpui::{Bounds, Hsla, KeyBinding, Pixels, Window, fill, point, px, size};
@@ -91,6 +92,10 @@ pub struct FormWidgetInfo {
     pub tab: usize,
     pub hidden: bool,
     pub read_only: bool,
+    /// Rotation in degrees counterclockwise (`/MK /R`).
+    pub rotation: i64,
+    /// Push buttons: the widget's normal caption (`/MK /CA`).
+    pub caption: Option<String>,
     /// Check boxes and radio buttons: whether this widget is currently on.
     pub checked: bool,
 }
@@ -109,6 +114,7 @@ pub struct FormFieldInfo {
     /// display texts for choice fields).
     pub display_value: String,
     pub read_only: bool,
+    pub required: bool,
     pub multiline: bool,
     pub password: bool,
     pub editable_combo: bool,
@@ -122,6 +128,14 @@ pub struct FormFieldInfo {
     pub picked: Vec<usize>,
     pub tooltip: Option<String>,
     pub caption: Option<String>,
+    /// The field's `/Ff` flags.
+    pub flags: u32,
+    /// Alignment (`/Q`): 0 left, 1 centre, 2 right.
+    pub quadding: i64,
+    /// Text fields: the maximum character count, when limited.
+    pub max_len: Option<usize>,
+    /// The field's format, validate and calculate actions as read from the engine.
+    pub actions: Actions,
     pub widgets: Vec<FormWidgetInfo>,
 }
 
@@ -148,6 +162,7 @@ impl FormFieldInfo {
             "values": self.value,
             "default": self.default,
             "read_only": self.read_only,
+            "required": self.required,
             "page": pages.first().copied(),
             "pages": pages,
             "widgets": self.widgets.len(),
@@ -155,6 +170,9 @@ impl FormFieldInfo {
         if let Some(map) = value.as_object_mut() {
             if self.multiline {
                 map.insert("multiline".into(), json!(true));
+            }
+            if let Some(limit) = self.max_len {
+                map.insert("max_length".into(), json!(limit));
             }
             if self.password {
                 map.insert("password".into(), json!(true));
@@ -211,6 +229,8 @@ pub fn snapshot(doc: &Document) -> Vec<FormFieldInfo> {
                     tab: w.tab,
                     hidden: w.hidden,
                     read_only: w.read_only,
+                    rotation: w.rotation,
+                    caption: w.caption.clone(),
                     checked: f.widget_on(i),
                 })
                 .collect();
@@ -241,6 +261,7 @@ pub fn snapshot(doc: &Document) -> Vec<FormFieldInfo> {
                 default: f.default.clone(),
                 display_value,
                 read_only: f.read_only(),
+                required: f.has(field_flags::REQUIRED),
                 multiline: f.has(field_flags::MULTILINE),
                 password: f.has(field_flags::PASSWORD),
                 editable_combo: kind == FormKind::Combo && f.has(field_flags::EDIT),
@@ -251,6 +272,10 @@ pub fn snapshot(doc: &Document) -> Vec<FormFieldInfo> {
                 picked: f.picked_in_order(),
                 tooltip: f.tooltip.clone(),
                 caption: f.widgets.iter().find_map(|w| w.caption.clone()),
+                flags: f.flags,
+                quadding: f.quadding,
+                max_len: f.max_len,
+                actions: f.actions.clone(),
                 widgets,
             }
         })
@@ -383,6 +408,7 @@ pub fn forget(doc: DocId) {
         ui.draft.set(String::new());
         ui.dropdown_open.set(false);
     }
+    crate::forms_author::forget(doc);
 }
 
 // ===========================================================================
@@ -529,6 +555,11 @@ fn commit_draft(doc: Doc) -> Result<bool, String> {
         ui.draft.set_if_changed(draft_text(field));
     }
     Ok(true)
+}
+
+/// Clears any focused form widget without committing an open draft.
+pub(crate) fn blur(doc: Doc) {
+    clear_focus(doc);
 }
 
 /// Clears the form focus when it belongs to `doc`, without committing.
@@ -926,6 +957,9 @@ fn click_field(
     window: &mut Window,
     cx: &mut ripplet::gpui::App,
 ) -> Result<(), String> {
+    if crate::forms_author::select_from_panel(doc, field_index, window, cx) {
+        return Ok(());
+    }
     let fields = doc.forms.get_untracked();
     let field = fields.get(field_index).ok_or_else(|| "The form field no longer exists".to_string())?;
     let current = doc.current.get_untracked();
@@ -1337,16 +1371,9 @@ fn command_set(doc: Doc, name: &str, value: &Value) -> CommandResult {
 }
 
 /// The `form.reset` command body.
-fn command_reset(doc: Doc, names: Option<Vec<String>>) -> CommandResult {
+pub(crate) fn command_reset(doc: Doc, names: Option<Vec<String>>) -> CommandResult {
     doc.apply(Edit::ResetForm { names: names.clone() })?;
-    let ui = ui();
-    if ui.focus.get_untracked().is_some_and(|f| f.doc == doc.id) {
-        batch(|| {
-            ui.focus.set(None);
-            ui.draft.set(String::new());
-            ui.dropdown_open.set(false);
-        });
-    }
+    blur(doc);
     let fields = doc.forms.get_untracked();
     Ok(json!({
         "reset": true,

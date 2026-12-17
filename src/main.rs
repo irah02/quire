@@ -13,34 +13,55 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 
+mod a11y;
+mod actions;
 mod annot;
+mod attachments;
 mod bench;
+mod bookmarks;
 mod commands;
+mod compare;
+mod content;
 mod create;
 mod doc;
+mod edit_text;
 mod export;
 mod files;
 mod fillsign;
 mod find;
 mod forms;
+mod forms_author;
+mod help;
 mod home;
 mod jobs;
+mod layers;
+mod marks;
+mod measure;
 mod menubar;
+mod ocr;
 mod optimize;
 mod organize;
+mod pageops;
 mod pages;
+mod prepress;
 mod print;
 mod properties;
 mod recovery;
 mod redact;
 mod safety;
 mod sanitize;
+mod scripts;
+mod search;
 mod security;
 mod selection;
 mod sidebar;
+mod sign;
+mod snapshot;
+mod standards;
 mod text;
 mod view;
 mod viewer;
+mod wordcount;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,31 +118,59 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             view::apply_two_paged();
         }
         viewer::init(cx);
+        let side = sidebar::Sidebar::new();
         pages::init();
         find::init();
         organize::init();
+        pageops::init();
         files::init();
         jobs::init();
+        marks::init(ws);
+        measure::init_with_workspace(ws);
+        compare::init(ws);
+        ocr::init(ws);
+        ocr::watch_active(ws);
+        content::init();
+        content::watch_active(ws);
+        snapshot::init();
+        snapshot::watch_active(ws);
+        search::init(ws);
         create::init(ws);
         export::init();
+        optimize::init();
         recovery::init();
         safety::init(cx);
         properties::init();
         properties::watch_active(ws);
         annot::init();
+        bookmarks::init();
         annot::watch_active(ws);
         fillsign::init();
         fillsign::watch_active(ws);
+        sign::init();
+        sign::watch_active(ws);
+        edit_text::init();
+        edit_text::watch_active(ws);
         redact::init();
         sanitize::init();
         print::init();
         forms::init();
+        forms_author::init();
         forms::bind_keys(cx);
         security::init(ws);
         security::watch_active(ws);
         home::init();
+        a11y::init(ws, side);
+        a11y::watch_active(ws);
+        prepress::init(ws);
+        prepress::watch_active(ws);
+        standards::init(ws);
+        standards::watch_active(ws);
+        actions::init(ws);
+        scripts::init(ws);
+        scripts::watch_active(ws);
+        help::init();
         find::bind_keys(cx);
-        let side = sidebar::Sidebar::new();
         commands::register(ws, side);
         commands::open_paths(ws, files.iter().cloned());
         menubar::install(cx, ws);
@@ -168,13 +217,18 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 root = root.child(cached_bar(32., move || status_bar(ws)));
             }
             root.child(organize::dialog())
+                .child(pageops::dialogs())
+                .child(view::dialogs())
                 .child(files::dialog())
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
+                .child(forms_author::dialogs(ws))
                 .child(annot::dialog())
+                .child(bookmarks::dialogs())
                 .child(fillsign::dialog())
-                .child(redact::dialog())
+                .child(sign::dialogs())
+                .child(redact::dialog(ws))
                 .child(sanitize::dialog())
                 .child(print::dialog())
                 .child(security::dialog())
@@ -182,7 +236,20 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .children(home::dialogs(ws))
                 .child(create::dialogs())
                 .child(export::dialogs(ws))
+                .child(optimize::dialogs(ws))
+                .child(marks::dialogs())
+                .child(content::dialogs())
+                .child(search::dialogs(ws))
                 .child(jobs::dialog())
+                .child(measure::dialog())
+                .child(compare::dialogs())
+                .child(ocr::dialogs())
+                .child(a11y::dialogs())
+                .child(prepress::dialogs())
+                .child(standards::dialog())
+                .child(actions::dialogs())
+                .child(scripts::dialogs())
+                .child(help::dialogs())
                 .child(command_palette())
                 .child(pages::finish())
         }
@@ -469,6 +536,13 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
         ("status-hand-tool", Icon::Hand, "Hand (H)", view::Tool::Hand, "view.hand-tool"),
         ("status-comment-tool", Icon::Highlighter, "Comment", view::Tool::Comment, "tool.comment"),
         ("status-sign-tool", Icon::Signature, "Fill & Sign", view::Tool::FillSign, "sign.fill.text"),
+        (
+            "status-edit-text-tool",
+            Icon::Type,
+            "Edit Text & Images (E)",
+            view::Tool::EditText,
+            "edit.edit_text",
+        ),
         ("status-redact-tool", Icon::Eraser, "Redact", view::Tool::Redact, "tool.redact"),
     ];
     let mut segmented = div()

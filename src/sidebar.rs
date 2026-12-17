@@ -1,5 +1,5 @@
-//! The left sidebar: an icon rail beside the Thumbnails, Outline and
-//! Properties panels.
+//! The left sidebar: an icon rail beside the Thumbnails, Outline, Comments,
+//! Layers, Attachments, Form Fields and Properties panels.
 //!
 //! Thumbnails are a virtual list painted through the shared page cache, so a
 //! thousand-page document only renders the rows in view. The open panel and
@@ -20,8 +20,13 @@ use crate::viewer;
 pub const THUMBNAILS: &str = "thumbnails";
 pub const OUTLINE: &str = "outline";
 pub const COMMENTS: &str = "comments";
+pub const LAYERS: &str = "layers";
+pub const ATTACHMENTS: &str = "attachments";
 pub const PROPERTIES: &str = "properties";
 pub const FIELDS: &str = "fields";
+pub const A11Y: &str = "accessibility";
+pub const TAGS: &str = "tags";
+pub const SIGNATURES: &str = "signatures";
 
 /// How wide a thumbnail is drawn, in logical pixels.
 const THUMB_W: f32 = 150.;
@@ -83,6 +88,15 @@ impl Sidebar {
             self.panel.set(Some(self.last.get_untracked().unwrap_or(THUMBNAILS)));
         }
     }
+
+    /// Resets the side panels to their defaults: thumbnails open at the
+    /// default width and thumbnail size.
+    pub fn reset(&self) {
+        self.panel.set(Some(THUMBNAILS));
+        self.last.set(Some(THUMBNAILS));
+        self.width.set(240.0);
+        self.thumb_size.set(100.0);
+    }
 }
 
 impl Default for Sidebar {
@@ -107,8 +121,13 @@ fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
         THUMBNAILS => Some(THUMBNAILS),
         OUTLINE => Some(OUTLINE),
         COMMENTS => Some(COMMENTS),
+        LAYERS => Some(LAYERS),
+        ATTACHMENTS => Some(ATTACHMENTS),
         PROPERTIES => Some(PROPERTIES),
         FIELDS => Some(FIELDS),
+        A11Y => Some(A11Y),
+        TAGS => Some(TAGS),
+        SIGNATURES => Some(SIGNATURES),
         _ => None,
     }
 }
@@ -162,7 +181,12 @@ fn rail(side: Sidebar) -> impl IntoElement {
         .child(button(THUMBNAILS, "Thumbnails", Icon::Images))
         .child(button(OUTLINE, "Outline", Icon::Bookmark))
         .child(button(COMMENTS, "Comments", Icon::MessageSquare))
+        .child(button(LAYERS, "Layers", Icon::Layers))
+        .child(button(ATTACHMENTS, "Attachments", Icon::Files))
         .child(button(FIELDS, "Form Fields", Icon::Clipboard))
+        .child(button(A11Y, "Accessibility Checker", Icon::ShieldCheck))
+        .child(button(TAGS, "Tags", Icon::FileText))
+        .child(button(SIGNATURES, "Signatures", Icon::Signature))
         .child(button(PROPERTIES, "Properties", Icon::Info))
 }
 
@@ -170,7 +194,12 @@ fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
     match name {
         OUTLINE => outline_panel(doc).into_any_element(),
         COMMENTS => crate::annot::comments_panel(doc).into_any_element(),
+        LAYERS => crate::layers::layers_panel(doc).into_any_element(),
+        ATTACHMENTS => crate::attachments::attachments_panel(doc).into_any_element(),
         FIELDS => crate::forms::fields_panel(doc).into_any_element(),
+        A11Y => crate::a11y::panel(doc).into_any_element(),
+        TAGS => crate::a11y::tags_panel(doc).into_any_element(),
+        SIGNATURES => crate::sign::panel(doc).into_any_element(),
         PROPERTIES => properties_panel(doc).into_any_element(),
         _ => thumbnails_panel(doc, side).into_any_element(),
     }
@@ -187,7 +216,12 @@ pub(crate) fn panel_frame(
     let title = match name {
         OUTLINE => "OUTLINE",
         COMMENTS => "COMMENTS",
+        LAYERS => "LAYERS",
+        ATTACHMENTS => "ATTACHMENTS",
         FIELDS => "FIELDS",
+        A11Y => "ACCESSIBILITY",
+        TAGS => "TAGS",
+        SIGNATURES => "SIGNATURES",
         PROPERTIES => "PROPERTIES",
         _ => "THUMBNAILS",
     };

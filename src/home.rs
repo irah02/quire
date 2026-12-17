@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ripplet::command::{self, Args, CommandInfo, CommandResult};
+use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{FontWeight, Role, Stateful};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
@@ -47,6 +48,8 @@ pub struct RecentEntry {
 #[derive(Clone, Copy)]
 struct State {
     recent: Signal<Vec<RecentEntry>>,
+    /// Folders pinned to the home screen, as absolute paths.
+    pinned: Signal<Vec<String>>,
     catalogue_open: Signal<bool>,
     query: Signal<String>,
     ask_open: Signal<bool>,
@@ -69,8 +72,10 @@ fn try_state() -> Option<State> {
 /// component setup, before opening any files.
 pub fn init() {
     let recent = persisted("recent_files", Vec::<RecentEntry>::new());
+    let pinned = persisted("pinned_folders", Vec::<String>::new());
     let state = State {
         recent,
+        pinned,
         catalogue_open: signal(false),
         query: signal(String::new()),
         ask_open: signal(false),
@@ -169,6 +174,91 @@ pub fn clear_recent() -> CommandResult {
     let cleared = recent_untracked().len();
     state().recent.set(Vec::new());
     Ok(json!({ "cleared": cleared }))
+}
+
+// ===========================================================================
+// Pinned folders
+// ===========================================================================
+
+/// The folders pinned to the home screen.
+pub fn pinned_folders() -> Vec<String> {
+    state().pinned.get()
+}
+
+fn pinned_untracked() -> Vec<String> {
+    state().pinned.get_untracked()
+}
+
+/// Adds a folder to the home screen's pinned folders.
+pub fn pin_folder(path: PathBuf) -> CommandResult {
+    let canonical = path.canonicalize().unwrap_or(path);
+    if !canonical.is_dir() {
+        return Err(format!("{} is not a folder", canonical.display()));
+    }
+    let display = canonical.display().to_string();
+    let name = canonical.file_name().map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
+    state().pinned.update(|list| {
+        if !list.contains(&display) {
+            list.push(display.clone());
+        }
+    });
+    Ok(json!({
+        "pinned": true,
+        "path": display,
+        "name": name,
+        "count": pinned_untracked().len(),
+    }))
+}
+
+/// The `file.pin_folder` command: pins `path`, asks for a folder, or adds
+/// the shown document's folder when called without arguments.
+pub fn pin_folder_command(ws: Workspace, args: &Args) -> CommandResult {
+    if let Some(path) = args.opt::<String>("path")? {
+        return pin_folder(PathBuf::from(path));
+    }
+    if let Some(path) = args.opt::<String>("folder")? {
+        return pin_folder(PathBuf::from(path));
+    }
+    if let Some(doc) = ws.doc()
+        && let Some(parent) = doc.path.get_untracked().and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        return pin_folder(parent);
+    }
+    if command::from_automation() {
+        return Err("Pass path to pin a folder from automation".to_string());
+    }
+    spawn_local(async move {
+        if let Some(paths) = dialogs::open(OpenDialog::directories().prompt("Pin Folder")).await
+            && let Some(path) = paths.first()
+            && let Err(error) = pin_folder(path.clone())
+        {
+            toast::error(error);
+        }
+    })
+    .detach();
+    Ok(json!({ "prompted": true }))
+}
+
+/// Removes a folder from the pinned folders by its path or 0-based position.
+pub fn unpin_folder_command(args: &Args) -> CommandResult {
+    let list = pinned_untracked();
+    if let Some(path) = args.opt::<String>("path")? {
+        let before = list.len();
+        state().pinned.update(|l| l.retain(|p| p != &path));
+        if pinned_untracked().len() == before {
+            return Err(format!("{path} is not pinned"));
+        }
+        return Ok(json!({ "unpinned": true, "path": path, "count": pinned_untracked().len() }));
+    }
+    let index: i64 = args.get("index")?;
+    let index = parse_index(index, list.len())?;
+    let removed = list[index].clone();
+    state().pinned.update(|l| {
+        if index < l.len() {
+            l.remove(index);
+        }
+    });
+    Ok(json!({ "unpinned": true, "path": removed, "remaining": pinned_untracked().len() }))
 }
 
 /// Opens the All Tools catalogue panel.
@@ -287,6 +377,7 @@ pub fn screen(ws: Workspace) -> Component {
                         .flex_col()
                         .gap(px(28.))
                         .child(hero())
+                        .child(pinned_section())
                         .when(has_recent(), |d| d.child(recent_section()))
                         .child(catalogue_section(ws)),
                 )
@@ -383,6 +474,106 @@ fn empty_state(
         .child(div().text_color(t.muted).child(icon(ic).size(px(28.))))
         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text).child(title))
         .child(div().text_size(t.scaled(12.)).text_color(t.muted).text_center().child(detail))
+}
+
+fn pinned_section() -> impl IntoElement {
+    let t = use_theme();
+    let folders = pinned_folders();
+    let pin = button("home-pin-folder", "Pin folder…", Variant::Ghost)
+        .h(t.scaled(26.))
+        .px_2()
+        .text_size(t.scaled(12.))
+        .tooltip(tooltip("Pin a folder to the home screen"))
+        .on_click(|_, _, _| command::trigger("file.pin_folder", Args::new()))
+        .into_any_element();
+    let mut section =
+        div().id("home-pinned").debug_selector(|| "home-pinned".into()).flex().flex_col().gap_3().child(
+            section_heading(
+                Icon::Folder,
+                "Pinned folders",
+                "Jump straight to folders you use often.",
+                Some(pin),
+            ),
+        );
+    if folders.is_empty() {
+        section = section.child(empty_state(
+            Icon::FolderPlus,
+            "No pinned folders yet",
+            "Pin a folder to open it in your file manager from here.",
+        ));
+    } else {
+        section = section.child(
+            div()
+                .id("home-pinned-list")
+                .debug_selector(|| "home-pinned-list".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(folders.into_iter().enumerate().map(|(i, path)| pinned_row(path, i))),
+        );
+    }
+    section
+}
+
+fn pinned_row(path: String, index: usize) -> impl IntoElement {
+    let t = use_theme();
+    let missing = !Path::new(&path).is_dir();
+    let label =
+        Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    let selector = format!("pinned-{index}");
+    let remove_selector = format!("pinned-remove-{index}");
+    let reveal_path = path.clone();
+    div()
+        .id(("home-pinned-row", index))
+        .debug_selector(move || selector.clone())
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.border)
+        .when(!missing, |d| {
+            d.cursor_pointer().hover(move |s| s.border_color(t.accent.opacity(0.6))).on_click(
+                move |_, _, _| {
+                    let args = Args::new().with("path", reveal_path.clone());
+                    command::trigger("file.reveal", args);
+                },
+            )
+        })
+        .when(missing, |d| d.opacity(0.6))
+        .child(div().text_color(t.accent).child(icon(Icon::Folder).size(px(18.))))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(format!("{label}{}", if missing { " (missing)" } else { "" })),
+                )
+                .child(div().text_size(t.scaled(11.)).text_color(t.muted).truncate().child(path.clone())),
+        )
+        .child(
+            icon_button(
+                SharedString::from(format!("home-pinned-remove-{index}")),
+                Icon::X,
+                "Unpin folder",
+                false,
+            )
+            .debug_selector(move || remove_selector.clone())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let args = Args::new().with("path", path.clone());
+                command::trigger("file.unpin_folder", args);
+            }),
+        )
 }
 
 fn recent_section() -> impl IntoElement {
@@ -592,7 +783,55 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
 /// A tool card: command id, icon, card name and what it is for.
 type ToolCard = (&'static str, Icon, &'static str, &'static str);
 
+/// The order of command categories where commands are listed by category
+/// (the shortcuts help).
+const CATEGORY_ORDER: &[&str] = &[
+    "File",
+    "Edit",
+    "View",
+    "Go",
+    "Pages",
+    "Document",
+    "Comment",
+    "Sign",
+    "Protect",
+    "Find",
+    "Forms",
+    "Redact",
+    "Scan & OCR",
+    "Measure",
+    "Text",
+    "Recovery",
+    "Accessibility",
+    "Prepress",
+    "Standards",
+    "Actions",
+    "JavaScript",
+    "Help",
+];
+
+/// The preferred position of a category, if it has one.
+pub fn category_order(category: &str) -> Option<usize> {
+    CATEGORY_ORDER.iter().position(|c| *c == category)
+}
+
 const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
+    (
+        "Edit",
+        &[
+            ("edit.edit_text", Icon::Type, "Edit Text & Images", "Change text and images in place"),
+            ("edit.text", Icon::Pen, "Add Text", "Type new text anywhere on a page"),
+            ("edit.image", Icon::Image, "Add Image", "Place a picture or logo on a page"),
+            ("edit.watermark", Icon::Stamp, "Watermark", "Stamp text or an image across pages"),
+            (
+                "edit.header_footer",
+                Icon::LayoutPanelLeft,
+                "Header & Footer",
+                "Page numbers, dates and titles",
+            ),
+            ("edit.link", Icon::Link, "Links", "Add, edit or remove links"),
+        ],
+    ),
     (
         "Organize",
         &[
@@ -600,6 +839,7 @@ const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
             ("file.combine", Icon::Merge, "Combine Files", "Merge several PDFs into one"),
             ("file.split", Icon::Split, "Split PDF", "Split into smaller files"),
             ("pages.extract", Icon::FileOutput, "Extract Pages", "Save chosen pages as a new PDF"),
+            ("doc.compare", Icon::ArrowLeftRight, "Compare Files", "See what changed between two versions"),
         ],
     ),
     (
@@ -608,15 +848,35 @@ const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
             ("tool.comment", Icon::Highlighter, "Comment", "Highlight, draw shapes and add notes"),
             ("find.show", Icon::Search, "Find Text", "Find text anywhere in the document"),
             ("tool.redact", Icon::Eraser, "Redact", "Permanently black out sensitive content"),
+            ("measure.scale", Icon::Ruler, "Measure", "Distances, perimeters and areas to scale"),
         ],
     ),
     (
         "Sign & Protect",
         &[
             ("sign.fill.signature", Icon::Signature, "Fill & Sign", "Sign, initial, date and tick any PDF"),
-            ("view.fields", Icon::Clipboard, "Fill Form", "Fill in the document's form fields"),
+            (
+                "sign.digital",
+                Icon::ShieldCheck,
+                "Digital Signature",
+                "Sign with a certificate, validate others",
+            ),
             ("protect.password", Icon::Lock, "Protect", "Require a password to open or change"),
-            ("document.sanitize", Icon::ShieldCheck, "Sanitize", "Remove hidden data and metadata"),
+            ("document.sanitize", Icon::Sparkles, "Sanitize", "Remove hidden data and metadata"),
+        ],
+    ),
+    (
+        "Forms",
+        &[
+            ("view.fields", Icon::Clipboard, "Fill Form", "Fill in the document's form fields"),
+            ("form.prepare", Icon::SquareDashed, "Prepare Form", "Add or detect fields to make a form"),
+        ],
+    ),
+    (
+        "Scan & Accessibility",
+        &[
+            ("ocr.recognize", Icon::Scan, "Recognize Text", "Make scanned pages searchable (OCR)"),
+            ("a11y.check", Icon::Eye, "Accessibility", "Check and fix for screen readers"),
         ],
     ),
     (
@@ -624,8 +884,8 @@ const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
         &[
             ("create.images", Icon::FileImage, "Images to PDF", "Turn images into a PDF"),
             ("create.blank", Icon::FilePlus, "Blank PDF", "Start from a blank page"),
-            ("export.image", Icon::Image, "PDF to Images", "Save pages as PNG or JPEG"),
-            ("export.text", Icon::FileText, "PDF to Text", "Extract all the text"),
+            ("export.docx", Icon::FileText, "PDF to Word", "Editable Word document"),
+            ("export.image", Icon::FileDown, "PDF to Images", "Save pages as PNG or JPEG"),
         ],
     ),
     (
@@ -633,6 +893,7 @@ const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
         &[
             ("document.optimize", Icon::Gauge, "Compress", "Make the file smaller"),
             ("file.print", Icon::Printer, "Print", "Print with page range and scaling"),
+            ("standards.pdfa", Icon::BookOpen, "PDF/A", "Convert for long-term archiving"),
         ],
     ),
 ];
@@ -790,6 +1051,8 @@ fn needs_document(id: &str) -> bool {
         id,
         "file.open"
             | "file.combine"
+            | "doc.compare"
+            | "ocr.recognize_batch"
             | "file.recent"
             | "file.remove-recent"
             | "file.clear-recent"

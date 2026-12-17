@@ -31,6 +31,20 @@ const CELL_H: f32 = THUMB_H + LABEL_H;
 const GAP: f32 = 16.;
 const PAD: f32 = 24.;
 
+/// Pages copied in Organize mode, ready to paste.
+#[derive(Clone)]
+struct PageClip {
+    /// The document the pages were copied from: pasting back into it merges
+    /// form fields with the same names instead of renaming them.
+    from: pdfcraft_engine::DocId,
+    name: String,
+    bytes: Arc<Vec<u8>>,
+}
+
+thread_local! {
+    static PAGE_CLIP: RefCell<Option<PageClip>> = const { RefCell::new(None) };
+}
+
 /// Organize mode: whether the grid is shown, toggled by `view.organize`.
 pub fn toggle(doc: Doc) -> bool {
     let on = !doc.organize.get_untracked();
@@ -258,6 +272,82 @@ pub fn duplicate(doc: Doc) -> Result<Value, String> {
     doc.apply(Edit::DuplicatePages { pages, at: None })?;
     select_range(doc, last + 1, count);
     Ok(state_json(doc))
+}
+
+/// Duplicates the target pages before the first of them.
+pub fn duplicate_before(doc: Doc) -> Result<Value, String> {
+    let pages = targets(doc);
+    let Some(&first) = pages.first() else {
+        return Err("The document has no pages".to_string());
+    };
+    let count = pages.len();
+    doc.apply(Edit::DuplicatePages { pages, at: Some(first) })?;
+    select_range(doc, first, count);
+    Ok(state_json(doc))
+}
+
+/// Copies the target pages into the app's page clipboard, optionally deleting
+/// them from the document (Cut) as one undoable edit.
+pub fn copy_pages(doc: Doc, cut: bool) -> Result<Value, String> {
+    let pages = targets(doc);
+    if pages.is_empty() {
+        return Err("The document has no pages".to_string());
+    }
+    if cut {
+        let n = doc.page_count();
+        if pages.len() >= n {
+            return Err("A document must keep at least one page".to_string());
+        }
+    }
+    let bytes = crate::doc::with_session(|s| s.extract(doc.id, &pages)).map_err(|e| e.to_string())?;
+    let count = pages.len();
+    let name = doc.name.get_untracked();
+    clip_store(PageClip { from: doc.id, name: name.clone(), bytes });
+    if cut {
+        delete(doc)?;
+    }
+    let mut value = state_json(doc);
+    if let Value::Object(map) = &mut value {
+        map.insert("copied".to_string(), json!(count));
+        map.insert("cut".to_string(), json!(cut));
+        map.insert("clip_pages".to_string(), json!(count));
+        map.insert("clip_from".to_string(), json!(name));
+    }
+    Ok(value)
+}
+
+fn clip_store(clip: PageClip) {
+    PAGE_CLIP.with(|c| *c.borrow_mut() = Some(clip));
+}
+
+/// Pastes the page clipboard's pages after the last selected page, as one
+/// undoable edit.
+pub fn paste_pages(doc: Doc) -> Result<Value, String> {
+    let Some(clip) = PAGE_CLIP.with(|c| c.borrow().clone()) else {
+        return Err("There are no copied pages to paste".to_string());
+    };
+    let pages = targets(doc);
+    let old_n = doc.page_count();
+    let at = pages.last().map_or(old_n, |p| p + 1).min(old_n);
+    let conflicts = if clip.from == doc.id { FieldConflicts::Merge } else { FieldConflicts::Rename };
+    doc.apply(Edit::InsertPagesFrom {
+        name: clip.name.clone(),
+        bytes: clip.bytes,
+        pages: None,
+        at,
+        field_conflicts: conflicts,
+    })?;
+    let new_n = doc.page_count();
+    let inserted = new_n.saturating_sub(old_n);
+    if inserted > 0 {
+        select_range(doc, at, inserted);
+    }
+    let mut value = state_json(doc);
+    if let Value::Object(map) = &mut value {
+        map.insert("pasted".to_string(), json!(inserted));
+        map.insert("from".to_string(), json!(clip.name));
+    }
+    Ok(value)
 }
 
 /// Reverses the selected pages among themselves; with fewer than two
@@ -584,6 +674,31 @@ pub fn view(doc: Doc) -> Component {
                 .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
                 .run_with(move |_| select_all(doc)),
         );
+
+        // In the organizer, the clipboard chords act on pages instead of text.
+        for (id, label, keys, run) in [
+            ("page.copy", "Copy pages", "mod-c", 0u8),
+            ("page.cut", "Cut pages", "mod-x", 1u8),
+            ("page.paste", "Paste pages", "mod-v", 2u8),
+        ] {
+            command::register(
+                Command::new(id, label)
+                    .category("Pages")
+                    .description(match run {
+                        0 => "Copy the selected pages to the page clipboard",
+                        1 => "Copy the selected pages to the page clipboard and delete them",
+                        _ => "Paste copied pages after the selection",
+                    })
+                    .keys(keys)
+                    .yield_to_text_input()
+                    .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
+                    .run_with(move |_| match run {
+                        0 => copy_pages(doc, false),
+                        1 => copy_pages(doc, true),
+                        _ => paste_pages(doc),
+                    }),
+            );
+        }
 
         // Arrow keys move the selection through the grid.
         let nav = move |dx: i32, dy: i32| {
@@ -1057,6 +1172,10 @@ fn toolbar(doc: Doc) -> impl IntoElement {
                 ))
                 .child(tool("org-duplicate", Icon::Copy, "Duplicate pages", "pages.duplicate"))
                 .child(tool("org-reverse", Icon::RefreshCw, "Reverse pages", "pages.reverse"))
+                .child(sep())
+                .child(tool("org-copy", Icon::Copy, "Copy pages", "page.copy"))
+                .child(tool("org-cut", Icon::Scissors, "Cut pages", "page.cut"))
+                .child(tool("org-paste", Icon::Clipboard, "Paste pages", "page.paste"))
                 .child(sep())
                 .child(tool("org-delete", Icon::Trash2, "Delete pages", "pages.delete"))
                 .child(sep())

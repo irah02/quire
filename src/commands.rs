@@ -9,11 +9,17 @@ use ripplet::prelude::*;
 use serde_json::json;
 
 use crate::annot;
+use crate::attachments;
+use crate::compare;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::fillsign;
 use crate::find;
 use crate::forms;
+use crate::forms_author;
 use crate::home;
+use crate::layers;
+use crate::measure;
+use crate::ocr;
 use crate::optimize;
 use crate::organize;
 use crate::properties;
@@ -133,6 +139,23 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |_| home::clear_recent()),
     );
     command::register(
+        Command::new("file.pin_folder", "Pin folder to Home…")
+            .category("File")
+            .description("Pin a folder to the home screen; opens a folder picker unless a path is given")
+            .param(Param::string("path", "The folder to pin").optional())
+            .param(Param::string("folder", "Alias for path").optional())
+            .run_with(move |args| home::pin_folder_command(ws, args)),
+    );
+    command::register(
+        Command::new("file.unpin_folder", "Unpin Folder")
+            .category("File")
+            .description("Remove a folder from the home screen's pinned folders")
+            .param(Param::string("path", "The pinned folder to remove").optional())
+            .param(Param::integer("index", "The pinned folder's position").optional())
+            .hide_from_palette()
+            .run_with(home::unpin_folder_command),
+    );
+    command::register(
         Command::new("file.combine", "Combine Files…")
             .category("File")
             .description(
@@ -164,6 +187,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get()))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
+                    crate::edit_text::commit_open(doc)?;
                     if doc.path.get_untracked().is_none() {
                         command::trigger("file.save-as", Args::new());
                         return Ok(json!(null));
@@ -183,6 +207,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |args| {
                 with_doc(ws, |doc| {
+                    crate::edit_text::commit_open(doc)?;
                     if let Ok(path) = args.get::<String>("path") {
                         let path = doc.save(Some(std::path::Path::new(&path)))?;
                         return Ok(json!({ "path": path }));
@@ -276,6 +301,24 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     Ok(json!({ "prompted": dirty }))
                 })
             }),
+    );
+    command::register(
+        Command::new("file.close-all", "Close All Documents")
+            .category("File")
+            .description("Close every open document, asking to save unsaved changes first")
+            .enabled_when(move || ws.docs.with(|d| !d.is_empty()))
+            .run_with(move |_| {
+                let count = ws.docs.with_untracked(|d| d.len());
+                safety::request_close_all(ws);
+                Ok(json!({ "closing": count }))
+            }),
+    );
+    command::register(
+        Command::new("file.revert", "Revert")
+            .category("File")
+            .description("Discard unsaved changes and return the document to its last saved version")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| files::revert_command(ws, args)),
     );
     command::register(
         Command::new("file.reopen-closed", "Reopen Closed Tab")
@@ -460,6 +503,34 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .description("Insert copies of the selected pages after them")
             .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::duplicate)),
+    );
+    command::register(
+        Command::new("page.duplicate_before", "Duplicate & Insert Before")
+            .category("Pages")
+            .description("Insert copies of the selected pages before them")
+            .enabled_when(move || doc_editable(ws))
+            .run_with(move |_| with_doc(ws, organize::duplicate_before)),
+    );
+    command::register(
+        Command::new("page.copy", "Copy pages")
+            .category("Pages")
+            .description("Copy the selected pages to the page clipboard")
+            .enabled_when(move || doc_allows_extraction(ws))
+            .run_with(move |_| with_doc(ws, |doc| organize::copy_pages(doc, false))),
+    );
+    command::register(
+        Command::new("page.cut", "Cut pages")
+            .category("Pages")
+            .description("Copy the selected pages to the page clipboard and delete them from the document")
+            .enabled_when(move || doc_editable(ws) && doc_allows_extraction(ws))
+            .run_with(move |_| with_doc(ws, |doc| organize::copy_pages(doc, true))),
+    );
+    command::register(
+        Command::new("page.paste", "Paste pages")
+            .category("Pages")
+            .description("Paste pages from the page clipboard after the selected pages")
+            .enabled_when(move || doc_editable(ws))
+            .run_with(move |_| with_doc(ws, organize::paste_pages)),
     );
     command::register(
         Command::new("pages.reverse", "Reverse Pages")
@@ -748,6 +819,240 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
+        Command::new("view.page_gaps", "Show gaps between pages")
+            .category("View")
+            .description("Show or hide the gaps between pages in the continuous and two-up views")
+            .param(Param::boolean("show", "Show gaps (omit to toggle)").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let state = view::state();
+                let show = match args.opt::<bool>("show")? {
+                    Some(show) => {
+                        state.page_gaps.set(show);
+                        show
+                    }
+                    None => view::toggle_page_gaps(),
+                };
+                if let Some(doc) = ws.doc() {
+                    viewer::layout_changed(doc);
+                }
+                let mut value = view::json(ws.doc());
+                if let Some(map) = value.as_object_mut() {
+                    map.insert("page_gaps".into(), json!(show));
+                }
+                Ok(value)
+            }),
+    );
+    command::register(
+        Command::new("view.fit_width_scrolling", "Fit to width scrolling")
+            .category("View")
+            .description("Show one page across at the view's width, scrolling continuously")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::set_mode(ViewMode::Continuous);
+                if let Some(doc) = ws.doc() {
+                    doc.fit.set(Fit::Width);
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.fit_one_page", "Fit one full page")
+            .category("View")
+            .description("Show one page at a time, zoomed so the whole page fits")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                view::set_mode(ViewMode::SinglePage);
+                if let Some(doc) = ws.doc() {
+                    doc.fit.set(Fit::Page);
+                    viewer::layout_changed(doc);
+                }
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.fit_visible", "Fit visible content")
+            .category("View")
+            .description("Zoom so the non-white content on the current page fills the view")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, viewer::fit_visible)),
+    );
+    command::register(
+        Command::new("view.marquee_zoom", "Marquee zoom")
+            .category("View")
+            .description("Drag a rectangle on the page to zoom into it")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| {
+                annot::cancel_draft();
+                view::set_tool(Tool::MarqueeZoom);
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.rulers", "Rulers")
+            .category("View")
+            .description("Show or hide tick rulers along the page view edges")
+            .param(Param::boolean("show", "Show rulers (omit to toggle)").optional())
+            .run_with(move |args| {
+                let state = view::state();
+                let show = match args.opt::<bool>("show")? {
+                    Some(show) => {
+                        state.rulers.set(show);
+                        show
+                    }
+                    None => view::toggle_rulers(),
+                };
+                let mut value = view::json(ws.doc());
+                if let Some(map) = value.as_object_mut() {
+                    map.insert("rulers".into(), json!(show));
+                }
+                Ok(value)
+            }),
+    );
+    command::register(
+        Command::new("view.theme.system", "Use system setting")
+            .category("View")
+            .description("Follow the system's light or dark appearance")
+            .run_with(move |_| {
+                view::set_theme_mode(view::ThemeMode::System);
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.theme.light", "Light gray")
+            .category("View")
+            .description("Use the light interface theme")
+            .run_with(move |_| {
+                view::set_theme_mode(view::ThemeMode::Light);
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.theme.dark", "Dark gray")
+            .category("View")
+            .description("Use the dark studio interface theme")
+            .run_with(move |_| {
+                view::set_theme_mode(view::ThemeMode::Dark);
+                Ok(view::json(ws.doc()))
+            }),
+    );
+    command::register(
+        Command::new("view.next_tab", "Next tab")
+            .category("View")
+            .description("Switch to the next open document tab, wrapping around")
+            .enabled_when(move || ws.docs.with(|d| d.len() > 1))
+            .run_with(move |_| {
+                let docs = ws.docs.get_untracked();
+                let active = ws.active.get_untracked();
+                let at = docs.iter().position(|d| Some(d.id) == active);
+                let next = match (at, docs.len()) {
+                    (Some(i), n) => (i + 1) % n,
+                    (None, n) if n > 0 => 0,
+                    _ => return Err("No document is open".to_string()),
+                };
+                let target = docs[next];
+                ws.active.set(Some(target.id));
+                Ok(json!({
+                    "index": next,
+                    "count": docs.len(),
+                    "name": target.name.get_untracked(),
+                }))
+            }),
+    );
+    command::register(
+        Command::new("view.previous_tab", "Previous tab")
+            .category("View")
+            .description("Switch to the previous open document tab, wrapping around")
+            .enabled_when(move || ws.docs.with(|d| d.len() > 1))
+            .run_with(move |_| {
+                let docs = ws.docs.get_untracked();
+                let active = ws.active.get_untracked();
+                let count = docs.len();
+                if count == 0 {
+                    return Err("No document is open".to_string());
+                }
+                let next = match docs.iter().position(|d| Some(d.id) == active) {
+                    Some(i) => (i + count - 1) % count,
+                    None => count - 1,
+                };
+                let target = docs[next];
+                ws.active.set(Some(target.id));
+                Ok(json!({
+                    "index": next,
+                    "count": count,
+                    "name": target.name.get_untracked(),
+                }))
+            }),
+    );
+    command::register(
+        Command::new("view.previous_view", "Previous view")
+            .category("View")
+            .description("Go back to the previous page and scroll position visited in this document")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, |doc| Ok(viewer::history_step(doc, false)))),
+    );
+    command::register(
+        Command::new("view.next_view", "Next view")
+            .category("View")
+            .description("Go forward to the next page and scroll position visited in this document")
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |_| with_doc(ws, |doc| Ok(viewer::history_step(doc, true)))),
+    );
+    command::register(
+        Command::new("view.focus_page_input", "Go to page…")
+            .category("View")
+            .description("Open the Go to Page prompt and focus its page number or label field")
+            .param(Param::json("page", "Page number from 1 or label to go to directly").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                with_doc(ws, |doc| {
+                    if let Some(spec) = args.opt::<serde_json::Value>("page")? {
+                        let pages = doc.pages.get_untracked();
+                        let page = doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?;
+                        viewer::show_page(doc, page);
+                        return Ok(json!({ "page": page + 1, "label": doc::page_label(&pages, page) }));
+                    }
+                    if command::from_automation() {
+                        return Err("Pass page (a 1-based number or label) from automation".to_string());
+                    }
+                    view::open_go_dialog(doc);
+                    Ok(json!({ "prompted": true }))
+                })
+            }),
+    );
+    command::register(
+        Command::new("ui.dock.reset", "Reset side panels")
+            .category("View")
+            .description("Reset the sidebar panel, width and thumbnail size to their defaults")
+            .run_with(move |_| {
+                side.reset();
+                Ok(json!({
+                    "panel": sidebar::THUMBNAILS,
+                    "width": side.width.get_untracked(),
+                    "thumbnail_percent": side.thumb_size.get_untracked(),
+                }))
+            }),
+    );
+    command::register(
+        Command::new("app.preferences", "Preferences…")
+            .category("View")
+            .description(
+                "Open Quire's preferences: theme, page gaps, rulers, form-field highlighting and read mode",
+            )
+            .run_with(move |_| {
+                if command::from_automation() {
+                    return Ok(view::json(ws.doc()));
+                }
+                view::open_preferences();
+                let mut value = view::json(ws.doc());
+                if let Some(map) = value.as_object_mut() {
+                    map.insert("open".into(), json!(true));
+                }
+                Ok(value)
+            }),
+    );
+    command::register(
         Command::new("view.toggle-theme", "Toggle Light/Dark Theme")
             .category("View")
             .description("Switch between Quire's dark studio theme and its light theme")
@@ -985,8 +1290,16 @@ pub fn register(ws: Workspace, side: Sidebar) {
     panel_command("view.thumbnails", "Thumbnails", sidebar::THUMBNAILS, "Show or hide page thumbnails");
     panel_command("view.outline", "Outline", sidebar::OUTLINE, "Show or hide the document outline");
     panel_command("view.comments", "Comments", sidebar::COMMENTS, "Show or hide the comments panel");
+    panel_command("view.layers", "Layers", sidebar::LAYERS, "Show or hide the layers panel");
+    panel_command(
+        "view.attachments",
+        "Attachments",
+        sidebar::ATTACHMENTS,
+        "Show or hide the attachments panel",
+    );
     panel_command("view.fields", "Form Fields", sidebar::FIELDS, "Show or hide the form fields panel");
     panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
+    panel_command("view.signatures", "Signatures", sidebar::SIGNATURES, "Show or hide the signatures panel");
     command::register(
         Command::new("view.highlight-fields", "Highlight Fields")
             .category("View")
@@ -1397,12 +1710,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
 
     // ---- Forms -------------------------------------------------------------
     forms::register_commands(ws);
+    forms_author::register_commands(ws, side);
 
     // ---- Comments and annotations -----------------------------------------
     annot::register_commands(ws);
 
-    // ---- Fill & Sign -------------------------------------------------------
+    // ---- Fill & Sign and digital signatures --------------------------------
     fillsign::register_commands(ws);
+    crate::sign::register_commands(ws, side);
 
     // ---- Redaction, sanitize, print and optimize --------------------------
     redact::register_commands(ws);
@@ -1410,9 +1725,32 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::print::register_commands(ws);
     optimize::register_commands(ws);
 
+    // ---- Edit text & images ------------------------------------------------
+    crate::edit_text::register_commands(ws);
+
     // ---- Create and export -------------------------------------------------
     crate::create::register_commands(ws);
     crate::export::register_commands(ws);
+
+    // ---- Page decoration, content tools, snapshot/column select, search ----
+    crate::marks::register_commands(ws);
+    crate::content::register_commands(ws);
+    crate::snapshot::register_commands(ws);
+    crate::search::register_commands(ws);
+    layers::register_commands(ws);
+    attachments::register_commands(ws);
+    measure::register_commands(ws);
+    compare::register_commands(ws);
+    ocr::register_commands(ws);
+    crate::a11y::register_commands(ws, side);
+    crate::prepress::register_commands(ws);
+    crate::standards::register_commands(ws);
+    crate::actions::register_commands(ws);
+    crate::scripts::register_commands(ws);
+    crate::help::register_commands();
+    crate::wordcount::register_commands(ws);
+    crate::pageops::register_commands(ws);
+    crate::bookmarks::register_commands(ws, side);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

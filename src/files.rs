@@ -29,6 +29,8 @@ thread_local! {
     static CLOSED_TICK: Cell<Option<Signal<u64>>> = const { Cell::new(None) };
     /// The app-wide Split dialog's signals.
     static SPLIT_DIALOG: RefCell<Option<SplitDialog>> = const { RefCell::new(None) };
+    /// The app-wide Revert confirmation dialog's signals.
+    static REVERT_DIALOG: RefCell<Option<RevertDialog>> = const { RefCell::new(None) };
 }
 
 /// Creates the file operation signals. Call once in the app's root component.
@@ -42,6 +44,10 @@ pub fn init() {
             every: signal("1".to_string()),
             dir: signal(String::new()),
         });
+    });
+    REVERT_DIALOG.with(|d| {
+        *d.borrow_mut() =
+            Some(RevertDialog { open: signal(false), doc: signal(None), error: signal(String::new()) });
     });
 }
 
@@ -342,10 +348,125 @@ fn confirm_split(dialog: SplitDialog) {
     }
 }
 
-/// The app-wide Split modal, shown while it is open.
+/// The app-wide file modals: Split Document and Revert.
 pub fn dialog() -> AnyElement {
-    let Some(dialog) = split_dialog() else { return div().into_any_element() };
-    modal(dialog.open, "Split Document", move || split_dialog_body(dialog)).into_any_element()
+    let mut root = div().into_any_element();
+    if let Some(dialog) = split_dialog() {
+        root = div()
+            .child(root)
+            .child(modal(dialog.open, "Split Document", move || split_dialog_body(dialog)))
+            .into_any_element();
+    }
+    if let Some(revert) = revert_dialog() {
+        root = div()
+            .child(root)
+            .child(modal(revert.open, "Revert Document", move || revert_dialog_body(revert)))
+            .into_any_element();
+    }
+    root
+}
+
+// ===========================================================================
+// Revert
+// ===========================================================================
+
+#[derive(Clone, Copy)]
+struct RevertDialog {
+    open: Signal<bool>,
+    doc: Signal<Option<Doc>>,
+    error: Signal<String>,
+}
+
+fn revert_dialog() -> Option<RevertDialog> {
+    REVERT_DIALOG.with(|d| *d.borrow())
+}
+
+/// Reverts `doc` to its last saved version (or the file as opened), returning
+/// JSON with the document's new page count and dirty state.
+pub fn revert_document(doc: Doc) -> Result<Value, String> {
+    doc.revert()?;
+    crate::edit_text::on_document_changed(doc);
+    Ok(json!({
+        "reverted": true,
+        "name": doc.name.get_untracked(),
+        "pages": doc.page_count(),
+        "dirty": doc.dirty.get_untracked(),
+    }))
+}
+
+/// The `file.revert` command: reverts directly under automation, or asks for
+/// confirmation in a modal when the document has unsaved changes.
+pub fn revert_command(ws: Workspace, _args: &Args) -> Result<Value, String> {
+    let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    if !doc.dirty.get_untracked() {
+        let value = revert_document(doc)?;
+        toast::info("The document is already as saved");
+        return Ok(value);
+    }
+    if command::from_automation() {
+        let value = revert_document(doc)?;
+        toast::success("Reverted to the saved version");
+        return Ok(value);
+    }
+    let Some(dialog) = revert_dialog() else {
+        return revert_document(doc);
+    };
+    untrack(|| {
+        dialog.doc.set(Some(doc));
+        dialog.error.set(String::new());
+        dialog.open.set(true);
+    });
+    Ok(json!({ "prompted": true }))
+}
+
+fn confirm_revert(dialog: RevertDialog) {
+    let Some(doc) = dialog.doc.get_untracked() else {
+        dialog.open.set(false);
+        return;
+    };
+    match revert_document(doc) {
+        Ok(_) => {
+            dialog.open.set(false);
+            toast::success("Reverted to the saved version");
+        }
+        Err(error) => dialog.error.set(error),
+    }
+}
+
+fn revert_dialog_body(dialog: RevertDialog) -> impl IntoElement {
+    let t = use_theme();
+    let name = dialog.doc.get().map(|d| d.name.get()).unwrap_or_default();
+    let error = dialog.error.get();
+    div()
+        .w(px(420.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .text_color(t.muted)
+                .child(format!(
+                    "Discard all unsaved changes to “{name}” and return to the last saved version? The undo history will be cleared."
+                )),
+        )
+        .when(!error.is_empty(), |d| {
+            d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("revert-cancel", "Cancel", Variant::Ghost)
+                        .on_click(move |_, _, _| dialog.open.set(false)),
+                )
+                .child(
+                    button("revert-ok", "Revert", Variant::Danger)
+                        .on_click(move |_, _, _| confirm_revert(dialog)),
+                ),
+        )
 }
 
 fn split_dialog_body(dialog: SplitDialog) -> impl IntoElement {

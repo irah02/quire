@@ -152,7 +152,10 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .text_size(t.scaled(14.))
                 .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()));
             if !read_mode {
-                root = root.child(title_bar(ws)).child(document_tabs(ws)).child(security::notice_bar(ws));
+                root = root
+                    .child(cached_bar(36., move || title_bar(ws)))
+                    .child(document_tabs(ws))
+                    .child(security::notice_bar(ws));
             }
             root = root.child(
                 div()
@@ -162,7 +165,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                     .child(center),
             );
             if !read_mode {
-                root = root.child(status_bar(ws));
+                root = root.child(cached_bar(32., move || status_bar(ws)));
             }
             root.child(organize::dialog())
                 .child(files::dialog())
@@ -189,6 +192,22 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
 // ===========================================================================
 // Chrome
 // ===========================================================================
+
+/// A full-width bar of a fixed height as its own cached component: it
+/// re-renders only when something it reads changes, not on every frame the
+/// page view scrolls.
+#[track_caller]
+fn cached_bar<E: IntoElement>(height: f32, bar: impl Fn() -> E + 'static) -> Component {
+    use ripplet::gpui::{StyleRefinement, Styled as _};
+    let bar = std::rc::Rc::new(bar);
+    component(move || {
+        let bar = bar.clone();
+        // A cached view's content is laid out on its own: fill the slot, and
+        // stretch the bar across it as the window's column would.
+        move |_, _| div().size_full().flex().flex_col().child(bar())
+    })
+    .cached(StyleRefinement::default().w_full().h(px(height)).flex_none())
+}
 
 fn title_bar(ws: Workspace) -> impl IntoElement {
     let t = use_theme();

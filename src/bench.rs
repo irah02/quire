@@ -143,7 +143,14 @@ fn report(b: &Bench) {
         "BENCH ripplet renders/frame={:.1} avg render={:?} worst={:?}",
         p.renders_per_frame, p.average_frame, p.worst_frame
     );
-    for c in p.components.iter().take(8) {
-        eprintln!("BENCH   {:?} renders={} time={:?}", c.location, c.recent_renders, c.recent_render_time);
+    for c in p.components.iter().take(12) {
+        eprintln!(
+            "BENCH   {}:{} renders={} wasted={} time={:?}",
+            c.location.file(),
+            c.location.line(),
+            c.recent_renders,
+            c.recent_wasted_renders,
+            c.recent_render_time
+        );
     }
 }

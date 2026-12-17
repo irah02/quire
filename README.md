@@ -14,8 +14,27 @@ A fast, native PDF reader and workbench for the desktop, built with
   screen and placed on the pixel grid, so text stays as sharp as the PDF allows at any zoom and
   display scale. Pages render on the engine's thread pool. Pages you have scrolled past are
   never rendered, and a page at the previous zoom fills in while the sharp one renders.
-* **Smooth zoom and scroll.** Ctrl+scroll zooms around the pointer. Fit width, fit page,
-  actual size and zoom steps keep the page you were reading in view when the window resizes.
+* **Smooth zoom and scroll.** Ctrl+scroll, a touchpad pinch or the status bar's zoom slider
+  zoom around the pointer, and Ctrl with + and − (main or keypad) steps the zoom. While the zoom
+  changes, pages show their nearest rendered size and sharpen once it holds still. Fit width,
+  fit page, actual size and zoom steps keep the page you were reading in view.
+* **Fast, measured.** On a 1278-page PDF and a 144 Hz laptop panel: about 200 ms from launch to
+  a complete first page, 140 fps while scrolling or zooming continuously with no blank pages,
+  about 30 ms to show a page far away, under 1 ms of CPU per frame. The built-in benchmarks
+  (`QUIRE_SCROLL_BENCH`, `QUIRE_ZOOM_BENCH`, `QUIRE_JUMP_BENCH`, `QUIRE_STARTUP_BENCH`) reproduce
+  these numbers; see `src/bench.rs`.
+* **Tools at hand.** A floating tool strip beside the page switches between select, hand,
+  comment, fill & sign, edit text and redact, with undo and redo below. Select text and a bar
+  offers highlight, underline, strike-out, squiggle, comment, copy, redact and find
+  (Ctrl+Alt+H / U / S / M); select a comment and it offers colours, edit, reply and delete.
+  Comments, signatures and shapes move by dragging and resize by their handles.
+* **Comments and markup.** Notes, highlights, underlines, strike-outs, shapes, lines, arrows,
+  clouds, free text, callouts, ink and attachments, threaded replies and statuses. The eraser
+  rubs out ink and removes the highlights it crosses.
+* **Scan & OCR, compare, standards, export.** Recognize text in scanned pages (searchable or
+  editable), compare two versions of a document word by word and visually, check and convert to
+  PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
+* **Forms.** Fill forms, detect blank fields in a flat document, and author fields by hand.
 * **Find.** Ctrl+F searches the whole document as you type. Text is extracted on a background
   thread, every match is highlighted and the current one is scrolled into view. Match case and
   whole words are options.

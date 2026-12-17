@@ -17,6 +17,7 @@ mod annot;
 mod commands;
 mod create;
 mod doc;
+mod edit_text;
 mod export;
 mod files;
 mod fillsign;
@@ -112,6 +113,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         annot::watch_active(ws);
         fillsign::init();
         fillsign::watch_active(ws);
+        edit_text::init();
+        edit_text::watch_active(ws);
         redact::init();
         sanitize::init();
         print::init();
@@ -453,6 +456,13 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
             "Redact tool",
             active_tool == view::Tool::Redact,
             "tool.redact",
+        ))
+        .child(tool(
+            "status-edit-text-tool",
+            Icon::Type,
+            "Edit text & images (E)",
+            active_tool == view::Tool::EditText,
+            "edit.edit_text",
         ))
         .child(div().w(px(1.)).h(px(16.)).bg(t.border))
         .child(tool(

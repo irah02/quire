@@ -385,6 +385,7 @@ enum DragMode {
     AnnotMarkup,
     AnnotDraw,
     RedactMark,
+    EditText,
 }
 
 thread_local! {
@@ -606,6 +607,7 @@ fn render(
     let _ = pages::tick();
     let _ = crate::find::tick();
     let _ = crate::text::tick();
+    crate::edit_text::paint_tick();
     crate::text::request(doc);
     let pages_info = doc.pages.get();
     let look = doc.look.get();
@@ -691,6 +693,14 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::EditText {
+                    if let Err(err) = crate::edit_text::pointer_down(doc, &l, &pages, content_pos) {
+                        toast::error(err);
+                    }
+                    set_drag_mode(DragMode::EditText);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::Redact {
                     if let Some(reason) = doc.read_only.get_untracked() {
                         toast::error(reason);
@@ -850,6 +860,11 @@ fn render(
                     crate::redact::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
                     window.refresh();
                 }
+                DragMode::EditText => {
+                    let pages = doc.pages.get_untracked();
+                    crate::edit_text::pointer_move(doc, &l, &pages, content_pos);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -869,6 +884,11 @@ fn render(
                 }
                 if mode == DragMode::RedactMark
                     && let Err(err) = crate::redact::draft_finish(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::EditText
+                    && let Err(err) = crate::edit_text::pointer_up(doc)
                 {
                     toast::error(err);
                 }
@@ -939,6 +959,16 @@ fn render(
                 cx.stop_propagation();
                 return;
             }
+            if view::state().tool.get_untracked() == view::Tool::EditText
+                && key.eq_ignore_ascii_case("backspace")
+                && !crate::edit_text::is_editing()
+                && crate::edit_text::has_image_selection()
+            {
+                command::trigger("edit.edit-text.delete", Args::new());
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             if is_space_key(key) {
                 if !space.get_untracked() {
                     space.set(true);
@@ -984,6 +1014,7 @@ fn render(
                         &fields,
                         highlight_fields,
                         focused_field,
+                        tool == view::Tool::EditText,
                     );
                     update_cursor(
                         window,
@@ -1021,6 +1052,7 @@ fn render(
         .child(menu)
         .child(crate::forms::overlay(doc, &layout, (sx, sy)))
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
+        .child(crate::edit_text::overlay(doc, &layout, (sx, sy)))
         .child(crate::find::bar(doc));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
@@ -1029,6 +1061,8 @@ fn render(
         root = root.child(crate::redact::toolbar(doc));
     } else if tool == view::Tool::FillSign {
         root = root.child(crate::fillsign::toolbar(doc));
+    } else if tool == view::Tool::EditText {
+        root = root.child(crate::edit_text::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1070,6 +1104,10 @@ fn update_cursor(
     }
     let cx = mx - origin.0 + scroll.0;
     let cy = my - origin.1 + scroll.1;
+    if tool == view::Tool::EditText {
+        window.set_window_cursor_style(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
+        return;
+    }
     if tool == view::Tool::Redact {
         window.set_window_cursor_style(CursorStyle::Crosshair);
         return;
@@ -1124,6 +1162,7 @@ fn paint_pages(
     fields: &[crate::forms::FormFieldInfo],
     highlight_fields: bool,
     focused_field: Option<(usize, usize)>,
+    edit_text_active: bool,
 ) {
     let id = doc.id;
     let device = window.scale_factor();
@@ -1198,6 +1237,17 @@ fn paint_pages(
                 highlight_fields,
                 focused_field,
                 accent,
+            );
+            crate::edit_text::paint_page(
+                window,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
+                edit_text_active,
             );
         }
     });

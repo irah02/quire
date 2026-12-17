@@ -164,6 +164,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get()))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
+                    crate::edit_text::commit_open(doc)?;
                     if doc.path.get_untracked().is_none() {
                         command::trigger("file.save-as", Args::new());
                         return Ok(json!(null));
@@ -183,6 +184,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |args| {
                 with_doc(ws, |doc| {
+                    crate::edit_text::commit_open(doc)?;
                     if let Ok(path) = args.get::<String>("path") {
                         let path = doc.save(Some(std::path::Path::new(&path)))?;
                         return Ok(json!({ "path": path }));
@@ -1410,6 +1412,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
     sanitize::register_commands(ws);
     crate::print::register_commands(ws);
     optimize::register_commands(ws);
+
+    // ---- Edit text & images ------------------------------------------------
+    crate::edit_text::register_commands(ws);
 
     // ---- Create and export -------------------------------------------------
     crate::create::register_commands(ws);

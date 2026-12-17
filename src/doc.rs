@@ -361,6 +361,7 @@ impl Doc {
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
+            crate::edit_text::on_document_changed(*self);
         }
         // Keep page references inside the (possibly shorter) document.
         let count = self.pages.with_untracked(|p| p.len());
@@ -456,6 +457,7 @@ impl Doc {
         crate::text::forget(self.id);
         crate::annot::forget(self.id);
         crate::forms::forget(self.id);
+        crate::edit_text::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));

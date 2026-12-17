@@ -66,6 +66,9 @@ pub enum Tool {
     /// Fill & Sign: clicking places typed text, marks, dates or a saved
     /// signature on the page.
     FillSign,
+    /// Edit text & images: click text blocks to edit them in place and select
+    /// or drag images to move, resize, replace or delete them.
+    EditText,
 }
 
 impl Tool {
@@ -77,6 +80,7 @@ impl Tool {
             Tool::Comment => "comment",
             Tool::Redact => "redact",
             Tool::FillSign => "fill-sign",
+            Tool::EditText => "edit-text",
         }
     }
 }
@@ -244,6 +248,9 @@ pub fn tool() -> Tool {
 pub fn set_tool(tool: Tool) -> Tool {
     if tool != Tool::FillSign {
         crate::fillsign::leave_tool();
+    }
+    if tool != Tool::EditText {
+        crate::edit_text::leave_tool();
     }
     state().tool.set(tool);
     tool

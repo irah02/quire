@@ -11,6 +11,7 @@
 //!   tools so an AI agent can read and organise PDFs (`quire --mcp`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod commands;
 mod doc;
@@ -18,8 +19,10 @@ mod files;
 mod find;
 mod organize;
 mod pages;
+mod properties;
 mod recovery;
 mod safety;
+mod security;
 mod selection;
 mod sidebar;
 mod text;
@@ -27,6 +30,7 @@ mod view;
 mod viewer;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use doc::{Fit, Workspace};
 use ripplet::gpui::{FontWeight, MouseButton, Role};
@@ -38,17 +42,19 @@ use crate::view::{ViewMode, use_theme};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
-    let files = pdf_args(args.into_iter());
+    let files: Arc<Vec<PathBuf>> =
+        Arc::new(pdf_args(args.into_iter()).into_iter().map(PathBuf::from).collect());
     App::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
         .theme(Theme::studio())
         .automation(true)
         .run(move || {
+            let files = files.clone();
             component(move || {
                 let ws = Workspace::new();
-                commands::open_paths(ws, files.iter().map(PathBuf::from));
-                move |_, _| app(ws, two_paged)
+                let files = files.clone();
+                move |_, _| app(ws, two_paged, files.clone())
             })
         });
 }
@@ -71,7 +77,7 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
     files
 }
 
-fn app(ws: Workspace, two_paged: bool) -> Component {
+fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
     component_with(move |window, cx| {
         view::init(window, cx);
         if two_paged {
@@ -85,9 +91,13 @@ fn app(ws: Workspace, two_paged: bool) -> Component {
         files::init();
         recovery::init();
         safety::init(cx);
+        properties::init();
+        properties::watch_active(ws);
+        security::init(ws);
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
         commands::register(ws, side);
+        commands::open_paths(ws, files.iter().cloned());
         app_menus(cx, move || menus(ws));
         recovery::start_autosave(ws);
         window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
@@ -114,7 +124,7 @@ fn app(ws: Workspace, two_paged: bool) -> Component {
                 .text_color(t.text)
                 .text_size(t.scaled(14.));
             if !read_mode {
-                root = root.child(title_bar(ws)).child(document_tabs(ws));
+                root = root.child(title_bar(ws)).child(document_tabs(ws)).child(security::notice_bar(ws));
             }
             root = root.child(div().flex_1().min_h_0().child(center));
             if !read_mode {
@@ -124,6 +134,8 @@ fn app(ws: Workspace, two_paged: bool) -> Component {
                 .child(files::dialog())
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
+                .child(properties::dialog())
+                .child(security::dialog())
                 .child(command_palette())
                 .child(pages::finish())
         }
@@ -155,6 +167,8 @@ fn menus(ws: Workspace) -> Vec<AppMenu> {
         "-",
         "file.save",
         "file.save-as",
+        "-",
+        "document.properties",
         "-",
         "file.split",
         "-",

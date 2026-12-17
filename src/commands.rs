@@ -8,9 +8,11 @@ use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
 use serde_json::json;
 
-use crate::doc::{self, Doc, Fit, Workspace};
+use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::find;
 use crate::organize;
+use crate::properties;
+use crate::security;
 use crate::selection;
 use crate::sidebar::{self, Sidebar};
 use crate::text;
@@ -18,17 +20,27 @@ use crate::view::{self, Tool, ViewMode};
 use crate::viewer;
 use crate::{files, recovery, safety};
 
-/// Opens files, reporting failures as toasts.
+/// Opens files, asking for a password through the password modal when one
+/// is needed and reporting other failures as toasts.
 pub fn open_paths(ws: Workspace, paths: impl IntoIterator<Item = PathBuf>) {
     for path in paths {
-        if let Err(e) = ws.open_path(&path) {
-            toast::error(e);
-        }
+        security::open_path(ws, &path);
     }
 }
 
 fn doc_ok(ws: Workspace) -> bool {
     ws.doc().is_some()
+}
+
+/// Whether the shown document can be edited: it is open and neither its
+/// structure nor its security settings make it read-only.
+fn doc_editable(ws: Workspace) -> bool {
+    ws.doc().is_some_and(|d| d.read_only.get().is_none())
+}
+
+/// Whether the shown document's pages may be extracted into a new file.
+fn doc_allows_extraction(ws: Workspace) -> bool {
+    ws.doc().is_some_and(|d| d.read_only.get().is_none() && d.security.get().permissions.page_extraction)
 }
 
 fn with_doc(ws: Workspace, f: impl FnOnce(Doc) -> CommandResult) -> CommandResult {
@@ -46,10 +58,34 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .description("Open PDF files")
             .keys("mod-o")
             .param(Param::new("path", ParamKind::String, "A PDF to open (asks when left out)").optional())
+            .param(
+                Param::new("password", ParamKind::String, "The document password, when it needs one")
+                    .optional(),
+            )
             .run_with(move |args| {
                 if let Ok(path) = args.get::<String>("path") {
-                    let doc = ws.open_path(std::path::Path::new(&path))?;
-                    return Ok(json!({ "pages": doc.pages.get_untracked().len() }));
+                    let password = args.opt::<String>("password")?;
+                    let path = PathBuf::from(path);
+                    match ws.open_path_with_password(&path, password.as_deref()) {
+                        Ok(doc) => {
+                            return Ok(json!({
+                                "name": doc.name.get_untracked(),
+                                "pages": doc.pages.get_untracked().len(),
+                                "password_required": false,
+                            }));
+                        }
+                        Err(OpenFailure::NeedsPassword | OpenFailure::WrongPassword)
+                            if password.is_some() =>
+                        {
+                            return Err("the password is incorrect".to_string());
+                        }
+                        Err(OpenFailure::NeedsPassword | OpenFailure::WrongPassword) => {
+                            let display = path.display().to_string();
+                            security::prompt_open(ws, path);
+                            return Ok(json!({ "password_required": true, "path": display }));
+                        }
+                        Err(OpenFailure::Other(e)) => return Err(e),
+                    }
                 }
                 spawn_local(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Open")).await {
@@ -150,7 +186,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 Param::new("before_selected", ParamKind::Boolean, "Split before the selected pages instead")
                     .optional(),
             )
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_allows_extraction(ws))
             .run_with(move |args| {
                 let dir = args.opt::<String>("dir")?;
                 let every = args.opt::<i64>("every")?;
@@ -295,7 +331,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Pages")
             .description("Rotate the selected pages counterclockwise")
             .keys("mod-[")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, |doc| organize::rotate(doc, -90))),
     );
     command::register(
@@ -303,7 +339,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Pages")
             .description("Rotate the selected pages clockwise")
             .keys("mod-]")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, |doc| organize::rotate(doc, 90))),
     );
     command::register(
@@ -312,14 +348,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .description("Delete the selected pages, keeping at least one page")
             .keys("delete")
             .yield_to_text_input()
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::delete)),
     );
     command::register(
         Command::new("pages.insert-blank", "Insert Blank Page")
             .category("Pages")
             .description("Insert a blank page after the selection, at the selected page's size")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::insert_blank)),
     );
     command::register(
@@ -327,7 +363,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Pages")
             .description("Insert the pages of another PDF after the selected pages")
             .param(Param::new("path", ParamKind::String, "A PDF to insert (asks when left out)").optional())
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |args| {
                 let path = args.opt::<String>("path")?;
                 with_doc(ws, |doc| {
@@ -351,14 +387,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("pages.move-earlier", "Move Earlier")
             .category("Pages")
             .description("Move the selected pages one position earlier")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::move_earlier)),
     );
     command::register(
         Command::new("pages.move-later", "Move Later")
             .category("Pages")
             .description("Move the selected pages one position later")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::move_later)),
     );
     command::register(
@@ -366,7 +402,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Pages")
             .description("Move the selected pages to a page position")
             .param(Param::new("to", ParamKind::Integer, "The page position to move to, from 1").optional())
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |args| {
                 let to = args.opt::<i64>("to")?;
                 with_doc(ws, |doc| {
@@ -383,14 +419,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("pages.duplicate", "Duplicate Pages")
             .category("Pages")
             .description("Insert copies of the selected pages after them")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::duplicate)),
     );
     command::register(
         Command::new("pages.reverse", "Reverse Pages")
             .category("Pages")
             .description("Reverse the selected pages among themselves, or the whole document")
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_editable(ws))
             .run_with(move |_| with_doc(ws, organize::reverse)),
     );
     command::register(
@@ -435,7 +471,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 )
                 .optional(),
             )
-            .enabled_when(move || doc_ok(ws))
+            .enabled_when(move || doc_allows_extraction(ws))
             .run_with(move |args| {
                 let numbers: Option<Vec<usize>> = args.opt("pages")?;
                 with_doc(ws, |doc| files::extract(ws, doc, numbers))
@@ -1020,12 +1056,123 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
+        Command::new("document.properties", "Document Properties…")
+            .category("Document")
+            .description("Show document properties, and edit the description fields")
+            .keys("mod-d")
+            .param(Param::string("tab", "Tab to show: description, fonts, advanced or security").optional())
+            .param(Param::string("title", "Set the document title").optional())
+            .param(Param::string("author", "Set the document author").optional())
+            .param(Param::string("subject", "Set the document subject").optional())
+            .param(Param::string("keywords", "Set the document keywords").optional())
+            .enabled_when(move || doc_ok(ws))
+            .run_with(move |args| {
+                let tab = match args.opt::<String>("tab")? {
+                    Some(name) => properties::Tab::parse(&name)
+                        .ok_or_else(|| format!("unknown properties tab `{name}`"))?,
+                    None => properties::Tab::Description,
+                };
+                let mut updates = Vec::new();
+                for (key, arg) in [
+                    ("Title", "title"),
+                    ("Author", "author"),
+                    ("Subject", "subject"),
+                    ("Keywords", "keywords"),
+                ] {
+                    if let Some(value) = args.opt::<String>(arg)? {
+                        updates.push((key, value));
+                    }
+                }
+                with_doc(ws, |doc| {
+                    if updates.is_empty() {
+                        properties::open(doc, tab);
+                        let mut snapshot = properties::snapshot_json(doc);
+                        if let Some(map) = snapshot.as_object_mut() {
+                            map.insert("open".into(), json!(true));
+                            map.insert("tab".into(), json!(tab.as_str()));
+                        }
+                        Ok(snapshot)
+                    } else {
+                        properties::apply_description(doc, &updates)?;
+                        let mut snapshot = properties::snapshot_json(doc);
+                        if let Some(map) = snapshot.as_object_mut() {
+                            map.insert("applied".into(), json!(true));
+                        }
+                        Ok(snapshot)
+                    }
+                })
+            }),
+    );
+    command::register(
+        Command::new("document.unlock", "Unlock with Owner Password…")
+            .category("Document")
+            .description("Enter the owner (permissions) password to lift this document's restrictions")
+            .param(Param::string("password", "The owner (permissions) password").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.security.get().can_unlock))
+            .run_with(move |args| {
+                with_doc(ws, |doc| {
+                    if let Some(password) = args.opt::<String>("password")? {
+                        security::unlock_command(doc, &password)
+                    } else {
+                        security::prompt_unlock(doc);
+                        Ok(json!({ "prompted": true }))
+                    }
+                })
+            }),
+    );
+    command::register(
+        Command::new("document.protect", "Protect with Password")
+            .category("Document")
+            .description("Protect the document with an open password and permissions; applied when saved")
+            .hide_from_palette()
+            .param(Param::string("open_password", "Password needed to open the document").optional())
+            .param(
+                Param::string(
+                    "permissions_password",
+                    "Owner password needed to change security and lift restrictions",
+                )
+                .optional(),
+            )
+            .param(Param::string("owner_password", "Alias for permissions_password").optional())
+            .param(Param::string("printing", "Printing: none, low or high").optional())
+            .param(
+                Param::string(
+                    "changes",
+                    "Changes: none, pages, fill-sign, comment-fill-sign or any-except-extract",
+                )
+                .optional(),
+            )
+            .param(Param::boolean("copy", "Allow copying text and images").optional())
+            .param(Param::boolean("accessibility", "Allow accessibility text access").optional())
+            .param(Param::string("algorithm", "Encryption: aes-256, aes-128, rc4-128 or rc4-40").optional())
+            .param(Param::boolean("encrypt_metadata", "Encrypt metadata (default true)").optional())
+            .enabled_when(move || ws.doc().is_some_and(|d| d.security.get().allows_security_change))
+            .run_with(move |args| with_doc(ws, |doc| security::protect_command(doc, args))),
+    );
+    command::register(
+        Command::new("document.remove-protection", "Remove Security")
+            .category("Document")
+            .description("Remove password protection from the document; applied when saved")
+            .enabled_when(move || {
+                ws.doc().is_some_and(|d| {
+                    let security = d.security.get();
+                    security.encrypted && security.allows_security_change
+                })
+            })
+            .run_with(move |_| with_doc(ws, security::remove_protection_command)),
+    );
+    command::register(
         Command::new("document.info", "Document Info")
             .category("Document")
-            .description("The shown document's name, page count, size and properties")
+            .description("The shown document's name, page count, size, properties, fonts and security")
             .hide_from_palette()
             .run_with(move |_| {
                 with_doc(ws, |doc| {
+                    let description = doc.description.get_untracked();
+                    let fonts = doc.fonts.get_untracked();
+                    let advanced = doc.advanced.get_untracked();
+                    let security = doc.security.get_untracked();
+                    let read_only = doc.read_only.get_untracked();
                     Ok(json!({
                         "name": doc.name.get_untracked(),
                         "path": doc.path.get_untracked(),
@@ -1054,6 +1201,31 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         "dirty": doc.dirty.get_untracked(),
                         "can_undo": doc.undo.get_untracked(),
                         "can_redo": doc.redo.get_untracked(),
+                        "read_only": read_only.is_some(),
+                        "read_only_reason": read_only,
+                        "restricted": security.restricted,
+                        "encrypted": security.encrypted,
+                        "title": description.title,
+                        "author": description.author,
+                        "subject": description.subject,
+                        "keywords": description.keywords,
+                        "creator": description.creator,
+                        "producer": description.producer,
+                        "pdf_version": advanced.pdf_version,
+                        "page_size": advanced.page_size,
+                        "page_count": advanced.page_count,
+                        "file_size": advanced.file_size,
+                        "tagged": advanced.tagged,
+                        "linearized": advanced.linearized,
+                        "form_fields": advanced.form_fields,
+                        "layers": advanced.layers,
+                        "attachments": advanced.attachments,
+                        "has_javascript": advanced.javascript,
+                        "description": description.json(),
+                        "fonts": fonts.iter().map(properties::FontEntry::json).collect::<Vec<_>>(),
+                        "font_count": fonts.len(),
+                        "advanced": advanced.json(),
+                        "security": security.json(),
                         "properties": doc.info.get_untracked().iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
                     }))
                 })

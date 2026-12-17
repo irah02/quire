@@ -12,8 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pdfcraft_engine::{DocId, Document, Edit, Session};
+use pdfcraft_render::OpenError;
 use ripplet::Root;
 use ripplet::prelude::*;
+
+use crate::properties::{AdvancedInfo, DescriptionInfo, FontEntry};
+use crate::security::SecurityInfo;
 
 thread_local! {
     static SESSION: RefCell<Session> = RefCell::new(Session::new());
@@ -29,6 +33,33 @@ pub fn with_session<R>(f: impl FnOnce(&mut Session) -> R) -> R {
 /// Runs `f` with an open document, if it is still open.
 pub fn with_document<R>(id: DocId, f: impl FnOnce(&Document) -> R) -> Option<R> {
     SESSION.with(|s| s.borrow().get(id).map(f))
+}
+
+/// Why a file could not be opened, keeping password failures distinct so the
+/// UI can ask for a password and retry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// The file is encrypted and needs a password to open.
+    NeedsPassword,
+    /// A password was supplied but it was not accepted.
+    WrongPassword,
+    /// Any other reason, already worded for the user.
+    Other(String),
+}
+
+impl OpenFailure {
+    /// The message shown when the failure is reported as a plain error.
+    pub fn message(&self, path: &Path) -> String {
+        let name =
+            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        match self {
+            OpenFailure::NeedsPassword => {
+                format!("Couldn't open {name}: the document is protected by a password")
+            }
+            OpenFailure::WrongPassword => format!("Couldn't open {name}: the password is incorrect"),
+            OpenFailure::Other(message) => message.clone(),
+        }
+    }
 }
 
 /// One page as views see it.
@@ -69,6 +100,14 @@ pub struct Doc {
     pub pages: Signal<Arc<Vec<PageInfo>>>,
     pub outline: Signal<Arc<Vec<Bookmark>>>,
     pub info: Signal<Arc<Vec<(String, String)>>>,
+    /// Editable document description and read-only dates.
+    pub description: Signal<Arc<DescriptionInfo>>,
+    /// Fonts the document references.
+    pub fonts: Signal<Arc<Vec<FontEntry>>>,
+    /// File-level facts for Document Properties ▸ Advanced.
+    pub advanced: Signal<Arc<AdvancedInfo>>,
+    /// Encryption and permissions for Document Properties ▸ Security.
+    pub security: Signal<Arc<SecurityInfo>>,
     pub dirty: Signal<bool>,
     /// Labels of the edit Undo and Redo would reverse, if any.
     pub undo: Signal<Option<String>>,
@@ -99,14 +138,19 @@ pub struct Doc {
 }
 
 impl Doc {
-    /// Opens a file.
-    pub fn open(path: &Path) -> Result<Doc, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    /// Opens a file, optionally with a password (user or owner).
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| OpenFailure::Other(format!("Couldn't read {}: {e}", path.display())))?;
         let name =
             path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let file = Some(path.display().to_string());
-        let id = with_session(|s| s.open(name.clone(), file, Arc::new(bytes), None))
-            .map_err(|e| format!("Couldn't open {name}: {e}"))?;
+        let id =
+            with_session(|s| s.open(name.clone(), file, Arc::new(bytes), password)).map_err(|e| match e {
+                OpenError::NeedsPassword => OpenFailure::NeedsPassword,
+                OpenError::WrongPassword => OpenFailure::WrongPassword,
+                other => OpenFailure::Other(format!("Couldn't open {name}: {other}")),
+            })?;
         let doc = Doc::track(id, name);
         doc.path.set(Some(path.to_path_buf()));
         Ok(doc)
@@ -143,6 +187,10 @@ impl Doc {
             pages: signal(Arc::new(Vec::new())),
             outline: signal(Arc::new(Vec::new())),
             info: signal(Arc::new(Vec::new())),
+            description: signal(Arc::new(DescriptionInfo::default())),
+            fonts: signal(Arc::new(Vec::new())),
+            advanced: signal(Arc::new(AdvancedInfo::default())),
+            security: signal(Arc::new(SecurityInfo::default())),
             dirty: signal(false),
             undo: signal(None),
             redo: signal(None),
@@ -167,6 +215,7 @@ impl Doc {
     /// is only written when its value changed, so unchanged views don't
     /// re-render.
     pub fn sync(&self) {
+        with_session(|s| s.refresh_fonts(self.id));
         let Some(state) = with_document(self.id, |d| {
             let pages: Vec<PageInfo> = d
                 .info
@@ -174,46 +223,69 @@ impl Doc {
                 .iter()
                 .map(|p| PageInfo { width: p.width, height: p.height, label: p.label.clone() })
                 .collect();
+            let description = DescriptionInfo::read(d);
+            let fonts = FontEntry::read(d);
+            let advanced = AdvancedInfo::read(d);
+            let security = SecurityInfo::read(d);
             let info = [
-                ("Title", d.info.title.clone()),
-                ("Author", d.info.author.clone()),
-                ("Subject", d.info.subject.clone()),
-                ("Keywords", d.info.keywords.clone()),
-                ("Creator", d.info.creator.clone()),
-                ("Producer", d.info.producer.clone()),
+                ("Title", description.title.clone()),
+                ("Author", description.author.clone()),
+                ("Subject", description.subject.clone()),
+                ("Keywords", description.keywords.clone()),
+                ("Creator", description.creator.clone()),
+                ("Producer", description.producer.clone()),
             ]
             .into_iter()
-            .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| (k.to_string(), v)))
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| (k.to_string(), v)))
             .chain([
-                ("PDF version".to_string(), d.info.pdf_version.clone()),
-                ("File size".to_string(), file_size(d.bytes.len())),
-                ("Tagged".to_string(), yes_no(d.info.tagged)),
-                ("Encrypted".to_string(), yes_no(d.info.encrypted)),
+                ("PDF version".to_string(), advanced.pdf_version.clone()),
+                ("File size".to_string(), advanced.file_size_text.clone()),
+                ("Tagged".to_string(), yes_no(advanced.tagged)),
+                ("Linearized".to_string(), yes_no(advanced.linearized)),
+                ("Form fields".to_string(), advanced.form_fields.to_string()),
+                ("Layers".to_string(), advanced.layers.to_string()),
+                ("Attachments".to_string(), advanced.attachments.to_string()),
+                ("Encrypted".to_string(), yes_no(security.encrypted)),
             ])
-            .collect::<Vec<_>>();
-            (
-                pages,
-                bookmarks(&d.info.outline),
-                info,
-                d.dirty,
-                d.can_undo().map(str::to_string),
-                d.can_redo().map(str::to_string),
-                Arc::as_ptr(&d.display) as usize,
-                d.read_only_reason.clone(),
+            .chain(security.method.clone().map(|method| ("Security".to_string(), method)))
+            .chain(
+                (security.encrypted && security.opened_with != "unencrypted")
+                    .then(|| ("Opened with".to_string(), security.opened_with_label().to_string())),
             )
+            .chain(security.restricted.then(|| ("Restricted".to_string(), "Yes".to_string())))
+            .collect::<Vec<_>>();
+            let read_only = read_only_reason(d);
+            Snapshot {
+                pages,
+                outline: bookmarks(&d.info.outline),
+                info,
+                description,
+                fonts,
+                advanced,
+                security,
+                dirty: d.dirty,
+                undo: d.can_undo().map(str::to_string),
+                redo: d.can_redo().map(str::to_string),
+                look: Arc::as_ptr(&d.display) as usize,
+                read_only,
+            }
         }) else {
             return;
         };
-        let (pages, outline, info, dirty, undo, redo, look, read_only) = state;
         let old_look = self.look.get_untracked();
-        set_if_changed(self.pages, Arc::new(pages));
-        set_if_changed(self.outline, Arc::new(outline));
-        set_if_changed(self.info, Arc::new(info));
-        set_if_changed(self.dirty, dirty);
-        set_if_changed(self.undo, undo);
-        set_if_changed(self.redo, redo);
-        set_if_changed(self.look, look);
-        set_if_changed(self.read_only, read_only);
+        set_if_changed(self.pages, Arc::new(state.pages));
+        set_if_changed(self.outline, Arc::new(state.outline));
+        set_if_changed(self.info, Arc::new(state.info));
+        set_if_changed(self.description, Arc::new(state.description));
+        set_if_changed(self.fonts, Arc::new(state.fonts));
+        set_if_changed(self.advanced, Arc::new(state.advanced));
+        set_if_changed(self.security, Arc::new(state.security));
+        set_if_changed(self.dirty, state.dirty);
+        set_if_changed(self.undo, state.undo);
+        set_if_changed(self.redo, state.redo);
+        set_if_changed(self.look, state.look);
+        set_if_changed(self.read_only, state.read_only);
+        let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
         }
@@ -243,6 +315,14 @@ impl Doc {
     /// Applies an edit through the engine, then syncs.
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
+        self.sync();
+        result
+    }
+
+    /// Enters the owner (permissions) password of a restricted document,
+    /// lifting its restrictions for this session. Not an undoable edit.
+    pub fn unlock(&self, password: &str) -> Result<(), String> {
+        let result = with_session(|s| s.unlock(self.id, password)).map_err(|e| e.to_string());
         self.sync();
         result
     }
@@ -300,6 +380,36 @@ impl Doc {
     /// Number of pages.
     pub fn page_count(&self) -> usize {
         self.pages.with(|p| p.len())
+    }
+}
+
+/// The engine state copied into a document's signals by [`Doc::sync`].
+struct Snapshot {
+    pages: Vec<PageInfo>,
+    outline: Vec<Bookmark>,
+    info: Vec<(String, String)>,
+    description: DescriptionInfo,
+    fonts: Vec<FontEntry>,
+    advanced: AdvancedInfo,
+    security: SecurityInfo,
+    dirty: bool,
+    undo: Option<String>,
+    redo: Option<String>,
+    look: usize,
+    read_only: Option<String>,
+}
+
+/// Why editing the document is refused, if it is: either the structure could
+/// not be read for editing, or its security settings do not allow changes.
+fn read_only_reason(doc: &Document) -> Option<String> {
+    if let Some(reason) = &doc.read_only_reason {
+        return Some(reason.clone());
+    }
+    let permissions = doc.permissions()?;
+    if permissions.owner || (permissions.modify() && permissions.assemble()) {
+        None
+    } else {
+        Some("This document restricts editing".to_string())
     }
 }
 
@@ -421,6 +531,12 @@ impl Workspace {
 
     /// Opens a file, or shows it if it's already open.
     pub fn open_path(&self, path: &Path) -> Result<Doc, String> {
+        self.open_path_with_password(path, None).map_err(|e| e.message(path))
+    }
+
+    /// Opens a file (with an optional password), or shows it if it's already
+    /// open. Password failures stay distinguishable for the password prompt.
+    pub fn open_path_with_password(&self, path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if let Some(doc) = self.docs.with_untracked(|d| {
             d.iter()
@@ -430,7 +546,7 @@ impl Workspace {
             self.active.set(Some(doc.id));
             return Ok(doc);
         }
-        let doc = Doc::open(path)?;
+        let doc = Doc::open_with_password(path, password)?;
         self.add(doc);
         Ok(doc)
     }

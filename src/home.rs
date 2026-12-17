@@ -589,7 +589,10 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
 /// lays rows out in wrapped columns; `max_height` makes the body scroll.
 /// The tools shown on the home screen and in All Tools, by task. Everything
 /// else is a menu item or in the command palette.
-const TOOL_GROUPS: &[(&str, &[(&str, Icon, &str, &str)])] = &[
+/// A tool card: command id, icon, card name and what it is for.
+type ToolCard = (&'static str, Icon, &'static str, &'static str);
+
+const TOOL_GROUPS: &[(&str, &[ToolCard])] = &[
     (
         "Organize",
         &[

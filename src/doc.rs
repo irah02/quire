@@ -132,9 +132,15 @@ pub struct Bookmark {
     pub children: Vec<Bookmark>,
 }
 
+/// The largest zoom [`Fit::Auto`] comes to.
+pub const AUTO_MAX_ZOOM: f32 = 1.25;
+
 /// How the page view sizes pages.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fit {
+    /// The default: the widest page fills the view's width, up to
+    /// [`AUTO_MAX_ZOOM`], so pages stay a comfortable size on wide windows.
+    Auto,
     /// The widest page fills the view's width.
     Width,
     /// A whole page fits in the view.
@@ -254,7 +260,7 @@ impl Doc {
             redo: signal(None),
             look: signal(0),
             read_only: signal(None),
-            fit: signal(Fit::Width),
+            fit: signal(Fit::Auto),
             zoom: signal(1.0),
             scroll: signal((0., 0.)),
             current: signal(0),

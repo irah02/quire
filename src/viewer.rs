@@ -262,6 +262,9 @@ impl Layout {
         let rows = page_rows(pages.len(), view);
         let zoom = match fit {
             Fit::Zoom(z) => z,
+            Fit::Auto => {
+                Self::zoom_for_view(Fit::Width, pages, current, viewport, view).min(crate::doc::AUTO_MAX_ZOOM)
+            }
             Fit::Width => match view.mode {
                 ViewMode::TwoUp => {
                     let mut min = f32::INFINITY;

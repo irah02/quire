@@ -49,7 +49,7 @@ use ripplet::gpui::{ExternalPaths, FontWeight, MouseButton, Role};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, icon_button};
 
-use crate::view::{ViewMode, use_theme};
+use crate::view::use_theme;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -416,71 +416,61 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
     let fit = doc.fit.get();
     let zoom = doc.zoom.get();
     let state = view::state();
-    let mode = state.mode.get();
-    let light = state.light.get();
     let active_tool = state.tool.get();
     let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
         icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
     };
-    bar.child(tool("status-prev", Icon::ChevronUp, "Previous page", false, "go.previous-page"))
+    let divider = || div().w(px(1.)).h(px(16.)).mx_1().bg(t.border);
+    // Left: where you are. Centre: what the pointer does. Right: how big.
+    // Page layout, view rotation and the theme are in the View menu.
+    let left = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(tool("status-prev", Icon::ChevronUp, "Previous page", false, "go.previous-page"))
         .child(tool("status-next", Icon::ChevronDown, "Next page", false, "go.next-page"))
         .child(
             div()
                 .id("status-page")
                 .debug_selector(|| "status-page".into())
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
                 .text_color(t.text)
+                .hover(move |s| s.bg(t.border.opacity(0.5)))
+                .tooltip(tooltip(format!("Go to page… · {size}")))
+                .on_click(|_, _, _| command::trigger("go.page", Args::new()))
                 .child(page_text),
-        )
-        .child(div().pl_3().border_l_1().border_color(t.border).child(size))
-        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
-        .child(tool(
-            "status-select-tool",
-            Icon::MousePointer2,
-            "Select tool (V)",
-            active_tool == view::Tool::Select,
-            "view.select-tool",
-        ))
-        .child(tool(
-            "status-hand-tool",
-            Icon::Hand,
-            "Hand tool (H)",
-            active_tool == view::Tool::Hand,
-            "view.hand-tool",
-        ))
-        .child(tool(
-            "status-redact-tool",
-            Icon::Eraser,
-            "Redact tool",
-            active_tool == view::Tool::Redact,
-            "tool.redact",
-        ))
-        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
-        .child(tool(
-            "status-continuous",
-            Icon::Menu,
-            "Continuous view",
-            mode == ViewMode::Continuous,
-            "view.continuous",
-        ))
-        .child(tool(
-            "status-single-page",
-            Icon::Square,
-            "Single page view",
-            mode == ViewMode::SinglePage,
-            "view.single-page",
-        ))
-        .child(tool("status-two-up", Icon::Images, "Two-up view", mode == ViewMode::TwoUp, "view.two-up"))
-        .child(tool(
-            "status-rotate-ccw",
-            Icon::RotateCcw,
-            "Rotate view counterclockwise",
-            false,
-            "view.rotate-ccw",
-        ))
-        .child(tool("status-rotate-cw", Icon::RotateCw, "Rotate view clockwise", false, "view.rotate-cw"))
-        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
-        .child(tool("status-theme", Icon::SunMoon, "Toggle light/dark theme", light, "view.toggle-theme"))
-        .child(div().flex_1())
+        );
+    let modes = [
+        ("status-select-tool", Icon::MousePointer2, "Select (V)", view::Tool::Select, "view.select-tool"),
+        ("status-hand-tool", Icon::Hand, "Hand (H)", view::Tool::Hand, "view.hand-tool"),
+        ("status-comment-tool", Icon::Highlighter, "Comment", view::Tool::Comment, "tool.comment"),
+        ("status-sign-tool", Icon::Signature, "Fill & Sign", view::Tool::FillSign, "sign.fill.text"),
+        ("status-redact-tool", Icon::Eraser, "Redact", view::Tool::Redact, "tool.redact"),
+    ];
+    let mut segmented = div()
+        .id("status-tools")
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .p_0p5()
+        .rounded_md()
+        .bg(t.background)
+        .border_1()
+        .border_color(t.border);
+    for (id, ic, tip, mode_tool, cmd) in modes {
+        segmented = segmented.child(tool(id, ic, tip, active_tool == mode_tool, cmd));
+    }
+    let right = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap_1()
         .child(tool(
             "status-fit-width",
             Icon::ArrowLeftRight,
@@ -489,16 +479,17 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
             "view.fit-width",
         ))
         .child(tool("status-fit-page", Icon::Maximize, "Fit page", fit == Fit::Page, "view.fit-page"))
-        .child(div().w(px(1.)).h(px(16.)).bg(t.border))
+        .child(divider())
         .child(tool("status-zoom-out", Icon::ZoomOut, "Zoom out", false, "view.zoom-out"))
         .child(
             div()
                 .id("status-zoom")
                 .debug_selector(|| "status-zoom".into())
-                .w(px(52.))
+                .w(px(48.))
                 .text_center()
                 .text_color(t.text)
                 .child(format!("{:.0}%", zoom * 100.)),
         )
-        .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"))
+        .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"));
+    bar.child(left).child(segmented).child(right)
 }

@@ -968,7 +968,10 @@ pub fn tags_panel(doc: Doc) -> Component {
                 });
             } else if let Some(first) = cache.tags.first() {
                 untrack(|| ui.tag_selected.set(Some(first.object)));
-            } else {
+            } else if selected.is_some() {
+                // Only when it changes: this effect reads `tag_selected`, and
+                // every `set` notifies, so clearing an empty selection would
+                // re-run it forever (a document with no tags froze the app).
                 untrack(|| ui.tag_selected.set(None));
             }
         });

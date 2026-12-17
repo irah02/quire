@@ -15,6 +15,7 @@
 
 mod annot;
 mod commands;
+mod content;
 mod create;
 mod doc;
 mod edit_text;
@@ -25,6 +26,7 @@ mod find;
 mod forms;
 mod home;
 mod jobs;
+mod marks;
 mod menubar;
 mod optimize;
 mod organize;
@@ -35,9 +37,11 @@ mod recovery;
 mod redact;
 mod safety;
 mod sanitize;
+mod search;
 mod security;
 mod selection;
 mod sidebar;
+mod snapshot;
 mod text;
 mod view;
 mod viewer;
@@ -103,6 +107,12 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         organize::init();
         files::init();
         jobs::init();
+        marks::init(ws);
+        content::init();
+        content::watch_active(ws);
+        snapshot::init();
+        snapshot::watch_active(ws);
+        search::init(ws);
         create::init(ws);
         export::init();
         recovery::init();
@@ -181,6 +191,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .children(home::dialogs(ws))
                 .child(create::dialogs())
                 .child(export::dialogs(ws))
+                .child(marks::dialogs())
+                .child(content::dialogs())
+                .child(search::dialogs(ws))
                 .child(jobs::dialog())
                 .child(command_palette())
                 .child(pages::finish())

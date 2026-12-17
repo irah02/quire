@@ -30,6 +30,14 @@ pub struct Selection {
     pub head: GlyphPos,
 }
 
+/// A rectangular (column) selection on one page, in page view-space points
+/// (top-left origin, after the page's `/Rotate`, before the view's rotation).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnSelection {
+    pub page: usize,
+    pub rect: [f32; 4],
+}
+
 impl Selection {
     /// A selection from `anchor` to `head`, in either reading order.
     pub fn new(anchor: GlyphPos, head: GlyphPos) -> Self {
@@ -61,24 +69,54 @@ impl Selection {
     }
 }
 
-/// Whether `doc` currently has a text selection.
+/// Whether `doc` currently has a text selection (reading order or column).
 pub fn has_selection(doc: Doc) -> bool {
-    doc.selection.get().is_some()
+    doc.selection.get().is_some() || doc.column.get().is_some()
 }
 
-/// Clears the selection.
+/// Clears the selection (both reading-order and column).
 pub fn clear(doc: Doc) {
     if doc.selection.with_untracked(|s| s.is_some()) {
         doc.selection.set(None);
     }
+    clear_column(doc);
 }
 
-/// Replaces the selection with `anchor`..`head`.
+/// Clears the column selection, if any.
+pub fn clear_column(doc: Doc) {
+    if doc.column.with_untracked(|c| c.is_some()) {
+        doc.column.set(None);
+    }
+}
+
+/// Replaces the selection with `anchor`..`head`, clearing any column selection.
 pub fn set(doc: Doc, anchor: GlyphPos, head: GlyphPos) {
+    clear_column(doc);
     let selection = Selection::new(anchor, head);
     if doc.selection.with_untracked(|s| s.as_ref() != Some(&selection)) {
         doc.selection.set(Some(selection));
     }
+}
+
+/// Selects the text inside a rectangular page area, clearing any reading-order selection.
+pub fn set_column(doc: Doc, page: usize, mut rect: [f32; 4]) {
+    if doc.selection.with_untracked(|s| s.is_some()) {
+        doc.selection.set(None);
+    }
+    rect = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
+    let column = ColumnSelection { page, rect };
+    if doc.column.with_untracked(|c| *c != Some(column)) {
+        doc.column.set(Some(column));
+    }
+}
+
+/// The column selection's text, if the document has one with selectable text.
+pub fn column_text(doc: Doc) -> Option<String> {
+    let column = doc.column.get_untracked()?;
+    let text = page_text(doc, column.page)?;
+    let glyphs = text.glyphs_in(column.rect);
+    let out = if glyphs.is_empty() { String::new() } else { text.column_text(&glyphs) };
+    (!out.is_empty()).then_some(out)
 }
 
 /// Extends the selection to `head`, keeping its anchor.
@@ -145,6 +183,9 @@ pub fn select_all_page(doc: Doc) -> Result<usize, String> {
 /// The selected text, pages in reading order, each page on its own line.
 /// Returns `None` when nothing is selected or the selection has no text.
 pub fn selected_text(doc: Doc) -> Option<String> {
+    if let Some(text) = column_text(doc) {
+        return Some(text);
+    }
     let selection = doc.selection.get_untracked()?;
     let count = doc.pages.with_untracked(|p| p.len());
     if count == 0 {

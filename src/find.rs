@@ -140,6 +140,11 @@ pub fn is_open() -> bool {
     ui().open.get()
 }
 
+/// The current find query text (for prefilling the Replace dialog).
+pub fn query_text() -> String {
+    ui().query.get_untracked()
+}
+
 /// A monotonic counter the viewer reads to repaint when highlights change.
 pub fn tick() -> u64 {
     ui().tick.get()

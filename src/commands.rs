@@ -1419,6 +1419,12 @@ pub fn register(ws: Workspace, side: Sidebar) {
     // ---- Create and export -------------------------------------------------
     crate::create::register_commands(ws);
     crate::export::register_commands(ws);
+
+    // ---- Page decoration, content tools, snapshot/column select, search ----
+    crate::marks::register_commands(ws);
+    crate::content::register_commands(ws);
+    crate::snapshot::register_commands(ws);
+    crate::search::register_commands(ws);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

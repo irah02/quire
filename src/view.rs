@@ -69,6 +69,14 @@ pub enum Tool {
     /// Edit text & images: click text blocks to edit them in place and select
     /// or drag images to move, resize, replace or delete them.
     EditText,
+    /// Add text: click a page to place a text box.
+    AddText,
+    /// Add a link: drag a rectangle on a page, then set its destination.
+    Link,
+    /// Snapshot: drag a rectangle to copy that area to the clipboard as an image.
+    Snapshot,
+    /// Column select: drag a rectangle to select the text inside it.
+    ColumnSelect,
 }
 
 impl Tool {
@@ -81,6 +89,10 @@ impl Tool {
             Tool::Redact => "redact",
             Tool::FillSign => "fill-sign",
             Tool::EditText => "edit-text",
+            Tool::AddText => "add-text",
+            Tool::Link => "link",
+            Tool::Snapshot => "snapshot",
+            Tool::ColumnSelect => "column-select",
         }
     }
 }
@@ -252,6 +264,12 @@ pub fn set_tool(tool: Tool) -> Tool {
     if tool != Tool::EditText {
         crate::edit_text::leave_tool();
     }
+    if tool != Tool::Link {
+        crate::content::leave_tool();
+    }
+    if tool != Tool::Snapshot && tool != Tool::ColumnSelect {
+        crate::snapshot::leave_tool();
+    }
     state().tool.set(tool);
     tool
 }
@@ -272,6 +290,19 @@ pub fn write_to_clipboard(text: String) {
     spawn_local(async move {
         app.update(|cx| {
             cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_string(text));
+        });
+    })
+    .detach();
+}
+
+/// Writes a PNG image to the clipboard through the window's app handle.
+pub fn write_image_to_clipboard(png: Vec<u8>) {
+    let win = WINDOW.with(|w| w.borrow().clone());
+    let Some((_, app)) = win else { return };
+    spawn_local(async move {
+        app.update(|cx| {
+            let image = ripplet::gpui::Image::from_bytes(ripplet::gpui::ImageFormat::Png, png);
+            cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_image(&image));
         });
     })
     .detach();

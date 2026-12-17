@@ -386,6 +386,9 @@ enum DragMode {
     AnnotDraw,
     RedactMark,
     EditText,
+    Link,
+    Snapshot,
+    ColumnSelect,
 }
 
 thread_local! {
@@ -608,6 +611,9 @@ fn render(
     let _ = crate::find::tick();
     let _ = crate::text::tick();
     crate::edit_text::paint_tick();
+    crate::content::paint_tick();
+    crate::snapshot::paint_tick();
+    let _ = doc.column.get();
     crate::text::request(doc);
     let pages_info = doc.pages.get();
     let look = doc.look.get();
@@ -693,6 +699,59 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::AddText {
+                    if let Some(page) = l.page_at_point(content_pos.0, content_pos.1)
+                        && let Some(info) = pages.get(page)
+                        && let Some(view_pt) =
+                            annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    {
+                        crate::content::add_text_clicked(doc, page, view_pt);
+                    }
+                    set_drag_mode(DragMode::None);
+                    window.refresh();
+                    return;
+                }
+                if tool_now == view::Tool::Link {
+                    if let Some(reason) = doc.read_only.get_untracked() {
+                        toast::error(reason);
+                        set_drag_mode(DragMode::None);
+                        return;
+                    }
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    crate::content::link_draft_start(doc, page, view_pt);
+                    set_drag_mode(DragMode::Link);
+                    window.refresh();
+                    return;
+                }
+                if tool_now == view::Tool::Snapshot || tool_now == view::Tool::ColumnSelect {
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    crate::snapshot::draft_start(doc, page, view_pt);
+                    set_drag_mode(if tool_now == view::Tool::Snapshot {
+                        DragMode::Snapshot
+                    } else {
+                        DragMode::ColumnSelect
+                    });
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::EditText {
                     if let Err(err) = crate::edit_text::pointer_down(doc, &l, &pages, content_pos) {
                         toast::error(err);
@@ -783,6 +842,22 @@ fn render(
                     }
                     return;
                 }
+                if tool_now == view::Tool::Select && e.modifiers.alt {
+                    let Some(page) = l.page_at_point(content_pos.0, content_pos.1) else {
+                        set_drag_mode(DragMode::None);
+                        return;
+                    };
+                    let Some(info) = pages.get(page) else { return };
+                    let Some(view_pt) =
+                        annot::content_to_view_point(&l, page, info, content_pos.0, content_pos.1)
+                    else {
+                        return;
+                    };
+                    crate::snapshot::draft_start(doc, page, view_pt);
+                    set_drag_mode(DragMode::ColumnSelect);
+                    window.refresh();
+                    return;
+                }
                 if let Some((field, widget)) =
                     crate::forms::widget_at(doc, &l, &pages, content_pos.0, content_pos.1)
                 {
@@ -865,6 +940,16 @@ fn render(
                     crate::edit_text::pointer_move(doc, &l, &pages, content_pos);
                     window.refresh();
                 }
+                DragMode::Link => {
+                    let pages = doc.pages.get_untracked();
+                    crate::content::link_draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
+                DragMode::Snapshot | DragMode::ColumnSelect => {
+                    let pages = doc.pages.get_untracked();
+                    crate::snapshot::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -889,6 +974,21 @@ fn render(
                 }
                 if mode == DragMode::EditText
                     && let Err(err) = crate::edit_text::pointer_up(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::Link
+                    && let Err(err) = crate::content::link_draft_finish(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::Snapshot
+                    && let Err(err) = crate::snapshot::draft_finish_snapshot(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::ColumnSelect
+                    && let Err(err) = crate::snapshot::draft_finish_column(doc)
                 {
                     toast::error(err);
                 }
@@ -1063,6 +1163,10 @@ fn render(
         root = root.child(crate::fillsign::toolbar(doc));
     } else if tool == view::Tool::EditText {
         root = root.child(crate::edit_text::toolbar(doc));
+    } else if tool == view::Tool::AddText || tool == view::Tool::Link {
+        root = root.child(crate::content::toolbar(doc));
+    } else if tool == view::Tool::Snapshot || tool == view::Tool::ColumnSelect {
+        root = root.child(crate::snapshot::toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1129,6 +1233,18 @@ fn update_cursor(
             CursorStyle::Crosshair
         };
         window.set_window_cursor_style(style);
+        return;
+    }
+    if tool == view::Tool::AddText {
+        window.set_window_cursor_style(CursorStyle::IBeam);
+        return;
+    }
+    if tool == view::Tool::Link || tool == view::Tool::Snapshot {
+        window.set_window_cursor_style(CursorStyle::Crosshair);
+        return;
+    }
+    if tool == view::Tool::ColumnSelect {
+        window.set_window_cursor_style(CursorStyle::IBeam);
         return;
     }
     if tool == view::Tool::Select && annot::annotation_at(doc, layout, pages, cx, cy).is_some() {
@@ -1248,6 +1364,27 @@ fn paint_pages(
                 info,
                 accent,
                 edit_text_active,
+            );
+            crate::content::paint_page_overlays(
+                window,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
+            );
+            crate::snapshot::paint_page_overlays(
+                window,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
+                selection_color,
             );
         }
     });

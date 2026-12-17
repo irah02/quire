@@ -1,10 +1,11 @@
 //! Find in document: text extraction, the find bar, highlights and navigation.
 //!
 //! Text extraction runs on the engine's single-threaded page renderer, off the
-//! UI thread. A document's page text is cached per `look` (the identity of its
-//! displayed bytes), and delivered in batches so a long document starts
-//! highlighting matches before every page is extracted. Queries are debounced
-//! and use a generation counter so stale searches are dropped.
+//! UI thread, in batches so a long document starts highlighting matches before
+//! every page is extracted. Each batch is searched and its page text dropped,
+//! so searching a long document keeps only its matches, not every page's
+//! glyphs. Queries are debounced and use a generation counter so stale searches
+//! are dropped.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 use crate::view::use_theme;
 use pdfcraft_engine::DocId;
-use pdfcraft_render::PageText;
+use pdfcraft_render::{PageRenderer, PageText};
 use ripplet::gpui::{KeyBinding, KeyDownEvent, Role, Stateful};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
@@ -23,6 +24,8 @@ use crate::viewer;
 
 /// Debounce after the last query/option change.
 const DEBOUNCE: Duration = Duration::from_millis(120);
+/// Pages extracted per background search batch, so results show quickly.
+const SEARCH_BATCH_PAGES: usize = 8;
 
 /// One match in a page: its page, text, and merged line rects in page points.
 #[derive(Clone, Debug, PartialEq)]
@@ -253,100 +256,80 @@ fn begin_search(doc: Doc, generation: u64) {
     if with_document(doc.id, |_| ()).is_none() {
         return;
     }
-    let ui = ui();
-    let query = ui.query.get_untracked();
-    let case_sensitive = ui.case_sensitive.get_untracked();
-    let whole_words = ui.whole_words.get_untracked();
+    let bar = ui();
+    let query = bar.query.get_untracked();
+    let case_sensitive = bar.case_sensitive.get_untracked();
+    let whole_words = bar.whole_words.get_untracked();
     let look = doc.look.get_untracked();
     let key = MatchKey { doc: doc.id, look, query: query.clone(), case_sensitive, whole_words };
 
     if query.trim().is_empty() {
         batch(|| {
-            ui.doc.set(Some(doc.id));
-            ui.matches.set(Arc::new(Vec::new()));
-            ui.current.set(0);
-            ui.searching.set(None);
+            bar.doc.set(Some(doc.id));
+            bar.matches.set(Arc::new(Vec::new()));
+            bar.current.set(0);
+            bar.searching.set(None);
             remove_highlights(doc.id);
-            ui.tick.update(|n| *n = n.wrapping_add(1));
+            bar.tick.update(|n| *n = n.wrapping_add(1));
         });
         SEARCH.with(|s| s.borrow_mut().matches_key = Some(key));
         return;
     }
 
-    let cached = crate::text::pages(doc);
-    let total = cached.len();
-    let extracted = cached.iter().filter(|p| p.is_some()).count();
-    let complete = cached.iter().all(|p| p.is_some());
-    let matches = scan_pages(&cached, &query, case_sensitive, whole_words);
-    let first = matches.first().cloned();
-    let searching = (!complete).then_some((extracted, total));
+    let total = doc.pages.with_untracked(|p| p.len());
     SEARCH.with(|s| s.borrow_mut().matches_key = Some(key));
-    publish(doc.id, Arc::new(matches), 0, searching);
-    if let Some(first) = first {
-        reveal_match(doc, &first);
-    }
-    if !complete {
-        crate::text::request(doc);
-    }
-}
-
-/// Re-scans the cached pages when background text extraction delivers more,
-/// keeping the current match where possible.
-fn rescan(doc: Doc) {
-    let ui = ui();
-    if ui.doc.get_untracked() != Some(doc.id) || !ui.open.get_untracked() {
+    publish(doc.id, Arc::new(Vec::new()), 0, (total > 0).then_some((0, total)));
+    let Some((bytes, config)) = crate::text::doc_source(doc.id) else {
         return;
-    }
-    let key = current_key(doc);
-    if SEARCH.with(|s| s.borrow().matches_key.as_ref() != Some(&key)) {
-        return;
-    }
-    if key.query.trim().is_empty() {
-        return;
-    }
-    let cached = crate::text::pages(doc);
-    let total = cached.len();
-    let extracted = cached.iter().filter(|p| p.is_some()).count();
-    let complete = cached.iter().all(|p| p.is_some());
-    let searching = (!complete).then_some((extracted, total));
-    let matches = scan_pages(&cached, &key.query, key.case_sensitive, key.whole_words);
-    let existing = ui.matches.get_untracked();
-    if existing.as_slice() == matches.as_slice() {
-        if ui.searching.get_untracked() != searching {
-            ui.searching.set(searching);
+    };
+    spawn_local(async move {
+        // Parse off the UI thread, then search a batch of pages at a time and
+        // drop their text so only the matches stay in memory.
+        let mut renderer = spawn_background(async move { PageRenderer::new(bytes, config) }).await;
+        let mut matches: Vec<FindMatch> = Vec::new();
+        let mut page = 0;
+        while page < total {
+            if search_is_stale(doc, generation, look) {
+                return;
+            }
+            let end = (page + SEARCH_BATCH_PAGES).min(total);
+            let query_batch = query.clone();
+            let mut r = renderer;
+            let (next, batch) = spawn_background(async move {
+                let mut out = Vec::with_capacity(end - page);
+                for p in page..end {
+                    let text = crate::text::extract_page(&mut r, p);
+                    out.push(matches_in_page(p, &text, &query_batch, case_sensitive, whole_words));
+                }
+                (r, out)
+            })
+            .await;
+            renderer = next;
+            if search_is_stale(doc, generation, look) {
+                return;
+            }
+            for page_matches in batch {
+                matches.extend(page_matches);
+            }
+            page = end;
+            let searching = (page < total).then_some((page, total));
+            let ui = ui();
+            let existing = ui.matches.get_untracked();
+            let had_matches = !existing.is_empty();
+            let current = if had_matches { ui.current.get_untracked() } else { 0 };
+            publish(doc.id, Arc::new(matches.clone()), current, searching);
+            if !had_matches && let Some(first) = matches.first() {
+                reveal_match(doc, first);
+            }
         }
-        return;
-    }
-    let had_matches = !existing.is_empty();
-    let current = if had_matches { ui.current.get_untracked() } else { 0 };
-    publish(doc.id, Arc::new(matches), current, searching);
-    if !had_matches && let Some(first) = ui.matches.with_untracked(|m| m.first().cloned()) {
-        reveal_match(doc, &first);
-    }
+    })
+    .detach();
 }
 
-/// Scans the cached pages for `query`.
-fn scan_pages(
-    cached: &[Option<Arc<PageText>>],
-    query: &str,
-    case_sensitive: bool,
-    whole_words: bool,
-) -> Vec<FindMatch> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for (page, text) in cached.iter().enumerate() {
-        if let Some(text) = text {
-            out.extend(matches_in_page(page, text, query, case_sensitive, whole_words));
-        }
-    }
-    out
-}
-
-fn scan_cached(doc: Doc, query: &str, case_sensitive: bool, whole_words: bool) -> Vec<FindMatch> {
-    let cached = crate::text::pages(doc);
-    scan_pages(&cached, query, case_sensitive, whole_words)
+/// Whether a background search no longer matches the active query or document.
+fn search_is_stale(doc: Doc, generation: u64, look: usize) -> bool {
+    SEARCH.with(|s| s.borrow().generation) != generation
+        || with_document(doc.id, |d| Arc::as_ptr(&d.display) as usize).is_none_or(|l| l != look)
 }
 
 fn matches_in_page(
@@ -437,10 +420,13 @@ pub fn search_sync(
     let ui = ui();
     let key = MatchKey { doc: doc.id, look, query: query.to_string(), case_sensitive, whole_words };
 
-    let all: Vec<usize> = (0..total).collect();
-    crate::text::ensure_pages_sync(doc, &all)?;
-
-    let matches = scan_cached(doc, query, case_sensitive, whole_words);
+    let mut matches = Vec::new();
+    if !query.trim().is_empty() && total > 0 {
+        let all: Vec<usize> = (0..total).collect();
+        crate::text::visit_pages(doc, &all, |page, text| {
+            matches.extend(matches_in_page(page, text, query, case_sensitive, whole_words));
+        })?;
+    }
     let first = matches.first().cloned();
     let matches = Arc::new(matches);
     batch(|| {
@@ -534,7 +520,7 @@ pub fn search_selection(doc: Doc) -> Result<usize, String> {
     Ok(matches.len())
 }
 
-/// Closes the find bar and its highlights (the text cache stays).
+/// Closes the find bar and its highlights.
 pub fn close() {
     let ui = ui();
     if !ui.open.get_untracked() {
@@ -591,8 +577,7 @@ fn step(doc: Doc, forward: bool) {
     reveal_match(doc, &m);
 }
 
-/// Drops a closed document's highlights (its text cache is dropped by
-/// [`crate::text::forget`]).
+/// Drops a closed document's highlights.
 pub fn forget(doc: DocId) {
     remove_highlights(doc);
     let initialized = UI.with(|u| u.borrow().is_some());
@@ -635,10 +620,6 @@ fn find_bar(doc: Doc) -> Component {
             let _ = ui.whole_words.get();
             let _ = doc.look.get();
             schedule_search(doc);
-        });
-        effect(move || {
-            let _ = crate::text::tick();
-            rescan(doc);
         });
         move |_, _| render_bar(doc)
     })

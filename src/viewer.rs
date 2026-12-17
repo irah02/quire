@@ -605,8 +605,6 @@ fn render(
     let t = use_theme();
     let _ = pages::tick();
     let _ = crate::find::tick();
-    let _ = crate::text::tick();
-    crate::text::request(doc);
     let pages_info = doc.pages.get();
     let look = doc.look.get();
     let (vw, vh) = viewport.get();

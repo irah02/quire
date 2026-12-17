@@ -97,7 +97,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         }
         viewer::init(cx);
         pages::init();
-        text::init();
         find::init();
         organize::init();
         files::init();

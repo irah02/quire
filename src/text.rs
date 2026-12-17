@@ -2,53 +2,35 @@
 //! selection and the `text.get` command.
 //!
 //! Text extraction runs on the engine's single-threaded page renderer, off
-//! the UI thread, in batches so a long document becomes available for
-//! searching and selection as it goes. The cache is keyed by the document's
-//! `look` (the identity of its displayed bytes) and page count. The
-//! synchronous path ([`ensure_pages_sync`]) serves automation and copying a
-//! selection before background extraction has caught up.
+//! the UI thread for searches, and on demand for interactive selection. The
+//! cache is bounded: only a few recently used pages are kept in memory, so
+//! opening a long document does not extract or retain its every page. Bulk
+//! work ([`visit_pages`]) streams pages with one parser and keeps none of
+//! their text. The cache is keyed by the document's `look` (the identity of
+//! its displayed bytes) and page count.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use pdfcraft_engine::DocId;
-use pdfcraft_render::{PageRenderer, PageText, RenderRequest, RequestKind};
-use ripplet::prelude::*;
+use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind};
 
 use crate::doc::{Doc, with_session};
 
-/// Pages extracted per background task, so text shows quickly.
-const BATCH_PAGES: usize = 8;
+/// Pages whose extracted text is kept in memory per document (least
+/// recently used pages are dropped when a new one is added).
+const CACHE_PAGES: usize = 32;
 
 struct TextCache {
     look: usize,
     pages: Vec<Option<Arc<PageText>>>,
-    complete: bool,
-    extracting: bool,
+    /// Recently used pages, oldest first, without duplicates.
+    recent: VecDeque<usize>,
 }
 
 thread_local! {
     static CACHES: RefCell<HashMap<DocId, TextCache>> = RefCell::new(HashMap::new());
-    static TICK: Cell<Option<Signal<u64>>> = const { Cell::new(None) };
-}
-
-/// Creates the signal views read to hear about newly extracted text. Call
-/// once, in the app's root component.
-pub fn init() {
-    TICK.with(|t| t.set(Some(signal(0))));
-}
-
-/// A monotonic counter the page view and find bar read to react to newly
-/// extracted pages.
-pub fn tick() -> u64 {
-    TICK.with(|t| t.get()).map_or(0, |s| s.get())
-}
-
-fn bump() {
-    if let Some(tick) = TICK.with(|t| t.get()) {
-        tick.update(|n| *n = n.wrapping_add(1));
-    }
 }
 
 fn ensure_cache_entry(
@@ -59,15 +41,35 @@ fn ensure_cache_entry(
 ) -> &mut TextCache {
     let reset = map.get(&doc).is_none_or(|c| c.look != look || c.pages.len() != total);
     if reset {
-        map.insert(
-            doc,
-            TextCache { look, pages: vec![None; total], complete: total == 0, extracting: false },
-        );
+        map.insert(doc, TextCache { look, pages: vec![None; total], recent: VecDeque::new() });
     }
     map.get_mut(&doc).expect("just inserted")
 }
 
-fn doc_source(id: DocId) -> Option<(Arc<Vec<u8>>, pdfcraft_render::RenderConfig)> {
+/// Marks `page` as most recently used, dropping the least recently used
+/// pages beyond the cache's bound.
+fn touch(entry: &mut TextCache, page: usize) {
+    if let Some(pos) = entry.recent.iter().position(|&p| p == page) {
+        entry.recent.remove(pos);
+    }
+    entry.recent.push_back(page);
+    while entry.recent.len() > CACHE_PAGES {
+        if let Some(old) = entry.recent.pop_front()
+            && let Some(slot) = entry.pages.get_mut(old)
+        {
+            *slot = None;
+        }
+    }
+}
+
+fn put(entry: &mut TextCache, page: usize, text: Arc<PageText>) {
+    if let Some(slot) = entry.pages.get_mut(page) {
+        *slot = Some(text);
+        touch(entry, page);
+    }
+}
+
+pub(crate) fn doc_source(id: DocId) -> Option<(Arc<Vec<u8>>, RenderConfig)> {
     with_session(|s| {
         let bytes = s.get(id)?.bytes.clone();
         let config = s.render_config(id)?;
@@ -75,139 +77,11 @@ fn doc_source(id: DocId) -> Option<(Arc<Vec<u8>>, pdfcraft_render::RenderConfig)
     })
 }
 
-/// Starts background extraction of `doc`'s pages when it isn't complete or
-/// already running.
-pub fn request(doc: Doc) {
-    let look = doc.look.get_untracked();
-    let total = doc.pages.with_untracked(|p| p.len());
-    let start = CACHES.with(|c| {
-        let mut map = c.borrow_mut();
-        let entry = ensure_cache_entry(&mut map, doc.id, look, total);
-        if entry.complete || entry.extracting || total == 0 {
-            false
-        } else {
-            entry.extracting = true;
-            true
-        }
-    });
-    if !start {
-        return;
-    }
-    let Some((bytes, config)) = doc_source(doc.id) else {
-        CACHES.with(|c| {
-            if let Some(entry) = c.borrow_mut().get_mut(&doc.id) {
-                entry.extracting = false;
-                entry.complete = true;
-            }
-        });
-        return;
-    };
-    start_extraction(doc.id, look, total, bytes, config);
-}
-
-fn start_extraction(
-    doc: DocId,
-    look: usize,
-    total: usize,
-    bytes: Arc<Vec<u8>>,
-    config: pdfcraft_render::RenderConfig,
-) {
-    spawn_local(async move {
-        let mut page = 0;
-        // Parsed once and handed from batch to batch.
-        let mut renderer = Some(PageRenderer::new(bytes, config));
-        while page < total {
-            let still_wanted = CACHES
-                .with(|c| c.borrow().get(&doc).is_some_and(|entry| entry.look == look && !entry.complete));
-            if !still_wanted {
-                break;
-            }
-            let end = (page + BATCH_PAGES).min(total);
-            let Some(mut r) = renderer.take() else { break };
-            let (r, batch) = spawn_background(async move {
-                let renderer = &mut r;
-                let mut out = Vec::with_capacity(end - page);
-                for p in page..end {
-                    let rendered = renderer.render(RenderRequest {
-                        page: p,
-                        kind: RequestKind::Text,
-                        scale: 1.0,
-                        ..Default::default()
-                    });
-                    let text = rendered.text.unwrap_or_else(|| Arc::new(PageText::default()));
-                    out.push((p, text));
-                }
-                (r, out)
-            })
-            .await;
-            renderer = Some(r);
-            if !deliver_batch(doc, look, total, batch) {
-                break;
-            }
-            page = end;
-        }
-        finish_extraction(doc, look);
-    })
-    .detach();
-}
-
-/// Stores one batch of extracted pages, returning false when the cache is
-/// stale (the document changed or closed).
-fn deliver_batch(doc: DocId, look: usize, total: usize, batch: Vec<(usize, Arc<PageText>)>) -> bool {
-    let inserted = CACHES.with(|c| {
-        let mut map = c.borrow_mut();
-        let entry = map.get_mut(&doc)?;
-        if entry.look != look || entry.pages.len() != total {
-            return None;
-        }
-        let mut inserted = false;
-        for (page, text) in batch {
-            if let Some(slot) = entry.pages.get_mut(page)
-                && slot.is_none()
-            {
-                *slot = Some(text);
-                inserted = true;
-            }
-        }
-        Some(inserted)
-    });
-    match inserted {
-        Some(true) => {
-            bump();
-            true
-        }
-        Some(false) => true,
-        None => false,
-    }
-}
-
-fn finish_extraction(doc: DocId, look: usize) {
-    let changed = CACHES.with(|c| {
-        let mut map = c.borrow_mut();
-        let Some(entry) = map.get_mut(&doc) else { return false };
-        if entry.look != look {
-            return false;
-        }
-        let was = entry.complete;
-        entry.extracting = false;
-        entry.complete = entry.pages.iter().all(|p| p.is_some());
-        !was && entry.complete
-    });
-    if changed {
-        bump();
-    }
-}
-
-/// The current look's cached pages (buffered, paired with the page's
-/// look/count reset if the document changed).
-pub fn pages(doc: Doc) -> Vec<Option<Arc<PageText>>> {
-    let look = doc.look.get_untracked();
-    let total = doc.pages.with_untracked(|p| p.len());
-    CACHES.with(|c| {
-        let mut map = c.borrow_mut();
-        let entry = ensure_cache_entry(&mut map, doc.id, look, total);
-        entry.pages.clone()
-    })
+/// Extracts one page's text with an already constructed renderer.
+pub(crate) fn extract_page(renderer: &mut PageRenderer, page: usize) -> Arc<PageText> {
+    let rendered =
+        renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+    rendered.text.unwrap_or_else(|| Arc::new(PageText::default()))
 }
 
 /// One cached page's text, if it has been extracted for the current look.
@@ -217,7 +91,9 @@ pub fn cached_page(doc: Doc, page: usize) -> Option<Arc<PageText>> {
     CACHES.with(|c| {
         let mut map = c.borrow_mut();
         let entry = ensure_cache_entry(&mut map, doc.id, look, total);
-        entry.pages.get(page).and_then(|p| p.clone())
+        let text = entry.pages.get(page).and_then(Option::as_ref).cloned()?;
+        touch(entry, page);
+        Some(text)
     })
 }
 
@@ -231,75 +107,75 @@ pub fn ensure_pages_sync(doc: Doc, pages: &[usize]) -> Result<Vec<Arc<PageText>>
             return Err(format!("The document has pages 1 to {total}"));
         }
     }
-    let missing: Vec<usize> = CACHES.with(|c| {
+    let mut results: Vec<Option<Arc<PageText>>> = vec![None; pages.len()];
+    let mut missing: Vec<usize> = Vec::new();
+    CACHES.with(|c| {
         let mut map = c.borrow_mut();
         let entry = ensure_cache_entry(&mut map, doc.id, look, total);
-        let mut missing: Vec<usize> =
-            pages.iter().copied().filter(|&p| entry.pages.get(p).is_none_or(|s| s.is_none())).collect();
-        missing.sort_unstable();
-        missing.dedup();
-        missing
+        for (i, &page) in pages.iter().enumerate() {
+            if let Some(text) = entry.pages.get(page).and_then(Option::as_ref).cloned() {
+                touch(entry, page);
+                results[i] = Some(text);
+            } else {
+                missing.push(page);
+            }
+        }
     });
     if !missing.is_empty() {
+        missing.sort_unstable();
+        missing.dedup();
         let Some((bytes, config)) = doc_source(doc.id) else {
             return Err("The document is no longer open".to_string());
         };
         let mut renderer = PageRenderer::new(bytes, config);
-        let mut batch = Vec::with_capacity(missing.len());
-        for page in missing {
-            let rendered = renderer.render(RenderRequest {
-                page,
-                kind: RequestKind::Text,
-                scale: 1.0,
-                ..Default::default()
-            });
-            let text = rendered.text.unwrap_or_else(|| Arc::new(PageText::default()));
-            batch.push((page, text));
+        let mut extracted: HashMap<usize, Arc<PageText>> = HashMap::with_capacity(missing.len());
+        for &page in &missing {
+            extracted.insert(page, extract_page(&mut renderer, page));
         }
-        let changed = CACHES.with(|c| {
+        CACHES.with(|c| {
             let mut map = c.borrow_mut();
-            let Some(entry) = map.get_mut(&doc.id) else { return false };
+            let Some(entry) = map.get_mut(&doc.id) else { return };
             if entry.look != look || entry.pages.len() != total {
-                return false;
+                return;
             }
-            let mut changed = false;
-            for (page, text) in batch {
-                if let Some(slot) = entry.pages.get_mut(page)
-                    && slot.is_none()
-                {
-                    *slot = Some(text);
-                    changed = true;
-                }
+            for (&page, text) in &extracted {
+                put(entry, page, text.clone());
             }
-            if entry.pages.iter().all(|p| p.is_some()) {
-                let was = entry.complete;
-                entry.complete = true;
-                entry.extracting = false;
-                changed |= !was;
-            }
-            changed
         });
-        if changed {
-            bump();
+        for (i, &page) in pages.iter().enumerate() {
+            if results[i].is_none() {
+                results[i] = extracted.get(&page).cloned();
+            }
         }
     }
-    CACHES.with(|c| {
-        let map = c.borrow();
-        let entry = map.get(&doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
-        if entry.look != look || entry.pages.len() != total {
-            return Err("The document changed while reading its text".to_string());
+    results
+        .into_iter()
+        .map(|text| text.ok_or_else(|| "The document changed while reading its text".to_string()))
+        .collect()
+}
+
+/// Extracts `pages` in order with one parser, handing each page's text to
+/// `visit` and keeping none of it in memory. Used for whole-document searches
+/// and bulk text extraction so long documents stay small.
+pub fn visit_pages(doc: Doc, pages: &[usize], mut visit: impl FnMut(usize, &PageText)) -> Result<(), String> {
+    let total = doc.pages.with_untracked(|p| p.len());
+    for &page in pages {
+        if page >= total {
+            return Err(format!("The document has pages 1 to {total}"));
         }
-        pages
-            .iter()
-            .map(|&page| {
-                entry
-                    .pages
-                    .get(page)
-                    .and_then(|slot| slot.clone())
-                    .ok_or_else(|| format!("Couldn't read the text of page {}", page + 1))
-            })
-            .collect()
-    })
+    }
+    if pages.is_empty() {
+        return Ok(());
+    }
+    let Some((bytes, config)) = doc_source(doc.id) else {
+        return Err("The document is no longer open".to_string());
+    };
+    let mut renderer = PageRenderer::new(bytes, config);
+    for &page in pages {
+        let text = extract_page(&mut renderer, page);
+        visit(page, &text);
+    }
+    Ok(())
 }
 
 /// Drops a closed document's text cache.

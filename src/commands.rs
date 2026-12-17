@@ -1107,10 +1107,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     }
                     if all {
                         let numbers: Vec<usize> = (0..total).collect();
-                        let texts = text::ensure_pages_sync(doc, &numbers)?;
                         let mut joined = Vec::new();
                         let mut list = Vec::with_capacity(numbers.len());
-                        for (&page, page_text) in numbers.iter().zip(texts.iter()) {
+                        text::visit_pages(doc, &numbers, |page, page_text| {
                             let extracted = extract_text(page_text, rect);
                             list.push(json!({
                                 "page": page + 1,
@@ -1120,7 +1119,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                             if !extracted.is_empty() {
                                 joined.push(extracted);
                             }
-                        }
+                        })?;
                         return Ok(json!({
                             "text": joined.join("\n"),
                             "pages": list,

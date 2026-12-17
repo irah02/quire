@@ -67,7 +67,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use doc::{Fit, Workspace};
-use ripplet::gpui::{ExternalPaths, FontWeight, MouseButton, Role};
+use ripplet::gpui::{ExternalPaths, FontWeight, MouseButton, NavigationDirection, Role};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, icon_button};
 
@@ -199,6 +199,14 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .bg(t.background)
                 .text_color(t.text)
                 .text_size(t.scaled(14.))
+                // The mouse's side buttons: back undoes, forward redoes. Like
+                // Ctrl+Z, they do nothing when there is nothing to undo.
+                .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), |_, _, _| {
+                    side_button("edit.undo")
+                })
+                .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), |_, _, _| {
+                    side_button("edit.redo")
+                })
                 .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()));
             if !read_mode {
                 root = root
@@ -259,6 +267,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
 // ===========================================================================
 // Chrome
 // ===========================================================================
+
+/// Runs a command bound to a mouse side button, if it can run now.
+fn side_button(id: &str) {
+    if command::is_enabled(id) {
+        command::trigger(id, Args::new());
+    }
+}
 
 /// A full-width bar of a fixed height as its own cached component: it
 /// re-renders only when something it reads changes, not on every frame the

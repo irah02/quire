@@ -491,6 +491,48 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
     })
 }
 
+/// The status bar's zoom slider. It moves on a log scale (each doubling
+/// is the same distance), and is its own component, so dragging re-renders
+/// only it and the pages.
+#[track_caller]
+fn zoom_slider(ws: Workspace) -> Component {
+    component(move || {
+        // `pos` is log2 of the zoom; it follows the document's zoom, and
+        // dragging it zooms the document about the view's centre.
+        let pos = signal(0f32);
+        watch(
+            move || ws.doc().map(|d| d.zoom.get()),
+            move |zoom, _| {
+                if let Some(z) = zoom {
+                    pos.set(z.max(viewer::MIN_ZOOM).log2());
+                }
+            },
+            true,
+        );
+        watch(
+            move || pos.get(),
+            move |&p, _| {
+                if let Some(doc) = ws.doc()
+                    && (doc.zoom.get_untracked().max(viewer::MIN_ZOOM).log2() - p).abs() > 0.005
+                {
+                    viewer::zoom_to(doc, p.exp2(), None);
+                }
+            },
+            false,
+        );
+        move |_, _| {
+            div()
+                .id("status-zoom-slider")
+                .debug_selector(|| "status-zoom-slider".into())
+                .w(px(120.))
+                .tooltip(tooltip("Zoom"))
+                .child(
+                    slider("zoom-slider", pos, viewer::MIN_ZOOM.log2()..=viewer::MAX_ZOOM.log2()).step(0.01),
+                )
+        }
+    })
+}
+
 fn status_bar(ws: Workspace) -> impl IntoElement {
     let t = use_theme();
     let bar = div()
@@ -545,7 +587,9 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
                 .tooltip(tooltip(format!("Go to page… · {size}")))
                 .on_click(|_, _, _| command::trigger("go.page", Args::new()))
                 .child(page_text),
-        );
+        )
+        .child(divider())
+        .child(zoom_slider(ws));
     let right = div()
         .flex_1()
         .min_w_0()

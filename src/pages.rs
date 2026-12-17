@@ -174,6 +174,20 @@ fn geometry(size_pt: (f32, f32), rotation: u16, wanted_w: f32) -> Geometry {
     Geometry { rotation, engine: (ew, eh), output, scale, tiled }
 }
 
+/// Pages drawn at most this many device pixels wide are rendered at twice
+/// their size and shrunk by the GPU, whose 2:1 filter averages each 2×2
+/// block. Rendered directly at thumbnail size, body text is a pixel or two
+/// tall and comes out faint and soft; supersampled it stays dark and
+/// legible. Four times the pixels is cheap at these sizes.
+const SUPERSAMPLE_BELOW: f32 = 480.;
+
+/// The geometry to *render* a page shown `wanted_w` device pixels wide at:
+/// [`geometry`], doubled for small pages (see [`SUPERSAMPLE_BELOW`]).
+fn render_geometry(size_pt: (f32, f32), rotation: u16, wanted_w: f32) -> Geometry {
+    let factor = if wanted_w <= SUPERSAMPLE_BELOW { 2. } else { 1. };
+    geometry(size_pt, rotation, wanted_w * factor)
+}
+
 fn want_key(key: Key) {
     CACHE.with(|c| c.borrow_mut().images.want(key));
 }
@@ -195,7 +209,7 @@ pub fn want_at(
     device: f32,
 ) {
     let wanted = (screen.0 * device).round().max(1.);
-    let g = geometry(size_pt, rotation, wanted);
+    let g = render_geometry(size_pt, rotation, wanted);
     if g.tiled {
         return;
     }
@@ -532,13 +546,15 @@ pub fn paint_page_rotated(
         }
     }
     window.paint_quad(fill(rect, white()));
+    // What to render: the shown size, or twice it for a small page.
+    let r = if g.tiled { g } else { render_geometry(size_pt, rotation, wanted) };
     let whole = Key {
         doc: doc.0,
         page,
         look,
-        rotation: g.rotation,
-        engine: g.engine,
-        scale: g.scale.to_bits(),
+        rotation: r.rotation,
+        engine: r.engine,
+        scale: r.scale.to_bits(),
         tile: None,
     };
     if g.tiled {

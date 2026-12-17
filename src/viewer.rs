@@ -27,6 +27,8 @@ use crate::view::{self, Tool, ViewLayout, ViewMode, use_theme};
 /// Space around the pages, and between pages and rows.
 const PAD: f32 = 28.;
 const GAP: f32 = 18.;
+/// Extra room on the left for the floating tool strip, beyond `PAD`.
+pub const STRIP_INSET: f32 = 36.;
 pub const MIN_ZOOM: f32 = 0.1;
 pub const MAX_ZOOM: f32 = 16.;
 /// Zoom steps for zoom in/out.
@@ -90,6 +92,8 @@ pub struct Layout {
     pub rotation: u16,
     /// Whether pages show gaps between them.
     pub page_gaps: bool,
+    /// Whether pages keep clear of the floating tool strip.
+    pub tool_strip: bool,
 }
 
 impl Layout {
@@ -101,7 +105,10 @@ impl Layout {
 
     /// Lays out `pages` for the chosen view mode, cover option and rotation.
     pub fn new_with(pages: &[PageInfo], zoom: f32, viewport: (f32, f32), view: ViewLayout) -> Layout {
-        let (vw, vh) = (viewport.0.max(0.), viewport.1.max(0.));
+        // Lay pages out in the room right of the tool strip, then shift them
+        // over by its width.
+        let inset = if view.tool_strip { STRIP_INSET.min(viewport.0.max(0.)) } else { 0. };
+        let (vw, vh) = ((viewport.0 - inset).max(0.), viewport.1.max(0.));
         let rotation = view::normalize_rotation(view.rotation);
         let mode = view.mode;
         let vgap = if view.page_gaps { GAP } else { 0. };
@@ -215,10 +222,13 @@ impl Layout {
                 }
             }
         }
+        for r in &mut rects {
+            r[0] += inset;
+        }
         let mut layout = Layout {
             zoom,
-            viewport: (vw, vh),
-            content: (content_w, content_h),
+            viewport: (vw + inset, vh),
+            content: (content_w + inset, content_h),
             rects,
             rows,
             row_bounds,
@@ -228,6 +238,7 @@ impl Layout {
             cover: view.cover,
             rotation,
             page_gaps: view.page_gaps,
+            tool_strip: view.tool_strip,
         };
         let max_y = layout.max_scroll().1;
         for scroll in &mut layout.row_scroll {
@@ -244,6 +255,7 @@ impl Layout {
             cover: self.cover,
             rotation: self.rotation,
             page_gaps: self.page_gaps,
+            tool_strip: self.tool_strip,
         }
     }
 
@@ -263,6 +275,8 @@ impl Layout {
         view: &ViewLayout,
     ) -> f32 {
         let rotation = view::normalize_rotation(view.rotation);
+        let inset = if view.tool_strip { STRIP_INSET } else { 0. };
+        let viewport = ((viewport.0 - inset).max(1.), viewport.1);
         let dims: Vec<(f32, f32)> = pages.iter().map(|p| displayed_size(p, rotation)).collect();
         let rows = page_rows(pages.len(), view);
         let zoom = match fit {
@@ -2100,6 +2114,7 @@ mod tests {
             cover: false,
             rotation: 0,
             page_gaps: true,
+            tool_strip: false,
         };
         let laid = Layout::new_with(&pages, 1., VIEW, view);
         assert_eq!(laid.rows, vec![(0, 2), (2, 4), (4, 5)]);
@@ -2144,6 +2159,26 @@ mod tests {
     }
 
     #[test]
+    fn pages_keep_clear_of_the_tool_strip() {
+        let pages = vec![page(300., 400.); 3];
+        let view = ViewLayout { tool_strip: true, ..ViewLayout::default() };
+        let clear = PAD + STRIP_INSET;
+        for fit in [Fit::Width, Fit::Page, Fit::Zoom(4.)] {
+            let zoom = Layout::zoom_for_view(fit, &pages, 0, VIEW, &view);
+            let laid = Layout::new_with(&pages, zoom, VIEW, view);
+            for r in &laid.rects {
+                assert!(r[0] >= clear - 0.01, "{fit:?}: page at x {} under the strip", r[0]);
+            }
+            if fit == Fit::Width {
+                let right = laid.rects[0][0] + laid.rects[0][2];
+                assert!((VIEW.0 - right - PAD).abs() < 0.5, "fit width fills the room right of the strip");
+            }
+        }
+        let plain = Layout::new_with(&pages, 1., VIEW, ViewLayout::default());
+        assert!(plain.rects[0][0] < Layout::new_with(&pages, 1., VIEW, view).rects[0][0]);
+    }
+
+    #[test]
     fn two_up_cover_fit_page_fits_the_spread() {
         let pages = vec![page(300., 400.); 3];
         let view = ViewLayout {
@@ -2152,6 +2187,7 @@ mod tests {
             cover: true,
             rotation: 0,
             page_gaps: true,
+            tool_strip: false,
         };
         let fit = Layout::zoom_for_view(Fit::Page, &pages, 1, VIEW, &view);
         let laid = Layout::new_with(&pages, fit, VIEW, view);

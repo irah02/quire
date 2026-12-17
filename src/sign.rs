@@ -596,16 +596,6 @@ pub fn toolbar(doc: Doc) -> Component {
                 .border_b_1()
                 .border_color(t.border)
                 .child(
-                    icon_button(
-                        "sign-toolbar-select",
-                        Icon::MousePointer2,
-                        "Select tool (V) — leave signing",
-                        false,
-                    )
-                    .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                )
-                .child(div().w(px(1.)).h(px(18.)).bg(t.border))
-                .child(
                     div()
                         .flex()
                         .items_center()

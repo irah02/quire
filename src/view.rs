@@ -126,6 +126,8 @@ pub struct ViewLayout {
     pub rotation: u16,
     /// Whether pages show gaps between them.
     pub page_gaps: bool,
+    /// Whether the floating tool strip is shown: pages keep clear of it.
+    pub tool_strip: bool,
 }
 
 impl Default for ViewLayout {
@@ -136,6 +138,7 @@ impl Default for ViewLayout {
             cover: false,
             rotation: 0,
             page_gaps: true,
+            tool_strip: false,
         }
     }
 }
@@ -219,6 +222,7 @@ impl ViewState {
             cover: self.two_up_cover.get(),
             rotation: self.rotation.get(),
             page_gaps: self.page_gaps.get(),
+            tool_strip: !self.read_mode.get(),
         }
     }
 
@@ -230,6 +234,7 @@ impl ViewState {
             cover: self.two_up_cover.get_untracked(),
             rotation: self.rotation.get_untracked(),
             page_gaps: self.page_gaps.get_untracked(),
+            tool_strip: !self.read_mode.get_untracked(),
         }
     }
 

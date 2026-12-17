@@ -3273,16 +3273,6 @@ pub fn toolbar(doc: Doc) -> Component {
                         .px_2()
                         .h(px(crate::view::TOOL_ROW_HEIGHT))
                         .flex_none()
-                        .child(
-                            icon_button(
-                                "annot-toolbar-select",
-                                Icon::MousePointer2,
-                                "Select tool (V) — leave Comment",
-                                false,
-                            )
-                            .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                        )
-                        .child(div().w(px(1.)).h(px(18.)).bg(t.border))
                         .children(AnnotTool::ALL.iter().map(|&tool| {
                             let on = active == tool;
                             let cmd = tool.command_id();

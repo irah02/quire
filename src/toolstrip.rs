@@ -46,7 +46,7 @@ fn pill() -> Component {
             for (i, &(id, ic, tip, tool, cmd)) in TOOLS.iter().enumerate() {
                 if i == 2 {
                     // Pointer modes above, editing tools below.
-                    pill = pill.child(div().w(px(18.)).h(px(1.)).my_0p5().bg(t.border));
+                    pill = pill.child(div().w(px(20.)).h(px(1.)).my_1().bg(t.muted.opacity(0.45)));
                 }
                 pill = pill.child(
                     icon_button(id, ic, tip, active == tool)

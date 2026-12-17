@@ -20,7 +20,7 @@ use ripplet::gpui::{
     Bounds, Font, Hsla, PathBuilder, Pixels, TextAlign, TextRun, Window, fill, point, px, size,
 };
 use ripplet::prelude::*;
-use ripplet::ui::{Variant, button, icon_button};
+use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
 use crate::doc::{self, Doc, PageInfo, Workspace, with_document};
@@ -747,16 +747,6 @@ pub fn toolbar(doc: Doc) -> Component {
                         .gap_1()
                         .h(px(crate::view::TOOL_ROW_HEIGHT))
                         .flex_none()
-                        .child(
-                            icon_button(
-                                "measure-toolbar-select",
-                                Icon::MousePointer2,
-                                "Select tool (V) — leave Measure",
-                                false,
-                            )
-                            .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                        )
-                        .child(div().w(px(1.)).h(px(18.)).bg(t.border))
                         .child(
                             div()
                                 .flex()

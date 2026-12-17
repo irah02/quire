@@ -25,7 +25,7 @@ use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
 use ripplet::prelude::*;
-use ripplet::ui::{Variant, button, icon_button};
+use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
 use crate::doc::{self, Doc, PageInfo, Workspace, with_session};
@@ -1768,16 +1768,6 @@ pub fn camera_toolbar(doc: Doc) -> Component {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            icon_button(
-                                "camera-toolbar-select",
-                                Icon::MousePointer2,
-                                "Select tool (V) — leave Camera image",
-                                false,
-                            )
-                            .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                        )
-                        .child(div().w(px(1.)).h(px(18.)).bg(t.border))
                         .child(
                             div()
                                 .flex()

@@ -19,7 +19,7 @@ use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
 use ripplet::command::{Command, CommandResult};
 use ripplet::gpui::{Bounds, FontWeight, Hsla, Pixels, Window, fill, point, px, size};
 use ripplet::prelude::*;
-use ripplet::ui::{Variant, button, icon_button};
+use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
 use crate::annot::AnnotInfo;
@@ -1501,16 +1501,6 @@ pub fn toolbar(doc: Doc) -> Component {
                 .bg(t.surface)
                 .border_b_1()
                 .border_color(t.border)
-                .child(
-                    icon_button(
-                        "redact-toolbar-select",
-                        Icon::MousePointer2,
-                        "Select tool (V) — leave Redact",
-                        false,
-                    )
-                    .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                )
-                .child(div().w(px(1.)).h(px(18.)).bg(t.border))
                 .child(
                     div()
                         .flex()

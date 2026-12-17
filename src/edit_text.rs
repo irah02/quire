@@ -1715,16 +1715,6 @@ pub fn toolbar(doc: Doc) -> Component {
                         .h(px(crate::view::TOOL_ROW_HEIGHT))
                         .flex_none()
                         .child(
-                            icon_button(
-                                "edit-text-toolbar-select",
-                                Icon::MousePointer2,
-                                "Select tool (V) — leave Edit text & images",
-                                false,
-                            )
-                            .on_click(|_, _, _| command::trigger("view.select-tool", Args::new())),
-                        )
-                        .child(div().w(px(1.)).h(px(18.)).bg(t.border))
-                        .child(
                             div()
                                 .flex()
                                 .items_center()

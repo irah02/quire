@@ -1648,7 +1648,8 @@ fn render(
         .child(crate::forms::overlay(doc, &layout, (sx, sy)))
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
         .child(crate::edit_text::overlay(doc, &layout, (sx, sy)))
-        .child(crate::find::bar(doc));
+        .child(crate::find::bar(doc))
+        .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::strip()));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
         root = root.child(annot::toolbar(doc));

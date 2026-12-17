@@ -59,6 +59,7 @@ mod sign;
 mod snapshot;
 mod standards;
 mod text;
+mod toolstrip;
 mod view;
 mod viewer;
 mod wordcount;
@@ -517,14 +518,13 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
     let size = pages.get(current).map(|p| format!("{:.0} × {:.0} pt", p.width, p.height)).unwrap_or_default();
     let fit = doc.fit.get();
     let zoom = doc.zoom.get();
-    let state = view::state();
-    let active_tool = state.tool.get();
     let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
         icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
     };
     let divider = || div().w(px(1.)).h(px(16.)).mx_1().bg(t.border);
-    // Left: where you are. Centre: what the pointer does. Right: how big.
-    // Page layout, view rotation and the theme are in the View menu.
+    // Left: where you are. Right: how big. The tools float over the page
+    // (toolstrip); page layout, view rotation and the theme are in the View
+    // menu.
     let left = div()
         .flex_1()
         .min_w_0()
@@ -546,33 +546,6 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
                 .on_click(|_, _, _| command::trigger("go.page", Args::new()))
                 .child(page_text),
         );
-    let modes = [
-        ("status-select-tool", Icon::MousePointer2, "Select (V)", view::Tool::Select, "view.select-tool"),
-        ("status-hand-tool", Icon::Hand, "Hand (H)", view::Tool::Hand, "view.hand-tool"),
-        ("status-comment-tool", Icon::Highlighter, "Comment", view::Tool::Comment, "tool.comment"),
-        ("status-sign-tool", Icon::Signature, "Fill & Sign", view::Tool::FillSign, "sign.fill.text"),
-        (
-            "status-edit-text-tool",
-            Icon::Type,
-            "Edit Text & Images (E)",
-            view::Tool::EditText,
-            "edit.edit_text",
-        ),
-        ("status-redact-tool", Icon::Eraser, "Redact", view::Tool::Redact, "tool.redact"),
-    ];
-    let mut segmented = div()
-        .id("status-tools")
-        .flex()
-        .items_center()
-        .gap_0p5()
-        .p_0p5()
-        .rounded_md()
-        .bg(t.background)
-        .border_1()
-        .border_color(t.border);
-    for (id, ic, tip, mode_tool, cmd) in modes {
-        segmented = segmented.child(tool(id, ic, tip, active_tool == mode_tool, cmd));
-    }
     let right = div()
         .flex_1()
         .min_w_0()
@@ -600,5 +573,5 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
                 .child(format!("{:.0}%", zoom * 100.)),
         )
         .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"));
-    bar.child(left).child(segmented).child(right)
+    bar.child(left).child(right)
 }

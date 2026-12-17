@@ -252,11 +252,32 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                 }
                 *last_size.borrow_mut() = percent;
             }
+            if count == 0 {
+                return panel_frame(
+                    THUMBNAILS,
+                    None,
+                    div()
+                        .id("thumbnails-empty")
+                        .debug_selector(|| "thumbnails-empty".into())
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .child(
+                            div()
+                                .text_size(t.scaled(13.))
+                                .text_color(t.muted)
+                                .text_center()
+                                .child("This document has no pages"),
+                        ),
+                );
+            }
             let scale = percent / 100.;
             let thumb_w = THUMB_W * scale;
             let thumb_max_h = THUMB_MAX_H * scale;
 
-            if count > 0 && *shown_current.borrow() != Some(current) {
+            if *shown_current.borrow() != Some(current) {
                 list_state.scroll_to_reveal(current.min(count - 1));
                 *shown_current.borrow_mut() = Some(current);
             }

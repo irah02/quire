@@ -887,6 +887,9 @@ fn render(
         .size_full()
         .bg(backdrop)
         .on_scroll(on_scroll)
+        .on_drop(move |paths: &ripplet::gpui::ExternalPaths, _, _| {
+            crate::home::open_dropped(paths.paths());
+        })
         .on_mouse_move(|_: &ripplet::gpui::MouseMoveEvent, window, _| window.refresh())
         .on_action(move |_: &crate::forms::FormTab, window, cx| {
             crate::forms::tab_move(doc, true, window, cx);

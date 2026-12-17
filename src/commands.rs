@@ -12,6 +12,7 @@ use crate::annot;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::find;
 use crate::forms;
+use crate::home;
 use crate::optimize;
 use crate::organize;
 use crate::properties;
@@ -100,6 +101,35 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 .detach();
                 Ok(json!(null))
             }),
+    );
+    command::register(
+        Command::new("file.recent", "Open Recent File")
+            .category("File")
+            .description("Open a recent file by its position in the list, newest first from 0")
+            .param(Param::integer("index", "The recent file's position, newest first (0 is the newest)"))
+            .hide_from_palette()
+            .run_with(move |args| {
+                let index: i64 = args.get("index")?;
+                home::open_recent(ws, index)
+            }),
+    );
+    command::register(
+        Command::new("file.remove-recent", "Remove Recent File")
+            .category("File")
+            .description("Remove a file from the recent files list without touching the file")
+            .param(Param::integer("index", "The recent file's position, newest first (0 is the newest)"))
+            .hide_from_palette()
+            .run_with(move |args| {
+                let index: i64 = args.get("index")?;
+                home::remove_recent(index)
+            }),
+    );
+    command::register(
+        Command::new("file.clear-recent", "Clear Recent Files")
+            .category("File")
+            .description("Clear the recent files list")
+            .enabled_when(home::has_recent)
+            .run_with(move |_| home::clear_recent()),
     );
     command::register(
         Command::new("file.combine", "Combine Files…")
@@ -221,6 +251,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("file.close", "Close Document")
             .category("File")
+            .description("Close the shown document, asking to save unsaved changes first")
             .keys("mod-w")
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
@@ -290,6 +321,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("edit.undo", "Undo")
             .category("Edit")
+            .description("Undo the last edit to the document")
             .keys("mod-z")
             .yield_to_text_input()
             .enabled_when(move || ws.doc().is_some_and(|d| d.undo.get().is_some()))
@@ -298,6 +330,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("edit.redo", "Redo")
             .category("Edit")
+            .description("Redo the last undone edit")
             .keys("mod-shift-z")
             .yield_to_text_input()
             .enabled_when(move || ws.doc().is_some_and(|d| d.redo.get().is_some()))
@@ -764,6 +797,16 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .run_with(move |_| with_doc(ws, |doc| Ok(json!({ "organize": organize::toggle(doc) })))),
     );
     command::register(
+        Command::new("view.all-tools", "All Tools")
+            .category("View")
+            .description("Browse every registered tool and command grouped by category, and run one")
+            .keys("mod-shift-a")
+            .run_with(move |_| {
+                home::open_catalogue();
+                Ok(json!({ "open": true }))
+            }),
+    );
+    command::register(
         Command::new("view.select-tool", "Select Tool")
             .category("View")
             .description("Select text by dragging, double- or triple-clicking, and comments by clicking")
@@ -860,6 +903,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.zoom-in", "Zoom In")
             .category("View")
+            .description("Zoom in one step")
             .keys("mod-=")
             .enabled_when(move || doc_ok(ws))
             .run(zoom(true)),
@@ -867,6 +911,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.zoom-out", "Zoom Out")
             .category("View")
+            .description("Zoom out one step")
             .keys("mod--")
             .enabled_when(move || doc_ok(ws))
             .run(zoom(false)),
@@ -898,6 +943,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.actual-size", "Actual Size")
             .category("View")
+            .description("Zoom to 100%, one point per pixel")
             .keys("mod-0")
             .enabled_when(move || doc_ok(ws))
             .run(move || {
@@ -974,6 +1020,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("go.next-page", "Next Page")
             .category("Go")
+            .description("Go to the next page or spread")
             .keys("pagedown")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
@@ -982,6 +1029,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("go.previous-page", "Previous Page")
             .category("Go")
+            .description("Go to the previous page or spread")
             .keys("pageup")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
@@ -990,6 +1038,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("go.first-page", "First Page")
             .category("Go")
+            .description("Go to the first page")
             .keys("home")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
@@ -998,6 +1047,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("go.last-page", "Last Page")
             .category("Go")
+            .description("Go to the last page")
             .keys("end")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))

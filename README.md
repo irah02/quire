@@ -27,6 +27,11 @@ A fast, native PDF reader and workbench for the desktop, built with
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
   every edit is undoable and Undo/Redo in the Edit menu name the step.
 * **Tabs.** Open several documents at once, each with its own zoom, position and undo history.
+* **Home screen.** With no document open, Quire shows its mark, a big Open button, recent files
+  (with their last-opened times and missing files greyed out) and an All Tools catalogue of every
+  command grouped by category. Drop PDFs onto the window or page view to open them.
+* **Menus and tools.** File ▸ Open Recent lists the recent files; every command appears with its
+  shortcut in the menus, the palette and the All Tools catalogue.
 * **Commands everywhere.** Every action is a command, so it has a shortcut, a menu item and an
   entry in the command palette (Ctrl+Shift+P). Commands can also run from the command line or
   over automation:
@@ -36,8 +41,7 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
 
-Quire is young: extracting pages, annotations and forms are next. The engine already supports
-them.
+Quire is young; more of the engine's capabilities are still to come.
 
 ## Build
 

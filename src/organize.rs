@@ -809,6 +809,9 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
         .bg(background)
         .cursor_pointer()
         .on_scroll(on_scroll)
+        .on_drop(move |paths: &ripplet::gpui::ExternalPaths, _, _| {
+            crate::home::open_dropped(paths.paths());
+        })
         .child(
             canvas(
                 move |bounds, _, _| {

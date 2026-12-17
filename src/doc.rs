@@ -631,10 +631,20 @@ impl Workspace {
                 .copied()
         }) {
             self.active.set(Some(doc.id));
+            crate::home::record_opened(
+                path,
+                doc.pages.with_untracked(|p| p.len()),
+                std::fs::metadata(path).map_or(0, |m| m.len()),
+            );
             return Ok(doc);
         }
         let doc = Doc::open_with_password(path, password)?;
         self.add(doc);
+        crate::home::record_opened(
+            path,
+            doc.pages.with_untracked(|p| p.len()),
+            std::fs::metadata(path).map_or(0, |m| m.len()),
+        );
         Ok(doc)
     }
 

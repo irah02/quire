@@ -2105,7 +2105,7 @@ pub fn toolbar(doc: Doc) -> Component {
                         .children(AnnotTool::ALL.iter().map(|&tool| {
                             let on = active == tool;
                             let cmd = tool.command_id();
-                            let tip = format!("{} ({})", tool.label(), tool.as_str());
+                            let tip = format!("{} tool", tool.label());
                             icon_button(
                                 SharedString::from(format!("annot-tool-{}", tool.as_str())),
                                 tool.icon(),

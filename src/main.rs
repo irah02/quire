@@ -19,6 +19,8 @@ mod doc;
 mod files;
 mod find;
 mod forms;
+mod home;
+mod menubar;
 mod optimize;
 mod organize;
 mod pages;
@@ -39,9 +41,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use doc::{Fit, Workspace};
-use ripplet::gpui::{FontWeight, MouseButton, Role};
+use ripplet::gpui::{ExternalPaths, FontWeight, MouseButton, Role};
 use ripplet::prelude::*;
-use ripplet::ui::{Theme, Variant, button, icon_button};
+use ripplet::ui::{Theme, icon_button};
 
 use crate::view::{ViewMode, use_theme};
 
@@ -107,11 +109,12 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         forms::init();
         forms::bind_keys(cx);
         security::init(ws);
+        home::init();
         find::bind_keys(cx);
         let side = sidebar::Sidebar::new();
         commands::register(ws, side);
         commands::open_paths(ws, files.iter().cloned());
-        app_menus(cx, move || menus(ws));
+        menubar::install(cx, ws);
         recovery::start_autosave(ws);
         window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
         move |_, _| {
@@ -127,7 +130,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                     };
                     if read_mode { page } else { sidebar::sidebar(doc, side, page).into_any_element() }
                 }
-                None => welcome().into_any_element(),
+                None => home::screen(ws).into_any_element(),
             };
             let mut root = div()
                 .size_full()
@@ -135,11 +138,18 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .flex_col()
                 .bg(t.background)
                 .text_color(t.text)
-                .text_size(t.scaled(14.));
+                .text_size(t.scaled(14.))
+                .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()));
             if !read_mode {
                 root = root.child(title_bar(ws)).child(document_tabs(ws)).child(security::notice_bar(ws));
             }
-            root = root.child(div().flex_1().min_h_0().child(center));
+            root = root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()))
+                    .child(center),
+            );
             if !read_mode {
                 root = root.child(status_bar(ws));
             }
@@ -153,176 +163,11 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(sanitize::dialog())
                 .child(print::dialog())
                 .child(security::dialog())
+                .children(home::dialogs(ws))
                 .child(command_palette())
                 .child(pages::finish())
         }
     })
-}
-
-fn menus(ws: Workspace) -> Vec<AppMenu> {
-    let items = |ids: &[&str]| -> Vec<MenuItem> {
-        ids.iter().map(|id| if *id == "-" { MenuItem::separator() } else { command::menu_item(id) }).collect()
-    };
-    let undo_label = ws.doc().and_then(|d| d.undo.get());
-    let redo_label = ws.doc().and_then(|d| d.redo.get());
-    let undo = MenuItem::new(
-        undo_label.as_ref().map_or_else(|| "Undo".to_string(), |label| format!("Undo {label}")),
-        || command::trigger("edit.undo", Args::new()),
-    )
-    .hint(command::format_keys("mod-z"))
-    .disabled(undo_label.is_none());
-    let redo = MenuItem::new(
-        redo_label.as_ref().map_or_else(|| "Redo".to_string(), |label| format!("Redo {label}")),
-        || command::trigger("edit.redo", Args::new()),
-    )
-    .hint(command::format_keys("mod-shift-z"))
-    .disabled(redo_label.is_none());
-    let file = items(&[
-        "file.open",
-        "-",
-        "file.combine",
-        "-",
-        "file.save",
-        "file.save-as",
-        "-",
-        "file.print",
-        "-",
-        "document.properties",
-        "document.sanitize",
-        "document.optimize",
-        "-",
-        "file.split",
-        "-",
-        "file.close",
-        "file.close-others",
-        "file.reopen-closed",
-        "file.reveal",
-        "-",
-        "file.quit",
-    ]);
-    vec![
-        AppMenu::new("File", file),
-        AppMenu::new(
-            "Edit",
-            vec![
-                undo,
-                redo,
-                MenuItem::separator(),
-                command::menu_item("edit.copy"),
-                command::menu_item("edit.select-all"),
-                command::menu_item("find.selection"),
-                MenuItem::separator(),
-                command::menu_item("find.show"),
-                MenuItem::separator(),
-                command::menu_item("palette.open"),
-            ],
-        ),
-        AppMenu::new(
-            "View",
-            items(&[
-                "view.continuous",
-                "view.single-page",
-                "view.two-up",
-                "view.two-up-continuous",
-                "view.two-up-cover",
-                "-",
-                "view.select-tool",
-                "view.hand-tool",
-                "tool.comment",
-                "tool.redact",
-                "-",
-                "view.rotate-cw",
-                "view.rotate-ccw",
-                "-",
-                "view.zoom-in",
-                "view.zoom-out",
-                "-",
-                "view.fit-width",
-                "view.fit-page",
-                "view.actual-size",
-                "-",
-                "view.toggle-theme",
-                "-",
-                "view.full-screen",
-                "view.read-mode",
-                "-",
-                "view.organize",
-                "-",
-                "view.sidebar",
-                "-",
-                "view.thumbnails",
-                "view.outline",
-                "view.comments",
-                "view.fields",
-                "view.properties",
-                "-",
-                "view.highlight-fields",
-            ]),
-        ),
-        AppMenu::new("Forms", items(&["view.fields", "view.highlight-fields", "-", "form.reset"])),
-        AppMenu::new(
-            "Comment",
-            items(&[
-                "tool.comment",
-                "view.comments",
-                "-",
-                "annot.note",
-                "annot.highlight",
-                "annot.underline",
-                "annot.strikeout",
-                "-",
-                "annot.rectangle",
-                "annot.ellipse",
-                "annot.line",
-                "annot.arrow",
-                "annot.ink",
-                "annot.freetext",
-                "-",
-                "annot.edit",
-                "annot.delete",
-            ]),
-        ),
-        AppMenu::new(
-            "Redact",
-            items(&[
-                "tool.redact",
-                "-",
-                "redact.mark-selection",
-                "redact.mark-matches",
-                "-",
-                "redact.apply",
-                "redact.clear",
-            ]),
-        ),
-        AppMenu::new(
-            "Pages",
-            items(&[
-                "view.organize",
-                "-",
-                "pages.rotate-left",
-                "pages.rotate-right",
-                "-",
-                "pages.move-earlier",
-                "pages.move-later",
-                "pages.move-to",
-                "-",
-                "pages.insert-blank",
-                "pages.insert-from-file",
-                "pages.duplicate",
-                "-",
-                "pages.delete",
-                "pages.reverse",
-                "-",
-                "pages.select-all",
-                "-",
-                "pages.extract",
-            ]),
-        ),
-        AppMenu::new(
-            "Go",
-            items(&["go.previous-page", "go.next-page", "-", "go.first-page", "go.last-page"]),
-        ),
-    ]
 }
 
 // ===========================================================================
@@ -363,7 +208,7 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
                 .child(div().text_color(t.accent).child(icon(Icon::Book)))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Quire")),
         )
-        .child(menu_bar())
+        .child(menubar::bar(ws))
         .child(centered)
         .child(div().flex_1())
         .child(
@@ -384,6 +229,7 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
                 .text_xs()
                 .cursor_pointer()
                 .hover(|s| s.border_color(t.accent.opacity(0.6)))
+                .tooltip(tooltip(format!("Search commands ({})", command::format_keys("mod-shift-p"))))
                 .on_click(|_, _, _| command::trigger("palette.open", Args::new()))
                 .child(icon(Icon::Search).size(px(13.)))
                 .child(div().flex_1().child("Search commands"))
@@ -436,8 +282,13 @@ fn document_tabs(ws: Workspace) -> impl IntoElement {
                 .child(div().flex_1())
                 .child(
                     div().h_full().flex().items_center().px_2().child(
-                        icon_button("docs-open", Icon::Plus, "Open a PDF", false)
-                            .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+                        icon_button(
+                            "docs-open",
+                            Icon::Plus,
+                            SharedString::from(format!("Open a PDF ({})", command::format_keys("mod-o"))),
+                            false,
+                        )
+                        .on_click(|_, _, _| command::trigger("file.open", Args::new())),
                     ),
                 ),
         )
@@ -480,6 +331,12 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
             div()
                 .id(("doc-close", id.0 as usize))
                 .debug_selector(move || close_selector.clone())
+                .role(Role::Button)
+                .aria_label("Close tab")
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+                .tooltip(tooltip(format!("Close tab ({})", command::format_keys("mod-w"))))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -629,28 +486,4 @@ fn status_bar(ws: Workspace) -> impl IntoElement {
                 .child(format!("{:.0}%", zoom * 100.)),
         )
         .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"))
-}
-
-fn welcome() -> impl IntoElement {
-    let t = use_theme();
-    div().size_full().flex().items_center().justify_center().child(
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_4()
-            .p_8()
-            .child(div().text_color(t.accent).child(icon(Icon::Book).size(px(44.))))
-            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Quire"))
-            .child(div().text_color(t.muted).child("Read, organise and save PDFs."))
-            .child(
-                button("welcome-open", "Open a PDF…", Variant::Primary)
-                    .on_click(|_, _, _| command::trigger("file.open", Args::new())),
-            )
-            .child(div().text_xs().text_color(t.muted).child(format!(
-                "{} to open · {} for every command",
-                command::format_keys("mod-o"),
-                command::format_keys("mod-shift-p")
-            ))),
-    )
 }

@@ -1142,9 +1142,7 @@ fn save_trusted(certs: &[Certificate]) -> Result<(), String> {
     let pems: Vec<String> = certs.iter().map(digital::x509::to_pem).collect();
     let bytes =
         serde_json::to_vec_pretty(&pems).map_err(|e| format!("Couldn't save trusted certificates: {e}"))?;
-    let tmp = path.with_extension("json.quire-tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
+    crate::doc::write_atomically(&path, &bytes)
 }
 
 /// Adds certificates to the session's trust store, saves them, revalidates

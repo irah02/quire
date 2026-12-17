@@ -779,12 +779,51 @@ pub fn parse_page_selection(
     }
 }
 
-/// Writes through a temporary file and a rename, so a crash mid-write never
-/// leaves a half-written PDF where the old one was.
+/// Replaces `path` with `bytes` so that, whatever happens (a crash, a full
+/// disk, a power cut), the file afterwards is either the old one or the new
+/// one, never a mix:
+///
+/// * the bytes go to a temporary file beside the target, which is flushed to
+///   disk (`sync_all`) before it is renamed over the target, and the folder is
+///   flushed after, so the rename itself survives a power cut;
+/// * a symlink is followed: the file it points at is replaced and the link
+///   stays a link;
+/// * an existing file keeps its permissions;
+/// * on any error the temporary file is removed and the target is untouched.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("pdf.quire-tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
+    use std::io::Write;
+    // Follow a symlink to the real file (a target that doesn't exist yet is
+    // written where asked).
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(".{name}.{}.quire-tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Couldn't write {}: {e}", path.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Couldn't replace {}: {e}", path.display()));
+    }
+    // Make the rename durable. Folders can't be opened this way on Windows,
+    // where the rename (MoveFileEx) is already write-through.
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 /// All open documents and which one is shown.

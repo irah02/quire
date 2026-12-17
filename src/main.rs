@@ -51,6 +51,8 @@ mod recovery;
 mod redact;
 mod safety;
 mod sanitize;
+#[cfg(test)]
+mod save_tests;
 mod scripts;
 mod search;
 mod security;

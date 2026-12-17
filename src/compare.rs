@@ -790,8 +790,7 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
                 }
-                std::fs::write(&path, compared.report.as_bytes())
-                    .map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+                crate::doc::write_atomically(&path, compared.report.as_bytes())?;
                 if let Some(map) = value.as_object_mut() {
                     map.insert("report_path".into(), json!(path.display().to_string()));
                     map.insert("report_bytes".into(), json!(compared.report.len()));

@@ -209,7 +209,7 @@ pub fn pending_marks(doc: Doc) -> usize {
 /// The engine edit adding one redaction mark over `quads` on `page`, using
 /// the current redaction properties. `overlay` overrides the properties' text
 /// when given.
-fn mark_edit(page: usize, quads: Vec<[f64; 8]>, overlay: Option<String>) -> Edit {
+pub(crate) fn mark_edit(page: usize, quads: Vec<[f64; 8]>, overlay: Option<String>) -> Edit {
     let prefs = prefs();
     let shape = Shape::Redact { quads, overlay: overlay.unwrap_or(prefs.overlay), look: prefs.look };
     let mut style = Style::default_for(&shape);

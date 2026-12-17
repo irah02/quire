@@ -2665,11 +2665,7 @@ fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
     {
         std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
     }
-    let file_name =
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "out".into());
-    let tmp = path.with_file_name(format!(".{file_name}.quire-tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
+    crate::doc::write_atomically(path, bytes)
 }
 
 // ===========================================================================

@@ -562,7 +562,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     {
         std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
     }
-    std::fs::write(path, bytes).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
+    crate::doc::write_atomically(path, bytes)
 }
 
 fn ensure_copying(doc: Doc) -> Result<(), String> {

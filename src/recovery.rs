@@ -90,9 +90,7 @@ fn write_index(dir: &Path, index: &Index) -> Result<(), String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("quire-tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
+    crate::doc::write_atomically(path, bytes)
 }
 
 /// Loads recovery snapshots left by an earlier session and opens the

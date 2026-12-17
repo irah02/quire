@@ -18,11 +18,9 @@ A fast, native PDF reader and workbench for the desktop, built with
   zoom around the pointer, and Ctrl with + and − (main or keypad) steps the zoom. While the zoom
   changes, pages show their nearest rendered size and sharpen once it holds still. Fit width,
   fit page, actual size and zoom steps keep the page you were reading in view.
-* **Fast, measured.** On a 1278-page PDF and a 144 Hz laptop panel: about 200 ms from launch to
-  a complete first page, 140 fps while scrolling or zooming continuously with no blank pages,
-  about 30 ms to show a page far away, under 1 ms of CPU per frame. The built-in benchmarks
-  (`QUIRE_SCROLL_BENCH`, `QUIRE_ZOOM_BENCH`, `QUIRE_JUMP_BENCH`, `QUIRE_STARTUP_BENCH`) reproduce
-  these numbers; see `src/bench.rs`.
+* **Fast, measured.** On a ~1280-page text PDF and a 144 Hz laptop panel: 140 fps while scrolling
+  or zooming continuously with no blank pages, about 30 ms to show a page far away, under 1 ms of
+  CPU per frame. See [Performance](#performance) for how this compares and how to reproduce it.
 * **Tools at hand.** A floating tool strip beside the page switches between select, hand,
   comment, fill & sign, edit text and redact, with undo and redo below. Select text and a bar
   offers highlight, underline, strike-out, squiggle, comment, copy, redact and find
@@ -70,6 +68,24 @@ A fast, native PDF reader and workbench for the desktop, built with
 
 Quire is young; more of the engine's capabilities are still to come.
 
+## Performance
+
+Measured on one machine (Linux, Hyprland, 144 Hz laptop panel) with the same ~1280-page text
+PDF, window size and input for each app. Numbers will differ on yours; `bench/` has the scripts
+and `bench/README.md` the steps.
+
+| | Quire 0.2.0 | PdfCraft 0.23.2 | Okular |
+|---|---|---|---|
+| Launch to a page with text on screen | 0.36–0.38 s | 0.31–0.33 s (1.7 s in 2 of 7 launches) | 0.31–0.34 s |
+| Memory after opening (PSS) | 160 MB | 290–320 MB | 125 MB |
+| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.5 s / page 17 | – |
+| Blank pages seen while scrolling | 0 | 0 | – |
+
+Launch time here counts everything from starting the process. Quire's own
+`QUIRE_STARTUP_BENCH`, which starts counting once `main` runs, reports about 200 ms to the first
+complete frame. PdfCraft's Page Down moves one screen rather than one page, so it covered fewer
+pages for its CPU time. These are measurements of three runs or more, not a controlled study.
+
 ## Download
 
 Prebuilt binaries are on the [releases page](https://github.com/irah02/quire/releases):
@@ -93,7 +109,9 @@ cargo run --release -- samples/field-guide.pdf
 ```
 
 The first build compiles the PDF engine and takes several minutes; after that, builds take
-seconds. `samples/` holds two small PDFs made for trying Quire, with their HTML sources.
+seconds. `samples/` holds small PDFs made for trying Quire and for its tests (comments, forms,
+layers, attachments, bookmarks, encryption, a scan, two versions to compare, pages of mixed
+sizes), most with the HTML they were printed from.
 
 To build against a local checkout of Ripplet instead of GitHub, create `.cargo/config.toml`:
 

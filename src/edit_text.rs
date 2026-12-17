@@ -1505,7 +1505,7 @@ fn image_action_command(
             } else {
                 std::path::PathBuf::from(path)
             };
-            std::fs::write(&path, &bytes).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+            crate::doc::write_atomically(&path, &bytes)?;
             Ok(json!({
                 "saved": true,
                 "path": path.display().to_string(),

@@ -240,7 +240,7 @@ pub fn start_save(ws: Workspace, doc: Doc, index: usize, path: PathBuf) -> Resul
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.75);
-            std::fs::write(&path, &data).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+            crate::doc::write_atomically(&path, &data)?;
             ctx.progress(1.0);
             Ok(Outcome::toast(
                 format!("Saved {name} to {path_display}"),

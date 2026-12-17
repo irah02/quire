@@ -287,7 +287,7 @@ pub fn copy_area(
         "clipboard": true,
     });
     if let Some(path) = path {
-        std::fs::write(path, &png).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+        crate::doc::write_atomically(path, &png)?;
         if let Some(map) = value.as_object_mut() {
             map.insert("path".into(), json!(path.display().to_string()));
         }

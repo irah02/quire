@@ -251,9 +251,7 @@ fn write_slots(slots: &SavedSlots) -> Result<(), String> {
     let dir = path.parent().ok_or_else(|| "Couldn't find the app data folder".to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let bytes = serde_json::to_vec_pretty(slots).map_err(|e| format!("Couldn't save signatures: {e}"))?;
-    let tmp = path.with_extension("json.quire-tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("Couldn't replace {}: {e}", path.display()))
+    crate::doc::write_atomically(&path, &bytes)
 }
 
 fn sanitize_saved(sig: SavedSignature) -> Option<SavedSignature> {

@@ -337,7 +337,7 @@ fn search_is_stale(doc: Doc, generation: u64, look: usize) -> bool {
         || with_document(doc.id, |d| Arc::as_ptr(&d.display) as usize).is_none_or(|l| l != look)
 }
 
-fn matches_in_page(
+pub(crate) fn matches_in_page(
     page: usize,
     text: &PageText,
     query: &str,

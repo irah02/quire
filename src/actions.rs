@@ -414,7 +414,7 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                             return Err(CANCELLED.to_string());
                         }
                         match unique_destination(&output, &name) {
-                            Ok(dest) => match std::fs::write(&dest, result.bytes.as_slice()) {
+                            Ok(dest) => match crate::doc::write_atomically(&dest, result.bytes.as_slice()) {
                                 Ok(()) => {
                                     done += 1;
                                     results.push(json!({

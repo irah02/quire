@@ -6359,6 +6359,7 @@ version = "0.1.0"
 dependencies = [
  "pdfcraft-annot",
  "pdfcraft-compare",
+ "pdfcraft-cos",
  "pdfcraft-engine",
  "pdfcraft-render",
  "ripplet",

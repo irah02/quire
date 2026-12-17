@@ -1444,6 +1444,12 @@ pub fn register(ws: Workspace, side: Sidebar) {
     measure::register_commands(ws);
     compare::register_commands(ws);
     ocr::register_commands(ws);
+    crate::a11y::register_commands(ws, side);
+    crate::prepress::register_commands(ws);
+    crate::standards::register_commands(ws);
+    crate::actions::register_commands(ws);
+    crate::scripts::register_commands(ws);
+    crate::help::register_commands();
 }
 
 /// The `protect.password` command: applies protection from arguments, or

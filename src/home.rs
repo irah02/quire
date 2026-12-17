@@ -43,6 +43,12 @@ const CATEGORY_ORDER: &[&str] = &[
     "Measure",
     "Text",
     "Recovery",
+    "Accessibility",
+    "Prepress",
+    "Standards",
+    "Actions",
+    "JavaScript",
+    "Help",
 ];
 
 /// One recently opened file, as persisted in the app's state file.
@@ -615,6 +621,11 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
 // All Tools catalogue
 // ===========================================================================
 
+/// The preferred position of a category in the catalogue, if it has one.
+pub fn category_order(category: &str) -> Option<usize> {
+    CATEGORY_ORDER.iter().position(|c| *c == category)
+}
+
 fn category_icon(category: &str) -> Icon {
     match category {
         "File" => Icon::Folder,
@@ -631,6 +642,12 @@ fn category_icon(category: &str) -> Icon {
         "Recovery" => Icon::History,
         "Measure" => Icon::Ruler,
         "Scan & OCR" => Icon::Scan,
+        "Accessibility" => Icon::ShieldCheck,
+        "Prepress" => Icon::Printer,
+        "Standards" => Icon::FileOutput,
+        "Actions" => Icon::Play,
+        "JavaScript" => Icon::BookOpen,
+        "Help" => Icon::Info,
         "Tools" => Icon::Shapes,
         _ => Icon::Play,
     }

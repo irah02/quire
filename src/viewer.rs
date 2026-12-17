@@ -655,6 +655,7 @@ fn render(
     crate::snapshot::paint_tick();
     crate::measure::paint_tick();
     crate::ocr::paint_tick();
+    crate::a11y::flash_tick();
     let _ = doc.column.get();
     crate::text::request(doc);
     let pages_info = doc.pages.get();
@@ -1520,6 +1521,7 @@ fn paint_pages(
                 info,
                 accent,
             );
+            crate::a11y::paint_overlay(window, doc, i, painted, layout.zoom, layout.rotation, info, accent);
             paint_highlights(window, id, i, painted, layout.zoom, layout.rotation, (info.width, info.height));
             if let Some(selection) = selection
                 && let Some(text) = crate::text::cached_page(doc, i)

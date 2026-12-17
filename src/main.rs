@@ -13,6 +13,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 
+mod a11y;
+mod actions;
 mod annot;
 mod attachments;
 mod commands;
@@ -27,6 +29,7 @@ mod fillsign;
 mod find;
 mod forms;
 mod forms_author;
+mod help;
 mod home;
 mod jobs;
 mod layers;
@@ -37,17 +40,20 @@ mod ocr;
 mod optimize;
 mod organize;
 mod pages;
+mod prepress;
 mod print;
 mod properties;
 mod recovery;
 mod redact;
 mod safety;
 mod sanitize;
+mod scripts;
 mod search;
 mod security;
 mod selection;
 mod sidebar;
 mod snapshot;
+mod standards;
 mod text;
 mod view;
 mod viewer;
@@ -107,6 +113,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             view::apply_two_paged();
         }
         viewer::init(cx);
+        let side = sidebar::Sidebar::new();
         pages::init();
         text::init();
         find::init();
@@ -144,8 +151,17 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         security::init(ws);
         security::watch_active(ws);
         home::init();
+        a11y::init(ws, side);
+        a11y::watch_active(ws);
+        prepress::init(ws);
+        prepress::watch_active(ws);
+        standards::init(ws);
+        standards::watch_active(ws);
+        actions::init(ws);
+        scripts::init(ws);
+        scripts::watch_active(ws);
+        help::init();
         find::bind_keys(cx);
-        let side = sidebar::Sidebar::new();
         commands::register(ws, side);
         commands::open_paths(ws, files.iter().cloned());
         menubar::install(cx, ws);
@@ -210,6 +226,12 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(measure::dialog())
                 .child(compare::dialogs())
                 .child(ocr::dialogs())
+                .child(a11y::dialogs())
+                .child(prepress::dialogs())
+                .child(standards::dialog())
+                .child(actions::dialogs())
+                .child(scripts::dialogs())
+                .child(help::dialogs())
                 .child(command_palette())
                 .child(pages::finish())
         }

@@ -24,6 +24,8 @@ pub const LAYERS: &str = "layers";
 pub const ATTACHMENTS: &str = "attachments";
 pub const PROPERTIES: &str = "properties";
 pub const FIELDS: &str = "fields";
+pub const A11Y: &str = "accessibility";
+pub const TAGS: &str = "tags";
 
 /// How wide a thumbnail is drawn, in logical pixels.
 const THUMB_W: f32 = 150.;
@@ -113,6 +115,8 @@ fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
         ATTACHMENTS => Some(ATTACHMENTS),
         PROPERTIES => Some(PROPERTIES),
         FIELDS => Some(FIELDS),
+        A11Y => Some(A11Y),
+        TAGS => Some(TAGS),
         _ => None,
     }
 }
@@ -169,6 +173,8 @@ fn rail(side: Sidebar) -> impl IntoElement {
         .child(button(LAYERS, "Layers", Icon::Layers))
         .child(button(ATTACHMENTS, "Attachments", Icon::Files))
         .child(button(FIELDS, "Form Fields", Icon::Clipboard))
+        .child(button(A11Y, "Accessibility Checker", Icon::ShieldCheck))
+        .child(button(TAGS, "Tags", Icon::FileText))
         .child(button(PROPERTIES, "Properties", Icon::Info))
 }
 
@@ -179,6 +185,8 @@ fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
         LAYERS => crate::layers::layers_panel(doc).into_any_element(),
         ATTACHMENTS => crate::attachments::attachments_panel(doc).into_any_element(),
         FIELDS => crate::forms::fields_panel(doc).into_any_element(),
+        A11Y => crate::a11y::panel(doc).into_any_element(),
+        TAGS => crate::a11y::tags_panel(doc).into_any_element(),
         PROPERTIES => properties_panel(doc).into_any_element(),
         _ => thumbnails_panel(doc, side).into_any_element(),
     }
@@ -198,6 +206,8 @@ pub(crate) fn panel_frame(
         LAYERS => "LAYERS",
         ATTACHMENTS => "ATTACHMENTS",
         FIELDS => "FIELDS",
+        A11Y => "ACCESSIBILITY",
+        TAGS => "TAGS",
         PROPERTIES => "PROPERTIES",
         _ => "THUMBNAILS",
     };

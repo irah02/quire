@@ -360,6 +360,38 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Cmd("ocr.recognize_batch"),
             ],
         ),
+        (
+            "Accessibility",
+            vec![
+                Cmd("a11y.check"),
+                Cmd("a11y.find_untagged"),
+                Cmd("a11y.report"),
+                Sep,
+                Cmd("a11y.autotag"),
+                Cmd("a11y.autotag_fields"),
+                Cmd("a11y.alt_text"),
+                Sep,
+                Cmd("a11y.reading_options"),
+                Cmd("a11y.tags"),
+            ],
+        ),
+        (
+            "Prepress",
+            vec![
+                Cmd("prepress.marks"),
+                Cmd("prepress.marks.remove"),
+                Sep,
+                Cmd("prepress.convert_colors"),
+                Cmd("prepress.hairlines"),
+            ],
+        ),
+        ("Standards", vec![Cmd("standards.pdfa")]),
+        (
+            "Actions",
+            vec![Cmd("actions.wizard"), Sep, Cmd("actions.distribution"), Cmd("actions.optimize_scans")],
+        ),
+        ("JavaScript", vec![Cmd("tools.js_console"), Cmd("tools.document_js")]),
+        ("Help", vec![Cmd("help.shortcuts"), Sep, Cmd("help.about")]),
     ]
 }
 

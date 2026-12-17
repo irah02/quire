@@ -9,11 +9,13 @@ use ripplet::prelude::*;
 use serde_json::json;
 
 use crate::annot;
+use crate::attachments;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::fillsign;
 use crate::find;
 use crate::forms;
 use crate::home;
+use crate::layers;
 use crate::optimize;
 use crate::organize;
 use crate::properties;
@@ -987,6 +989,13 @@ pub fn register(ws: Workspace, side: Sidebar) {
     panel_command("view.thumbnails", "Thumbnails", sidebar::THUMBNAILS, "Show or hide page thumbnails");
     panel_command("view.outline", "Outline", sidebar::OUTLINE, "Show or hide the document outline");
     panel_command("view.comments", "Comments", sidebar::COMMENTS, "Show or hide the comments panel");
+    panel_command("view.layers", "Layers", sidebar::LAYERS, "Show or hide the layers panel");
+    panel_command(
+        "view.attachments",
+        "Attachments",
+        sidebar::ATTACHMENTS,
+        "Show or hide the attachments panel",
+    );
     panel_command("view.fields", "Form Fields", sidebar::FIELDS, "Show or hide the form fields panel");
     panel_command("view.properties", "Properties", sidebar::PROPERTIES, "Show or hide document properties");
     command::register(
@@ -1425,6 +1434,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::content::register_commands(ws);
     crate::snapshot::register_commands(ws);
     crate::search::register_commands(ws);
+    layers::register_commands(ws);
+    attachments::register_commands(ws);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

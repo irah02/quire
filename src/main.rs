@@ -14,6 +14,7 @@
 #![recursion_limit = "256"]
 
 mod annot;
+mod attachments;
 mod commands;
 mod content;
 mod create;
@@ -26,6 +27,7 @@ mod find;
 mod forms;
 mod home;
 mod jobs;
+mod layers;
 mod marks;
 mod menubar;
 mod optimize;

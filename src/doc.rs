@@ -16,6 +16,8 @@ use pdfcraft_render::OpenError;
 use ripplet::Root;
 use ripplet::prelude::*;
 
+use crate::attachments::AttachmentInfo;
+use crate::layers::{LayerInfo, LayerRowInfo};
 use crate::properties::{AdvancedInfo, DescriptionInfo, FontEntry};
 use crate::security::SecurityInfo;
 
@@ -193,6 +195,12 @@ pub struct Doc {
     pub annotations: Signal<Arc<Vec<crate::annot::AnnotInfo>>>,
     /// AcroForm fields mirrored from the engine.
     pub forms: Signal<Arc<Vec<crate::forms::FormFieldInfo>>>,
+    /// Optional content groups (layers) mirrored from the engine.
+    pub layers: Signal<Arc<Vec<LayerInfo>>>,
+    /// The Layers panel's rows: the document's `/Order` tree plus any unlisted layers.
+    pub layer_order: Signal<Arc<Vec<LayerRowInfo>>>,
+    /// Embedded files and file-attachment annotations mirrored from the engine.
+    pub attachments: Signal<Arc<Vec<AttachmentInfo>>>,
     /// The selected annotation, as (0-based page, `/Annots` index).
     pub selected_annot: Signal<Option<(usize, usize)>>,
 }
@@ -268,6 +276,9 @@ impl Doc {
             column: signal(None),
             annotations: signal(Arc::new(Vec::new())),
             forms: signal(Arc::new(Vec::new())),
+            layers: signal(Arc::new(Vec::new())),
+            layer_order: signal(Arc::new(Vec::new())),
+            attachments: signal(Arc::new(Vec::new())),
             selected_annot: signal(None),
         });
         ROOTS.with(|r| r.borrow_mut().insert(id, root));
@@ -327,6 +338,8 @@ impl Doc {
             let read_only = read_only_reason(d);
             let annotations = crate::annot::snapshot(d);
             let forms = crate::forms::snapshot(d);
+            let (layers, layer_order) = crate::layers::snapshot(d);
+            let attachments = crate::attachments::snapshot(d);
             Snapshot {
                 pages,
                 outline: bookmarks(&d.info.outline),
@@ -338,10 +351,13 @@ impl Doc {
                 dirty: d.dirty,
                 undo: d.can_undo().map(str::to_string),
                 redo: d.can_redo().map(str::to_string),
-                look: Arc::as_ptr(&d.display) as usize,
+                look: look_value(d),
                 read_only,
                 annotations,
                 forms,
+                layers,
+                layer_order,
+                attachments,
             }
         }) else {
             return;
@@ -361,6 +377,9 @@ impl Doc {
         set_if_changed(self.read_only, state.read_only);
         set_if_changed(self.annotations, Arc::new(state.annotations));
         set_if_changed(self.forms, Arc::new(state.forms));
+        set_if_changed(self.layers, Arc::new(state.layers));
+        set_if_changed(self.layer_order, Arc::new(state.layer_order));
+        set_if_changed(self.attachments, Arc::new(state.attachments));
         let look = state.look;
         if old_look != look {
             crate::selection::clear(*self);
@@ -492,6 +511,22 @@ struct Snapshot {
     read_only: Option<String>,
     annotations: Vec<crate::annot::AnnotInfo>,
     forms: Vec<crate::forms::FormFieldInfo>,
+    layers: Vec<LayerInfo>,
+    layer_order: Vec<LayerRowInfo>,
+    attachments: Vec<AttachmentInfo>,
+}
+
+/// The cache identity of what the pages currently look like: the displayed
+/// bytes' pointer, mixed with each layer's visibility so toggling a layer
+/// invalidates cached rasters and text even though the file bytes are the same.
+fn look_value(doc: &Document) -> usize {
+    let mut look = Arc::as_ptr(&doc.display) as usize;
+    for layer in &doc.info.layers {
+        look = look
+            .wrapping_mul(0x9e37_79b9usize)
+            .wrapping_add(usize::from(layer.visible) | ((layer.id.0 as usize) << 1));
+    }
+    look
 }
 
 /// Why editing the document is refused, if it is: either the structure could

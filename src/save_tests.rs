@@ -49,11 +49,13 @@ fn all_text(doc: Doc) -> String {
     out
 }
 
+/// Temporary files left in `dir` (the writer's `.NAME.PID-N.craft_tmp`, or
+/// the `quire-tmp` names Quire's own writer used to make).
 fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.contains("quire-tmp"))
+        .filter(|n| n.ends_with(".craft_tmp") || n.contains("quire-tmp"))
         .collect()
 }
 
@@ -115,15 +117,25 @@ fn atomic_write_replaces_a_stale_temporary_and_keeps_a_private_file_private() {
     let path = t.0.join("private.pdf");
     std::fs::write(&path, b"old").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    // A temporary file left by an earlier crash, world-readable, is replaced
-    // rather than reused or blocking the save.
-    let stale = t.0.join(format!(".private.pdf.{}.quire-tmp", std::process::id()));
-    std::fs::write(&stale, b"stale").unwrap();
-    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // World-readable temporary files under the names this process would
+    // pick next, as a crash could leave: the save doesn't reuse (and so
+    // expose) them or stop at them, and leaves nothing new behind.
+    let pid = std::process::id();
+    let stale: Vec<String> = (0..3).map(|n| format!(".private.pdf.{pid}-{n}.craft_tmp")).collect();
+    for name in &stale {
+        let p = t.0.join(name);
+        std::fs::write(&p, b"stale").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     write_atomically(&path, b"secret").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"secret");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(leftovers(&t.0).is_empty());
+    let mut left = leftovers(&t.0);
+    left.retain(|n| !stale.contains(n));
+    assert!(left.is_empty(), "left behind: {left:?}");
+    for name in &stale {
+        assert_eq!(std::fs::read(t.0.join(name)).unwrap(), b"stale", "someone else's file is untouched");
+    }
 }
 
 #[test]

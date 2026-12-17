@@ -781,62 +781,16 @@ pub fn parse_page_selection(
 
 /// Replaces `path` with `bytes` so that, whatever happens (a crash, a full
 /// disk, a power cut), the file afterwards is either the old one or the new
-/// one, never a mix:
-///
-/// * the bytes go to a temporary file beside the target, which is flushed to
-///   disk (`sync_all`) before it is renamed over the target, and the folder is
-///   flushed after, so the rename itself survives a power cut;
-/// * a symlink is followed: the file it points at is replaced and the link
-///   stays a link;
-/// * an existing file keeps its permissions;
-/// * on any error the temporary file is removed and the target is untouched.
+/// one, never a mix. This is PdfCraft's writer (`craft-atomic`): the bytes go
+/// to a file beside the target that is flushed to disk before it is renamed
+/// over the target, and the folder is flushed after. It follows a symlink to
+/// the file it points at, keeps an existing file's permissions (and Windows
+/// attributes), writes a replacement owner-only until its bytes are in,
+/// retries the rename while Windows briefly locks the file (antivirus,
+/// indexers, sync clients), and on any error removes its temporary file and
+/// leaves the target untouched.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    // Follow a symlink to the real file (a target that doesn't exist yet is
-    // written where asked).
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let dir = match target.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{name}.{}.quire-tmp", std::process::id()));
-    let write = || -> std::io::Result<()> {
-        let existing = std::fs::metadata(&target).ok();
-        // A leftover from an earlier crash would make create_new fail.
-        let _ = std::fs::remove_file(&tmp);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        // Replacing a file: owner-only from the start, so a private document
-        // is never readable by others while it is being written; its own
-        // permissions are copied over once the bytes are in. A new file
-        // gets the usual default (the umask decides).
-        #[cfg(unix)]
-        if existing.is_some() {
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        if let Some(meta) = existing {
-            file.set_permissions(meta.permissions())?;
-        }
-        file.sync_all()
-    };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Couldn't write {}: {e}", path.display()));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Couldn't replace {}: {e}", path.display()));
-    }
-    // Make the rename durable. Folders can't be opened this way on Windows,
-    // where the rename (MoveFileEx) is already write-through.
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(&dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    craft_atomic::atomic_write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
 }
 
 /// All open documents and which one is shown.

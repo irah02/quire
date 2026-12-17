@@ -1730,7 +1730,7 @@ pub fn paint_selection(
         return;
     }
     let Some(a) = annotations.iter().find(|a| a.page == page && a.index == si) else { return };
-    let vr = annotation_view_rect(a, info);
+    let (vr, dragging) = selection_rect(a, info);
     let r = viewer::rotate_rect(vr, info.width, info.height, rotation);
     let (ox, oy) = (f32::from(page_bounds.origin.x), f32::from(page_bounds.origin.y));
     let x = ox + r[0] * zoom;
@@ -1738,7 +1738,11 @@ pub fn paint_selection(
     let w = ((r[2] - r[0]) * zoom).max(1.0);
     let h = ((r[3] - r[1]) * zoom).max(1.0);
     let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-    window.paint_quad(fill(bounds, Hsla { a: 0.0, ..accent }).border_widths(px(1.5)).border_color(accent));
+    let tint = if dragging { 0.12 } else { 0.0 };
+    window.paint_quad(fill(bounds, Hsla { a: tint, ..accent }).border_widths(px(1.5)).border_color(accent));
+    if !resizable(&a.subtype) {
+        return;
+    }
     // Eight handles: corners and edge midpoints.
     let hs = 7.0;
     let points = [
@@ -2279,5 +2283,212 @@ mod tests {
         assert_eq!(a.id(), "3:5");
         assert_eq!(a.type_name(), "note");
         assert!(a.is_comment());
+    }
+}
+
+// ===========================================================================
+// Moving and resizing the selected annotation
+// ===========================================================================
+
+/// A drag on an annotation: moving it, or resizing it by one of the eight
+/// selection handles. While it runs only this small state changes (the
+/// selection frame follows the pointer); the document gets one engine edit
+/// when the drag ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gesture {
+    key: (usize, usize),
+    /// The handle being dragged (0 = top-left, clockwise to 7 = left edge),
+    /// or `None` to move the whole annotation.
+    handle: Option<u8>,
+    /// The annotation's view-space rect when the drag started.
+    rect: [f32; 4],
+    start: [f32; 2],
+    now: [f32; 2],
+}
+
+thread_local! {
+    static GESTURE: std::cell::Cell<Option<Gesture>> = const { std::cell::Cell::new(None) };
+}
+
+/// Subtypes the engine can resize (`Edit::ResizeAnnotation`).
+fn resizable(subtype: &str) -> bool {
+    matches!(subtype, "Square" | "Circle" | "FreeText")
+}
+
+fn handle_points(r: [f32; 4]) -> [[f32; 2]; 8] {
+    let (mx, my) = ((r[0] + r[2]) / 2., (r[1] + r[3]) / 2.);
+    [[r[0], r[1]], [mx, r[1]], [r[2], r[1]], [r[2], my], [r[2], r[3]], [mx, r[3]], [r[0], r[3]], [r[0], my]]
+}
+
+/// Starts moving or resizing an annotation when the press lands on the
+/// selected one (or, with `any`, on any annotation, which it selects).
+/// Returns whether a gesture started.
+pub fn gesture_start(
+    doc: Doc,
+    layout: &Layout,
+    pages: &[PageInfo],
+    content_x: f32,
+    content_y: f32,
+    any: bool,
+) -> bool {
+    if doc.read_only.get_untracked().is_some() {
+        return false;
+    }
+    let Some(page) = layout.page_at_point(content_x, content_y) else { return false };
+    let Some(info) = pages.get(page) else { return false };
+    let Some(pt) = content_to_view(layout, page, info, content_x, content_y) else { return false };
+    let annotations = doc.annotations.get_untracked();
+    let find = |key: (usize, usize)| annotations.iter().find(|a| a.page == key.0 && a.index == key.1);
+    let tolerance = 6.0 / layout.zoom.max(0.05);
+    if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
+        && let Some(a) = find(key)
+        && !a.locked
+    {
+        let rect = annotation_view_rect(a, info);
+        if resizable(&a.subtype) {
+            for (i, h) in handle_points(rect).iter().enumerate() {
+                if (pt[0] - h[0]).abs() <= tolerance && (pt[1] - h[1]).abs() <= tolerance {
+                    GESTURE.set(Some(Gesture { key, handle: Some(i as u8), rect, start: pt, now: pt }));
+                    return true;
+                }
+            }
+        }
+        if pt[0] >= rect[0] - 2. && pt[0] <= rect[2] + 2. && pt[1] >= rect[1] - 2. && pt[1] <= rect[3] + 2. {
+            GESTURE.set(Some(Gesture { key, handle: None, rect, start: pt, now: pt }));
+            return true;
+        }
+    }
+    if !any {
+        return false;
+    }
+    let Some(key) = annotation_at(doc, layout, pages, content_x, content_y) else { return false };
+    let Some(a) = find(key) else { return false };
+    doc.selected_annot.set(Some(key));
+    if doc.current.get_untracked() != key.0 {
+        doc.current.set(key.0);
+    }
+    if a.locked {
+        return false;
+    }
+    let rect = annotation_view_rect(a, info);
+    GESTURE.set(Some(Gesture { key, handle: None, rect, start: pt, now: pt }));
+    true
+}
+
+/// Follows the pointer during a gesture. Constant time: it only stores the
+/// point; painting reads it.
+pub fn gesture_move(layout: &Layout, pages: &[PageInfo], content_x: f32, content_y: f32) {
+    let Some(mut g) = GESTURE.get() else { return };
+    let Some(info) = pages.get(g.key.0) else { return };
+    if let Some(pt) = content_to_view(layout, g.key.0, info, content_x, content_y) {
+        g.now = pt;
+        GESTURE.set(Some(g));
+    }
+}
+
+/// The view-space rect the gesture would give its annotation now.
+fn gesture_rect(g: &Gesture) -> [f32; 4] {
+    let (dx, dy) = (g.now[0] - g.start[0], g.now[1] - g.start[1]);
+    let mut r = g.rect;
+    match g.handle {
+        None => return [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy],
+        Some(h) => {
+            if matches!(h, 0 | 6 | 7) {
+                r[0] += dx;
+            }
+            if matches!(h, 2..=4) {
+                r[2] += dx;
+            }
+            if matches!(h, 0..=2) {
+                r[1] += dy;
+            }
+            if matches!(h, 4..=6) {
+                r[3] += dy;
+            }
+        }
+    }
+    const MIN: f32 = 4.0;
+    let (x0, x1) = (r[0].min(r[2]), r[0].max(r[2]).max(r[0].min(r[2]) + MIN));
+    let (y0, y1) = (r[1].min(r[3]), r[1].max(r[3]).max(r[1].min(r[3]) + MIN));
+    [x0, y0, x1, y1]
+}
+
+/// Ends the gesture with one undoable edit; a press without movement only
+/// selects.
+pub fn gesture_end(doc: Doc) -> Result<(), String> {
+    let Some(g) = GESTURE.take() else { return Ok(()) };
+    if (g.now[0] - g.start[0]).hypot(g.now[1] - g.start[1]) < 0.75 {
+        return Ok(());
+    }
+    let pages = doc.pages.get_untracked();
+    let Some(info) = pages.get(g.key.0) else { return Ok(()) };
+    let (page, index) = g.key;
+    let user = |p: [f32; 2]| info.view_to_user_f64(f64::from(p[0]), f64::from(p[1]));
+    let edit = match g.handle {
+        None => {
+            let (a, b) = (user(g.start), user(g.now));
+            Edit::MoveAnnotation { page, index, dx: b[0] - a[0], dy: b[1] - a[1] }
+        }
+        Some(_) => {
+            let r = gesture_rect(&g);
+            let (a, b) = (user([r[0], r[1]]), user([r[2], r[3]]));
+            Edit::ResizeAnnotation {
+                page,
+                index,
+                rect: [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])],
+            }
+        }
+    };
+    doc.apply(edit)?;
+    doc.selected_annot.set(Some(g.key));
+    Ok(())
+}
+
+/// The selected annotation's view rect, following a running gesture.
+fn selection_rect(a: &AnnotInfo, info: &PageInfo) -> ([f32; 4], bool) {
+    match GESTURE.get() {
+        Some(g) if g.key == (a.page, a.index) => (gesture_rect(&g), true),
+        _ => (annotation_view_rect(a, info), false),
+    }
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::{Gesture, gesture_rect, handle_points};
+
+    fn g(handle: Option<u8>, to: [f32; 2]) -> Gesture {
+        Gesture { key: (0, 0), handle, rect: [10., 20., 110., 70.], start: [50., 40.], now: to }
+    }
+
+    #[test]
+    fn moving_shifts_the_whole_rect() {
+        assert_eq!(gesture_rect(&g(None, [80., 30.])), [40., 10., 140., 60.]);
+    }
+
+    #[test]
+    fn handles_move_their_own_edges() {
+        // Bottom-right corner (4) grows the box; top-left (0) moves its origin.
+        assert_eq!(gesture_rect(&g(Some(4), [70., 60.])), [10., 20., 130., 90.]);
+        assert_eq!(gesture_rect(&g(Some(0), [40., 50.])), [0., 30., 110., 70.]);
+        // Edge midpoints only move one edge.
+        assert_eq!(gesture_rect(&g(Some(1), [90., 45.])), [10., 25., 110., 70.]);
+        assert_eq!(gesture_rect(&g(Some(7), [20., 99.])), [-20., 20., 110., 70.]);
+    }
+
+    #[test]
+    fn dragging_a_handle_past_the_other_side_flips_without_collapsing() {
+        let r = gesture_rect(&g(Some(3), [-100., 40.]));
+        assert!(r[0] < r[2] && r[1] < r[3], "{r:?}");
+        let r = gesture_rect(&g(Some(5), [50., 40. - 50.]));
+        assert!(r[3] - r[1] >= 4., "{r:?}");
+    }
+
+    #[test]
+    fn handle_points_go_clockwise_from_top_left() {
+        let h = handle_points([0., 0., 10., 20.]);
+        assert_eq!(h[0], [0., 0.]);
+        assert_eq!(h[2], [10., 0.]);
+        assert_eq!(h[4], [10., 20.]);
+        assert_eq!(h[7], [0., 10.]);
     }
 }

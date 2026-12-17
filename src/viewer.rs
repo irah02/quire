@@ -388,6 +388,8 @@ enum DragMode {
     AnnotMarkup,
     AnnotDraw,
     RedactMark,
+    /// Moving or resizing an annotation ([`annot::gesture_start`]).
+    AnnotMove,
 }
 
 thread_local! {
@@ -694,6 +696,19 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                // Grab an annotation: any one with Select or Fill & Sign (so a
+                // placed signature moves instead of getting a twin), only the
+                // selected one with the commenting tools. A double click
+                // still opens it for editing.
+                let grab_any = matches!(tool_now, view::Tool::Select | view::Tool::FillSign);
+                if e.click_count < 2
+                    && matches!(tool_now, view::Tool::Select | view::Tool::FillSign | view::Tool::Comment)
+                    && annot::gesture_start(doc, &l, &pages, content_pos.0, content_pos.1, grab_any)
+                {
+                    set_drag_mode(DragMode::AnnotMove);
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::Redact {
                     if let Some(reason) = doc.read_only.get_untracked() {
                         toast::error(reason);
@@ -853,6 +868,11 @@ fn render(
                     crate::redact::draft_move(doc, &l, &pages, content_pos.0, content_pos.1);
                     window.refresh();
                 }
+                DragMode::AnnotMove => {
+                    let pages = doc.pages.get_untracked();
+                    annot::gesture_move(&l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -872,6 +892,11 @@ fn render(
                 }
                 if mode == DragMode::RedactMark
                     && let Err(err) = crate::redact::draft_finish(doc)
+                {
+                    toast::error(err);
+                }
+                if mode == DragMode::AnnotMove
+                    && let Err(err) = annot::gesture_end(doc)
                 {
                     toast::error(err);
                 }

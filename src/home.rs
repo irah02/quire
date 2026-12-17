@@ -845,7 +845,7 @@ fn run_tool(ws: Workspace, id: SharedString, label: SharedString, enabled: bool,
 pub fn dialogs(ws: Workspace) -> Vec<AnyElement> {
     let state = state();
     let ask = modal(state.ask_open, "Open a Document First", ask_body).into_any_element();
-    let catalogue_modal = modal(state.catalogue_open, "All Tools", move || catalogue_dialog(ws));
+    let catalogue_modal = wide_modal(state.catalogue_open, "All Tools", 920., move || catalogue_dialog(ws));
     vec![ask, catalogue_modal.into_any_element()]
 }
 
@@ -881,13 +881,14 @@ fn catalogue_dialog(ws: Workspace) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .w_full()
+        .gap_3()
+        .w(px(872.))
+        .max_w_full()
         .child(
             div()
-                .text_size(t.scaled(12.))
+                .text_size(t.scaled(12.5))
                 .text_color(t.muted)
-                .child("Every registered command, grouped by category. Click one to run it."),
+                .child("What do you want to do with this PDF?"),
         )
         .child(
             div().debug_selector(|| "all-tools-search".into()).child(
@@ -898,7 +899,7 @@ fn catalogue_dialog(ws: Workspace) -> impl IntoElement {
                     .placeholder("Filter tools…"),
             ),
         )
-        .child(catalogue(ws, None, Some(440.)))
+        .child(catalogue(ws, None, Some(520.)))
 }
 
 #[cfg(test)]

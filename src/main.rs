@@ -14,6 +14,7 @@
 #![recursion_limit = "256"]
 
 mod annot;
+mod bench;
 mod commands;
 mod create;
 mod doc;
@@ -127,6 +128,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         recovery::start_autosave(ws);
         window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
         move |_, _| {
+            bench::root_render();
             let t = use_theme();
             provide_context(t);
             let read_mode = view::state().read_mode.get();

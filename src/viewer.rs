@@ -993,6 +993,8 @@ fn render(
                     bounds
                 },
                 move |_, bounds: Bounds<Pixels>, window: &mut Window, _| {
+                    let started = std::time::Instant::now();
+                    pages::take_blank();
                     paint_pages(
                         window,
                         bounds,
@@ -1022,6 +1024,9 @@ fn render(
                         space_down,
                         panning_now,
                     );
+                    if crate::bench::active() {
+                        crate::bench::frame(doc, window, started.elapsed(), pages::take_blank());
+                    }
                 },
             )
             .size_full(),

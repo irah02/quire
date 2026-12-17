@@ -240,6 +240,7 @@ pub fn finish() -> impl IntoElement {
 }
 
 fn end_frame(window: &mut Window) {
+    crate::bench::frame_end();
     let start_polling = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let c = &mut *c;
@@ -428,6 +429,17 @@ pub fn paint_page(
     paint_page_rotated(window, doc, look, page, size_pt, bounds, edge, shadow, 0)
 }
 
+thread_local! {
+    /// Pages painted without any image yet, since the last [`take_blank`].
+    static BLANK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pages were painted blank (no image of any size ready) since the
+/// last call.
+pub fn take_blank() -> usize {
+    BLANK.replace(0)
+}
+
 /// Like [`paint_page`], with the view rotated clockwise by `rotation` degrees
 /// (0, 90, 180 or 270). A page too large for one image is drawn as visible
 /// tiles instead. Returns where the page was painted.
@@ -476,6 +488,8 @@ pub fn paint_page_rotated(
         want_key(whole);
         if let Some(image) = best(&whole) {
             let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+        } else {
+            BLANK.set(BLANK.get() + 1);
         }
     }
     // A hairline edge, drawn over the image so light pages stand out.

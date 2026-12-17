@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::annot;
 use crate::attachments;
+use crate::compare;
 use crate::doc::{self, Doc, Fit, OpenFailure, Workspace};
 use crate::fillsign;
 use crate::find;
@@ -17,6 +18,8 @@ use crate::forms;
 use crate::forms_author;
 use crate::home;
 use crate::layers;
+use crate::measure;
+use crate::ocr;
 use crate::optimize;
 use crate::organize;
 use crate::properties;
@@ -1438,6 +1441,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::search::register_commands(ws);
     layers::register_commands(ws);
     attachments::register_commands(ws);
+    measure::register_commands(ws);
+    compare::register_commands(ws);
+    ocr::register_commands(ws);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

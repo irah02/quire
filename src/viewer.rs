@@ -22,7 +22,7 @@ use crate::annot::{self, AnnotInfo};
 use crate::doc::{Doc, Fit, PageInfo};
 use crate::pages;
 use crate::selection::{self, Selection};
-use crate::view::{self, ViewLayout, ViewMode, use_theme};
+use crate::view::{self, Tool, ViewLayout, ViewMode, use_theme};
 
 /// Space around the pages, and between pages and rows.
 const PAD: f32 = 28.;
@@ -374,6 +374,39 @@ impl Layout {
     }
 }
 
+/// The page at a content point, using the sorted row bounds so a hover on a
+/// thousand-page document costs a binary search rather than a scan of every page.
+pub(crate) fn page_at_point_fast(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    if layout.rows.is_empty() {
+        return None;
+    }
+    let row = layout.row_bounds.partition_point(|(_, bottom)| *bottom < y);
+    let mut candidates = Vec::new();
+    if row < layout.rows.len() {
+        candidates.push(row);
+    }
+    if row > 0 {
+        candidates.push(row - 1);
+    }
+    if row + 1 < layout.rows.len() {
+        candidates.push(row + 1);
+    }
+    for row in candidates {
+        let Some(&(start, end)) = layout.rows.get(row) else { continue };
+        for page in start..end {
+            if let Some(r) = layout.rects.get(page)
+                && x >= r[0]
+                && x <= r[0] + r[2]
+                && y >= r[1]
+                && y <= r[1] + r[3]
+            {
+                return Some(page);
+            }
+        }
+    }
+    None
+}
+
 /// What a pointer drag on the page view is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DragMode {
@@ -390,6 +423,7 @@ enum DragMode {
     Snapshot,
     ColumnSelect,
     FormPrepare,
+    CameraCorner,
 }
 
 thread_local! {
@@ -431,6 +465,11 @@ fn set_drag_mode(mode: DragMode) {
 /// The document's last layout, if it was shown.
 pub fn layout(doc: Doc) -> Option<Layout> {
     LAYOUTS.with(|l| l.borrow().get(&doc.id).cloned())
+}
+
+/// Runs `f` with the document's last layout, without cloning its per-page vectors.
+fn with_layout<R>(id: DocId, f: impl FnOnce(&Layout) -> R) -> Option<R> {
+    LAYOUTS.with(|l| l.borrow().get(&id).map(f))
 }
 
 /// Scrolls so `page` is at the top of the view.
@@ -614,6 +653,8 @@ fn render(
     crate::edit_text::paint_tick();
     crate::content::paint_tick();
     crate::snapshot::paint_tick();
+    crate::measure::paint_tick();
+    crate::ocr::paint_tick();
     let _ = doc.column.get();
     crate::text::request(doc);
     let pages_info = doc.pages.get();
@@ -700,6 +741,28 @@ fn render(
                     return;
                 }
                 let pages = doc.pages.get_untracked();
+                if tool_now == view::Tool::Measure {
+                    if let Err(err) = crate::measure::pointer_click(
+                        doc,
+                        &l,
+                        &pages,
+                        content_pos.0,
+                        content_pos.1,
+                        e.click_count,
+                    ) {
+                        toast::error(err);
+                    }
+                    set_drag_mode(DragMode::None);
+                    window.refresh();
+                    return;
+                }
+                if tool_now == view::Tool::Camera {
+                    let dragging =
+                        crate::ocr::camera_pointer_down(doc, &l, &pages, content_pos.0, content_pos.1);
+                    set_drag_mode(if dragging { DragMode::CameraCorner } else { DragMode::None });
+                    window.refresh();
+                    return;
+                }
                 if tool_now == view::Tool::PrepareForm {
                     if let Err(err) =
                         crate::forms_author::pointer_down(doc, &l, &pages, content_pos, e.click_count)
@@ -966,6 +1029,11 @@ fn render(
                     crate::forms_author::pointer_move(doc, &l, &pages, content_pos);
                     window.refresh();
                 }
+                DragMode::CameraCorner => {
+                    let pages = doc.pages.get_untracked();
+                    crate::ocr::camera_drag_move(doc, &l, &pages, content_pos.0, content_pos.1);
+                    window.refresh();
+                }
                 _ => {}
             },
             DragPhase::End => {
@@ -1013,6 +1081,9 @@ fn render(
                 {
                     toast::error(err);
                 }
+                if mode == DragMode::CameraCorner {
+                    crate::ocr::camera_drag_end();
+                }
                 if panning.get_untracked() {
                     panning.set(false);
                 }
@@ -1053,7 +1124,18 @@ fn render(
         .on_drop(move |paths: &ripplet::gpui::ExternalPaths, _, _| {
             crate::home::open_dropped(paths.paths());
         })
-        .on_mouse_move(|_: &ripplet::gpui::MouseMoveEvent, window, _| window.refresh())
+        .on_mouse_move(move |e: &ripplet::gpui::MouseMoveEvent, window, _| {
+            if view::state().tool.get_untracked() == Tool::Measure {
+                let (ox, oy) = ORIGIN.with(|o| *o.borrow());
+                let (sx, sy) = doc.scroll.get_untracked();
+                let content = (f32::from(e.position.x) - ox + sx, f32::from(e.position.y) - oy + sy);
+                let pages = doc.pages.get_untracked();
+                let _ = with_layout(doc.id, |l| {
+                    crate::measure::pointer_move(doc, l, &pages, content.0, content.1);
+                });
+            }
+            window.refresh();
+        })
         .on_action(move |_: &crate::forms::FormTab, window, cx| {
             crate::forms::tab_move(doc, true, window, cx);
             window.prevent_default();
@@ -1120,6 +1202,47 @@ fn render(
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
+            }
+            if view::state().tool.get_untracked() == view::Tool::Measure {
+                match key {
+                    "escape" => {
+                        crate::measure::cancel_draft();
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "enter" | "return" => {
+                        if let Err(err) = crate::measure::finish_draft(doc) {
+                            toast::error(err);
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "backspace" | "delete" if crate::measure::undo_vertex() => {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if view::state().tool.get_untracked() == view::Tool::Camera {
+                match key {
+                    "escape" => {
+                        view::set_tool(view::Tool::Select);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "enter" | "return" => {
+                        crate::ocr::enhance_current_camera();
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {}
+                }
             }
             if is_space_key(key) {
                 if !space.get_untracked() {
@@ -1222,6 +1345,10 @@ fn render(
         root = root.child(crate::snapshot::toolbar(doc));
     } else if tool == view::Tool::PrepareForm {
         root = root.child(crate::forms_author::toolbar(doc));
+    } else if tool == view::Tool::Measure {
+        root = root.child(crate::measure::toolbar(doc));
+    } else if tool == view::Tool::Camera {
+        root = root.child(crate::ocr::camera_toolbar(doc));
     }
     root.child(div().flex_1().min_h_0().relative().child(shell))
 }
@@ -1271,7 +1398,7 @@ fn update_cursor(
         window.set_window_cursor_style(crate::edit_text::cursor_at(doc, layout, pages, cx, cy));
         return;
     }
-    if tool == view::Tool::Redact {
+    if tool == view::Tool::Redact || tool == view::Tool::Measure || tool == view::Tool::Camera {
         window.set_window_cursor_style(CursorStyle::Crosshair);
         return;
     }
@@ -1371,6 +1498,27 @@ fn paint_pages(
                 edge,
                 true,
                 layout.rotation,
+            );
+            crate::measure::paint_overlay(
+                window,
+                cx,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
+            );
+            crate::ocr::paint_camera_overlay(
+                window,
+                doc,
+                i,
+                painted,
+                layout.zoom,
+                layout.rotation,
+                info,
+                accent,
             );
             paint_highlights(window, id, i, painted, layout.zoom, layout.rotation, (info.width, info.height));
             if let Some(selection) = selection

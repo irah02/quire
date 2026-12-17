@@ -27,8 +27,22 @@ pub const MAX_RECENT: usize = 12;
 
 /// Preferred order of the command categories in the catalogue.
 const CATEGORY_ORDER: &[&str] = &[
-    "File", "Edit", "View", "Go", "Pages", "Document", "Comment", "Sign", "Protect", "Find", "Forms",
-    "Redact", "Text", "Recovery",
+    "File",
+    "Edit",
+    "View",
+    "Go",
+    "Pages",
+    "Document",
+    "Comment",
+    "Sign",
+    "Protect",
+    "Find",
+    "Forms",
+    "Redact",
+    "Scan & OCR",
+    "Measure",
+    "Text",
+    "Recovery",
 ];
 
 /// One recently opened file, as persisted in the app's state file.
@@ -615,6 +629,8 @@ fn category_icon(category: &str) -> Icon {
         "Redact" => Icon::Eraser,
         "Text" => Icon::Type,
         "Recovery" => Icon::History,
+        "Measure" => Icon::Ruler,
+        "Scan & OCR" => Icon::Scan,
         "Tools" => Icon::Shapes,
         _ => Icon::Play,
     }
@@ -834,6 +850,8 @@ fn needs_document(id: &str) -> bool {
         id,
         "file.open"
             | "file.combine"
+            | "doc.compare"
+            | "ocr.recognize_batch"
             | "file.recent"
             | "file.remove-recent"
             | "file.clear-recent"

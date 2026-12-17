@@ -16,6 +16,7 @@
 mod annot;
 mod attachments;
 mod commands;
+mod compare;
 mod content;
 mod create;
 mod doc;
@@ -30,7 +31,9 @@ mod home;
 mod jobs;
 mod layers;
 mod marks;
+mod measure;
 mod menubar;
+mod ocr;
 mod optimize;
 mod organize;
 mod pages;
@@ -111,6 +114,10 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         files::init();
         jobs::init();
         marks::init(ws);
+        measure::init_with_workspace(ws);
+        compare::init(ws);
+        ocr::init(ws);
+        ocr::watch_active(ws);
         content::init();
         content::watch_active(ws);
         snapshot::init();
@@ -200,6 +207,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(content::dialogs())
                 .child(search::dialogs(ws))
                 .child(jobs::dialog())
+                .child(measure::dialog())
+                .child(compare::dialogs())
+                .child(ocr::dialogs())
                 .child(command_palette())
                 .child(pages::finish())
         }

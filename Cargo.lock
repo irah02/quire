@@ -6358,6 +6358,7 @@ name = "quire"
 version = "0.1.0"
 dependencies = [
  "pdfcraft-annot",
+ "pdfcraft-compare",
  "pdfcraft-engine",
  "pdfcraft-render",
  "ripplet",

@@ -79,6 +79,10 @@ pub enum Tool {
     ColumnSelect,
     /// Prepare a form: add, select, move, resize and delete form fields on the page.
     PrepareForm,
+    /// Measure: click points on the page for a distance, perimeter or area.
+    Measure,
+    /// Enhance camera image: drag the four corners onto a photographed page.
+    Camera,
 }
 
 impl Tool {
@@ -96,6 +100,8 @@ impl Tool {
             Tool::Snapshot => "snapshot",
             Tool::ColumnSelect => "column-select",
             Tool::PrepareForm => "prepare-form",
+            Tool::Measure => "measure",
+            Tool::Camera => "camera",
         }
     }
 }
@@ -275,6 +281,12 @@ pub fn set_tool(tool: Tool) -> Tool {
     }
     if tool != Tool::PrepareForm {
         crate::forms_author::leave_tool();
+    }
+    if tool != Tool::Measure {
+        crate::measure::leave_tool();
+    }
+    if tool != Tool::Camera {
+        crate::ocr::leave_camera();
     }
     state().tool.set(tool);
     tool

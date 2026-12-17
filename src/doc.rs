@@ -483,6 +483,8 @@ impl Doc {
         crate::annot::forget(self.id);
         crate::forms::forget(self.id);
         crate::edit_text::forget(self.id);
+        crate::measure::forget(self.id);
+        crate::ocr::forget(self.id);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));

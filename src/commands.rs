@@ -184,10 +184,10 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("File")
             .description("Save the document, appending changes to the original file")
             .keys("mod-s")
-            .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get()))
+            .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get() || crate::doc::has_open_edits(d)))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
-                    crate::edit_text::commit_open(doc)?;
+                    crate::doc::commit_open_edits(doc)?;
                     if doc.path.get_untracked().is_none() {
                         command::trigger("file.save-as", Args::new());
                         return Ok(json!(null));
@@ -207,7 +207,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |args| {
                 with_doc(ws, |doc| {
-                    crate::edit_text::commit_open(doc)?;
+                    crate::doc::commit_open_edits(doc)?;
                     if let Ok(path) = args.get::<String>("path") {
                         let path = doc.save(Some(std::path::Path::new(&path)))?;
                         return Ok(json!({ "path": path }));
@@ -263,7 +263,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                             }
                             pdfcraft_engine::SplitBy::PageCount(n as usize)
                         };
-                        files::split_to_dir(doc, by, std::path::Path::new(&dir))
+                        files::split_to_dir(ws, doc, by, std::path::Path::new(&dir))
                     } else {
                         if every.is_some_and(|n| n < 1) {
                             return Err("every must be at least 1".to_string());
@@ -282,9 +282,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
-                    let dirty = doc.dirty.get_untracked();
                     safety::request_close(ws, doc.id);
-                    Ok(json!({ "closed": !dirty, "prompted": dirty }))
+                    let closed = !ws.docs.with_untracked(|d| d.iter().any(|d| d.id == doc.id));
+                    Ok(json!({ "closed": closed, "prompted": safety::prompt_open() }))
                 })
             }),
     );
@@ -295,10 +295,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || ws.docs.with(|d| d.len() > 1))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
-                    let dirty =
-                        ws.docs.get_untracked().iter().any(|d| d.id != doc.id && d.dirty.get_untracked());
                     safety::request_close_others(ws, doc.id);
-                    Ok(json!({ "prompted": dirty }))
+                    Ok(json!({ "prompted": safety::prompt_open() }))
                 })
             }),
     );

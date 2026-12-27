@@ -557,6 +557,26 @@ fn commit_draft(doc: Doc) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Applies the text being typed into one of `doc`'s fields, if any. The
+/// field stays focused.
+pub fn commit_open(doc: Doc) -> Result<(), String> {
+    if UI.with(|slot| slot.borrow().is_none()) {
+        return Ok(());
+    }
+    commit_draft(doc).map(|_| ())
+}
+
+/// Whether one of `doc`'s text fields holds typing that isn't applied yet
+/// (tracked).
+pub fn has_open_edit(doc: Doc) -> bool {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return false };
+    let Some(focus) = ui.focus.get().filter(|f| f.doc == doc.id) else { return false };
+    let draft = ui.draft.get();
+    doc.forms.with(|fields| {
+        field_at(fields, &focus).is_some_and(|field| is_text_editor(field) && draft != draft_text(field))
+    })
+}
+
 /// Clears any focused form widget without committing an open draft.
 pub(crate) fn blur(doc: Doc) {
     clear_focus(doc);
@@ -1434,4 +1454,31 @@ pub fn register_commands(ws: Workspace) {
                 command_reset(doc, names)
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_in_a_field_is_applied_before_saving() {
+        init();
+        crate::edit_text::init();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/form.pdf");
+        let doc = Doc::open_with_password(&path, None).unwrap_or_else(|_| panic!("open form.pdf"));
+        let fields = doc.forms.get_untracked();
+        let index = fields.iter().position(|f| f.kind == FormKind::Text && f.fillable()).unwrap();
+        let ui = ui();
+        ui.focus.set(Some(Focus { doc: doc.id, field: index, widget: 0, name: fields[index].name.clone() }));
+        ui.draft.set(draft_text(&fields[index]));
+        assert!(!crate::doc::has_open_edits(doc), "nothing typed yet");
+        ui.draft.set("Typed".to_string());
+        assert!(!doc.dirty.get_untracked());
+        assert!(crate::doc::has_open_edits(doc));
+        crate::doc::commit_open_edits(doc).unwrap();
+        assert!(doc.dirty.get_untracked());
+        assert!(!crate::doc::has_open_edits(doc));
+        assert_eq!(doc.forms.get_untracked()[index].value, ["Typed"]);
+        doc.close();
+    }
 }

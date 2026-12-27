@@ -290,6 +290,22 @@ fn ensure_editable(doc: Doc) -> Result<(), String> {
     }
 }
 
+/// Whether the open editor belongs to `doc` and holds a change that isn't
+/// applied yet (its text is tracked).
+pub fn has_open_edit(doc: Doc) -> bool {
+    let Some(ui) = try_ui() else { return false };
+    let Some(editing) = ui.editing.get().filter(|e| e.doc == doc.id) else { return false };
+    let draft = ui.draft.get();
+    ORIGIN.with(|origin| {
+        origin.borrow().as_ref().is_some_and(|o| {
+            o.doc == editing.doc
+                && o.page == editing.page
+                && o.block == editing.block
+                && (draft != o.text || style_from_signals(ui, o) != BlockStyle::default())
+        })
+    })
+}
+
 /// Applies the open editor when it belongs to `doc`, returning whether an
 /// edit was made (a no-change editor is closed without an edit). Called before
 /// saving so a draft is not left out of the file.

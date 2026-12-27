@@ -19,7 +19,7 @@ use ripplet::gpui::{KeyBinding, KeyDownEvent, Role, Stateful};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 
-use crate::doc::{Doc, with_document};
+use crate::doc::{Doc, look_value, with_document};
 use crate::viewer;
 
 /// Debounce after the last query/option change.
@@ -188,10 +188,10 @@ pub fn highlights_on_page(doc: DocId, page: usize) -> Vec<([f32; 4], bool)> {
         let map = h.borrow();
         let Some(hl) = map.get(&doc) else { return Vec::new() };
         let mut out = Vec::new();
-        for (i, (p, rects)) in hl.matches.iter().enumerate() {
-            if *p != page {
-                continue;
-            }
+        // Matches are in page order, and this runs for every page on every frame.
+        let first = hl.matches.partition_point(|(p, _)| *p < page);
+        for (i, (_, rects)) in hl.matches.iter().enumerate().skip(first).take_while(|(_, (p, _))| *p == page)
+        {
             let current = hl.current == Some(i);
             for rect in rects {
                 out.push((*rect, current));
@@ -334,7 +334,7 @@ fn begin_search(doc: Doc, generation: u64) {
 /// Whether a background search no longer matches the active query or document.
 fn search_is_stale(doc: Doc, generation: u64, look: usize) -> bool {
     SEARCH.with(|s| s.borrow().generation) != generation
-        || with_document(doc.id, |d| Arc::as_ptr(&d.display) as usize).is_none_or(|l| l != look)
+        || with_document(doc.id, look_value).is_none_or(|l| l != look)
 }
 
 pub(crate) fn matches_in_page(
@@ -751,4 +751,35 @@ fn text_toggle(
         })
         .on_click(move |_, _, _| selected.update(|v| *v = !*v))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_in_a_layered_document_is_not_stale() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/layers.pdf");
+        let doc = Doc::open_with_password(&path, None).unwrap_or_else(|_| panic!("open layers.pdf"));
+        assert!(!doc.layers.with_untracked(|l| l.is_empty()), "the sample has layers");
+        let generation = next_generation();
+        let look = doc.look.get_untracked();
+        assert!(!search_is_stale(doc, generation, look), "nothing changed");
+        assert!(search_is_stale(doc, generation, look.wrapping_add(1)), "the document looks different");
+        next_generation();
+        assert!(search_is_stale(doc, generation, look), "a newer search started");
+        doc.close();
+    }
+
+    #[test]
+    fn highlights_are_those_of_the_page_asked_for() {
+        let doc = DocId(u64::MAX);
+        let at = |page, x| FindMatch { page, text: String::new(), rects: vec![[x, 0., 1., 1.]] };
+        set_highlights(doc, &[at(0, 1.), at(2, 2.), at(2, 3.), at(5, 4.)], 2);
+        assert_eq!(highlights_on_page(doc, 0), vec![([1., 0., 1., 1.], false)]);
+        assert_eq!(highlights_on_page(doc, 1), vec![]);
+        assert_eq!(highlights_on_page(doc, 2), vec![([2., 0., 1., 1.], false), ([3., 0., 1., 1.], true)]);
+        assert_eq!(highlights_on_page(doc, 5), vec![([4., 0., 1., 1.], false)]);
+        remove_highlights(doc);
+    }
 }

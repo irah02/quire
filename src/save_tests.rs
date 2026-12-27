@@ -28,11 +28,11 @@ impl Drop for TempDir {
     }
 }
 
-fn open(path: &Path) -> Doc {
+pub fn open(path: &Path) -> Doc {
     Doc::open_with_password(path, None).unwrap_or_else(|_| panic!("open {}", path.display()))
 }
 
-fn all_text(doc: Doc) -> String {
+pub fn all_text(doc: Doc) -> String {
     let total = doc.pages.with_untracked(|p| p.len());
     let pages: Vec<usize> = (0..total).collect();
     let mut out = String::new();
@@ -219,4 +219,39 @@ fn redacted_text_is_gone_after_save_as() {
     let t = TempDir::new("redact-new");
     let (original, saved, out) = redact_and_save(&t, "March", false);
     assert_redacted(&original, &saved, &out, "March");
+}
+
+/// What a worker prints is what the open document prints, layers included.
+#[test]
+fn a_worker_prints_what_the_document_shows() {
+    use pdfcraft_engine::print::{Content, Layout, Orientation, PAPERS, Settings, SizeMode};
+    let settings = Settings {
+        pages: vec![0],
+        paper: PAPERS[0].1,
+        orientation: Orientation::Auto,
+        layout: Layout::Size(SizeMode::Fit),
+        content: Content::DocumentAndMarkups,
+        raster: None,
+        crops: Vec::new(),
+        area: None,
+    };
+    let doc = open(&sample("layers.pdf"));
+    let here = || crate::doc::with_session(|s| s.print_pdf(doc.id, &settings)).unwrap();
+    let worker = || {
+        let copy = crate::doc::WorkerCopy::of(doc.id).unwrap();
+        let settings = settings.clone();
+        std::thread::spawn(move || {
+            let (session, id) = copy.open().unwrap();
+            session.print_pdf(id, &settings).unwrap()
+        })
+        .join()
+        .unwrap()
+    };
+    let as_opened = here();
+    assert!(worker() == as_opened, "as opened");
+    let layer = doc.layers.with_untracked(|l| l[0].clone());
+    crate::layers::set_visible(doc, &layer.name, !layer.visible).unwrap();
+    assert!(here() != as_opened, "the layer changes the print");
+    assert!(worker() == here(), "with a layer switched");
+    doc.close();
 }

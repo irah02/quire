@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use pdfcraft_engine::{
-    BorderShape, DocId, Edit, FillMark, MAX_SIGNATURE_CHARS, NewAnnotation, Rgb, Shape, Style,
-    script_missing, script_outline, text_box_at, typed_signature_shape,
+    BorderShape, Edit, FillMark, MAX_SIGNATURE_CHARS, NewAnnotation, Rgb, Shape, Style, script_missing,
+    script_outline, text_box_at, typed_signature_shape,
 };
 use ripplet::command::{self, Command, CommandResult};
 use ripplet::gpui::{
@@ -228,11 +228,11 @@ struct Ui {
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     /// The document the open text box belongs to.
-    static TEXT_DOC: RefCell<Option<DocId>> = const { RefCell::new(None) };
+    static TEXT_DOC: RefCell<Option<Doc>> = const { RefCell::new(None) };
 }
 
 fn signatures_path() -> Option<PathBuf> {
-    Some(ripplet::data_dir_for("quire")?.join("signatures.json"))
+    Some(crate::data_dir()?.join("signatures.json"))
 }
 
 fn load_slots() -> SavedSlots {
@@ -331,18 +331,29 @@ pub fn active_tool() -> FillTool {
     ui().tool.get_untracked()
 }
 
-/// Closes the open text box when the page tool changes away from Fill & Sign.
+/// Closes the text box when another tool or document takes over. Its text is
+/// put on the page first, as clicking away does.
 pub fn leave_tool() {
-    if let Some(ui) = try_ui() {
-        close_text_edit(&ui);
+    let Some(ui) = try_ui() else { return };
+    if let Some(doc) = TEXT_DOC.with(|d| *d.borrow())
+        && doc::with_document(doc.id, |_| ()).is_some()
+        && let Err(err) = untrack(|| commit_text(doc))
+    {
+        toast::error(err);
     }
+    close_text_edit(&ui);
+}
+
+/// Whether the open text box belongs to `doc`.
+fn text_box_is_in(doc: Doc) -> bool {
+    TEXT_DOC.with(|d| d.borrow().is_some_and(|d| d.id == doc.id))
 }
 
 /// Closes the open text box when the active document changes or closes.
 pub fn watch_active(ws: Workspace) {
     effect(move || {
         let active = ws.active.get();
-        let open_owner = TEXT_DOC.with(|d| *d.borrow());
+        let open_owner = TEXT_DOC.with(|d| d.borrow().map(|d| d.id));
         if open_owner.is_some() && open_owner != active {
             leave_tool();
         }
@@ -575,7 +586,7 @@ pub fn page_clicked(
             doc.selected_annot.set(None);
             let size = ui.text_size.get_untracked() as f32;
             let top = [view_pt[0].clamp(0.0, info.width), (view_pt[1] - size * 0.6).clamp(0.0, info.height)];
-            TEXT_DOC.with(|d| *d.borrow_mut() = Some(doc.id));
+            TEXT_DOC.with(|d| *d.borrow_mut() = Some(doc));
             untrack(|| {
                 ui.text_page.set(page);
                 ui.text_at.set(top);
@@ -641,18 +652,21 @@ pub fn page_clicked(
 /// Commits the open text box when the page background is clicked.
 pub fn click_off_page(doc: Doc) -> Result<Option<Value>, String> {
     let ui = ui();
-    if ui.text_open.get_untracked() && TEXT_DOC.with(|d| *d.borrow()) == Some(doc.id) {
-        commit_text(doc)
-    } else {
-        Ok(None)
-    }
+    if ui.text_open.get_untracked() && text_box_is_in(doc) { commit_text(doc) } else { Ok(None) }
+}
+
+/// Whether the open text box holds text that isn't on the page yet (tracked).
+pub fn has_open_text(doc: Doc) -> bool {
+    try_ui().is_some_and(|ui| {
+        ui.text_open.get() && text_box_is_in(doc) && ui.text_draft.with(|text| !text.trim().is_empty())
+    })
 }
 
 /// Commits the open text box into a typewriter annotation. An empty box is
 /// simply closed. On an engine refusal the draft stays open for retry.
 pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
-    let ui = ui();
-    if !ui.text_open.get_untracked() || TEXT_DOC.with(|d| *d.borrow()) != Some(doc.id) {
+    let Some(ui) = try_ui() else { return Ok(None) };
+    if !ui.text_open.get_untracked() || !text_box_is_in(doc) {
         return Ok(None);
     }
     ensure_editable(doc)?;
@@ -785,7 +799,7 @@ fn apply_dialog(ui: Ui) {
     match store_slot(initials, Some(saved)) {
         Ok(()) => {
             close_dialog(ui);
-            close_text_edit(&ui);
+            leave_tool();
             ui.tool.set(if initials { FillTool::Initials } else { FillTool::Signature });
             view::set_tool(Tool::FillSign);
             toast::success(if initials { "Initials saved" } else { "Signature saved" });
@@ -1247,7 +1261,7 @@ fn signature_preview(sig: SavedSignature, width: f32, height: f32, color: Hsla) 
 /// The in-place text input over the page while Add text is typing.
 pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
     let ui = ui();
-    if !ui.text_open.get() || TEXT_DOC.with(|d| *d.borrow()) != Some(doc.id) {
+    if !ui.text_open.get() || !text_box_is_in(doc) {
         return div().into_any_element();
     }
     let page = ui.text_page.get();
@@ -1400,7 +1414,7 @@ fn select_fill_tool(ws: Workspace, tool: FillTool) -> CommandResult {
     ws.doc().ok_or_else(|| "No document is open".to_string())?;
     let ui = ui();
     if ui.tool.get_untracked() != tool {
-        close_text_edit(&ui);
+        leave_tool();
     }
     untrack(|| ui.tool.set(tool));
     view::set_tool(Tool::FillSign);
@@ -1732,4 +1746,53 @@ pub fn register_commands(ws: Workspace) {
                 }))
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_the_tool_puts_the_open_text_on_the_page() {
+        init();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/form.pdf");
+        let doc = Doc::open_with_password(&path, None).unwrap_or_else(|_| panic!("open form.pdf"));
+        let before = doc.annotations.get_untracked().len();
+        let ui = ui();
+        let type_text = || {
+            TEXT_DOC.with(|d| *d.borrow_mut() = Some(doc));
+            ui.text_at.set([40.0, 40.0]);
+            ui.text_open.set(true);
+            ui.text_draft.set("Typed".to_string());
+        };
+        type_text();
+        leave_tool();
+        assert_eq!(doc.annotations.get_untracked().len(), before + 1);
+        assert!(!ui.text_open.get_untracked());
+        // A document closed meanwhile has nowhere to put it.
+        type_text();
+        doc.close();
+        leave_tool();
+        assert!(!ui.text_open.get_untracked());
+    }
+
+    #[test]
+    fn text_in_an_open_box_is_applied_before_saving() {
+        init();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/form.pdf");
+        let doc = Doc::open_with_password(&path, None).unwrap_or_else(|_| panic!("open form.pdf"));
+        let before = doc.annotations.get_untracked().len();
+        let ui = ui();
+        TEXT_DOC.with(|d| *d.borrow_mut() = Some(doc));
+        ui.text_at.set([40.0, 40.0]);
+        ui.text_open.set(true);
+        assert!(!crate::doc::has_open_edits(doc), "nothing typed yet");
+        ui.text_draft.set("Typed".to_string());
+        assert!(crate::doc::has_open_edits(doc));
+        crate::doc::commit_open_edits(doc).unwrap();
+        assert!(!crate::doc::has_open_edits(doc));
+        assert!(doc.dirty.get_untracked());
+        assert_eq!(doc.annotations.get_untracked().len(), before + 1);
+        doc.close();
+    }
 }

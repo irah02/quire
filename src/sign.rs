@@ -1123,7 +1123,7 @@ fn validate_command(ws: Workspace) -> CommandResult {
 }
 
 fn trust_path() -> Option<PathBuf> {
-    Some(ripplet::data_dir_for("quire")?.join("trusted-certificates.json"))
+    Some(crate::data_dir()?.join("trusted-certificates.json"))
 }
 
 /// Loads the user's saved trusted certificates (PEM strings in the app data

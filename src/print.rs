@@ -16,7 +16,8 @@ use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::{self, Doc, Workspace, with_document};
+use crate::doc::{self, Doc, WorkerCopy, Workspace, with_document};
+use crate::jobs::{self, CANCELLED, Outcome};
 use crate::view::use_theme;
 
 /// How printed pages are fitted to the paper.
@@ -94,13 +95,6 @@ fn close() {
     });
 }
 
-/// A temporary path for the print-ready PDF on Linux.
-#[cfg(target_os = "linux")]
-fn temp_pdf_path() -> PathBuf {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("quire-print-{}-{now}.pdf", std::process::id()))
-}
-
 /// The `lp` executable on `PATH`, if there is one.
 #[cfg(target_os = "linux")]
 fn find_lp() -> Option<PathBuf> {
@@ -115,6 +109,7 @@ fn find_lp() -> Option<PathBuf> {
 /// `path` instead.
 #[allow(clippy::too_many_arguments)]
 fn print_document(
+    ws: Workspace,
     doc: Doc,
     range: Option<&str>,
     copies: i64,
@@ -129,6 +124,7 @@ fn print_document(
     if !allows_printing {
         return Err("This document doesn't allow printing".to_string());
     }
+    doc::commit_open_edits(doc)?;
     let pages_info = doc.pages.get_untracked();
     let count = pages_info.len();
     if count == 0 {
@@ -163,21 +159,8 @@ fn print_document(
         crops: Vec::new(),
         area: None,
     };
-    let bytes =
-        doc::with_session(|session| session.print_pdf(doc.id, &settings)).map_err(|e| e.to_string())?;
-    let title = doc.name.get_untracked();
-    if let Some(path) = path {
-        doc::write_atomically(path, &bytes)?;
-        toast::success(format!("Saved print-ready PDF to {}", path.display()));
-        return Ok(json!({
-            "printed": false,
-            "saved": true,
-            "path": path.display().to_string(),
-            "pages": pages.len(),
-            "copies": copies,
-            "bytes": bytes.len(),
-        }));
-    }
+    let sizes: Vec<(f64, f64)> =
+        pages_info.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
     let mut job = spool::Job {
         printer: printer.map(str::to_string),
         copies: u32::try_from(copies).unwrap_or(1),
@@ -186,80 +169,111 @@ fn print_document(
         scaling: spool::Scaling::Exact,
         grayscale: false,
         grey_pages: false,
-        title: title.clone(),
+        title: doc.name.get_untracked(),
         options: Vec::new(),
         driver_settings: None,
     };
-    let sizes: Vec<(f64, f64)> =
-        pages_info.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
     if let Ok(sheets) = engine_print::layout(&sizes, &settings) {
         engine_print::add_cups_orientation(&mut job.options, &sheets);
     }
     #[cfg(target_os = "linux")]
-    {
-        let Some(lp) = find_lp() else {
-            let message = "Printing isn't available: the lp command was not found".to_string();
-            toast::error(message.clone());
-            return Ok(json!({
-                "printed": false,
-                "available": false,
-                "reason": message,
-                "pages": pages.len(),
-                "copies": copies,
-            }));
-        };
-        let tmp = temp_pdf_path();
-        std::fs::write(&tmp, &bytes)
-            .map_err(|e| format!("Couldn't write the print file {}: {e}", tmp.display()))?;
-        let mut args = spool::lp_args(&job);
-        args.push(tmp.display().to_string());
-        let output = ProcessCommand::new(&lp).args(&args).output();
-        let _ = std::fs::remove_file(&tmp);
-        match output {
-            Ok(output) if output.status.success() => {
-                let job_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                toast::success(format!("Sent {} page(s) to the printer", pages.len()));
-                Ok(json!({
+    if path.is_none() && find_lp().is_none() {
+        let message = "Printing isn't available: the lp command was not found".to_string();
+        toast::error(message.clone());
+        return Ok(json!({
+            "printed": false,
+            "available": false,
+            "reason": message,
+            "pages": pages.len(),
+            "copies": copies,
+        }));
+    }
+    let source = WorkerCopy::of(doc.id)?;
+    let path = path.map(Path::to_path_buf);
+    jobs::run(
+        "Preparing to print…",
+        move |ctx| {
+            let (session, id) = source.open()?;
+            ctx.progress(0.3);
+            if ctx.cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            let bytes = session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+            ctx.progress(0.9);
+            // Last chance to cancel: after this it is with the printer.
+            if ctx.cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            if let Some(path) = path {
+                doc::write_atomically(&path, &bytes)?;
+                return Ok(Outcome::toast(
+                    format!("Saved print-ready PDF to {}", path.display()),
+                    json!({
+                        "printed": false,
+                        "saved": true,
+                        "path": path.display().to_string(),
+                        "pages": pages.len(),
+                        "copies": copies,
+                        "bytes": bytes.len(),
+                    }),
+                ));
+            }
+            crate::outside_the_app()?;
+            let (job_id, method) = submit(&bytes, &job)?;
+            Ok(Outcome::toast(
+                format!("Sent {} page(s) to the printer", pages.len()),
+                json!({
                     "printed": true,
                     "available": true,
-                    "printer": printer.unwrap_or("default"),
+                    "printer": job.printer.as_deref().unwrap_or("default"),
                     "pages": pages.len(),
                     "copies": copies,
                     "job": job_id,
                     "bytes": bytes.len(),
-                    "method": "lp",
-                }))
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let message = if stderr.is_empty() {
-                    format!("Printing failed: lp exited with {}", output.status)
-                } else {
-                    format!("Printing failed: {stderr}")
-                };
-                Err(message)
-            }
-            Err(error) => Err(format!("Couldn't run lp: {error}")),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let job_id = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        toast::success(format!("Sent {} page(s) to the printer", pages.len()));
-        Ok(json!({
-            "printed": true,
-            "available": true,
-            "printer": printer.unwrap_or("default"),
-            "pages": pages.len(),
-            "copies": copies,
-            "job": job_id,
-            "bytes": bytes.len(),
-            "method": "system",
-        }))
-    }
+                    "method": method,
+                }),
+            ))
+        },
+        move |result| jobs::finish(ws, result),
+    )
 }
 
-fn confirm() {
+/// Hands the print-ready PDF to the spooler, returning the job's id and how
+/// it was sent.
+#[cfg(target_os = "linux")]
+fn submit(bytes: &[u8], job: &spool::Job) -> Result<(String, &'static str), String> {
+    let lp = find_lp().ok_or_else(|| "Printing isn't available: the lp command was not found".to_string())?;
+    let dir = crate::files::private_temp_dir("print")?;
+    let tmp = dir.join("print.pdf");
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("Couldn't write the print file {}: {e}", tmp.display()));
+    }
+    let mut args = spool::lp_args(job);
+    args.push(tmp.display().to_string());
+    let output = ProcessCommand::new(&lp).args(&args).output();
+    let _ = std::fs::remove_dir_all(&dir);
+    let output = output.map_err(|e| format!("Couldn't run lp: {e}"))?;
+    if output.status.success() {
+        return Ok((String::from_utf8_lossy(&output.stdout).trim().to_string(), "lp"));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(if stderr.is_empty() {
+        format!("Printing failed: lp exited with {}", output.status)
+    } else {
+        format!("Printing failed: {stderr}")
+    })
+}
+
+/// Hands the print-ready PDF to the spooler, returning the job's id and how
+/// it was sent.
+#[cfg(not(target_os = "linux"))]
+fn submit(bytes: &[u8], job: &spool::Job) -> Result<(String, &'static str), String> {
+    let id = spool::submit(bytes, job).map_err(|e| e.to_string())?;
+    Ok((id.to_string(), "system"))
+}
+
+fn confirm(ws: Workspace) {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
     let Some(doc) = ui.doc.get_untracked() else {
         close();
@@ -273,18 +287,18 @@ fn confirm() {
     let copies = copies.round() as i64;
     let range = ui.range.get_untracked();
     let size = ui.size.get_untracked();
-    match print_document(doc, Some(&range), copies, size, None, None) {
+    match print_document(ws, doc, Some(&range), copies, size, None, None) {
         Ok(_) => close(),
         Err(error) => ui.error.set(error),
     }
 }
 
 /// The app-wide Print modal, shown while it is open.
-pub fn dialog() -> AnyElement {
+pub fn dialog(ws: Workspace) -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else {
         return div().into_any_element();
     };
-    modal(ui.open, "Print", move || dialog_body(ui)).into_any_element()
+    modal(ui.open, "Print", move || dialog_body(ws, ui)).into_any_element()
 }
 
 fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
@@ -297,7 +311,7 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .child(div().flex_1().min_w_0().child(control))
 }
 
-fn dialog_body(ui: Ui) -> impl IntoElement {
+fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {
     let t = use_theme();
     let error = ui.error.get();
     let doc = ui.doc.get();
@@ -328,7 +342,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                 .key("print-range")
                 .text_size(t.scaled(13.))
                 .placeholder("All pages (e.g. 1-3, 5)")
-                .on_submit(move |_| confirm()),
+                .on_submit(move |_| confirm(ws)),
         ))
         .child(field_row(
             "Copies",
@@ -357,7 +371,9 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .child(button("print-cancel", "Cancel", Variant::Ghost).on_click(|_, _, _| close()))
-                .child(button("print-submit", "Print", Variant::Primary).on_click(|_, _, _| confirm())),
+                .child(
+                    button("print-submit", "Print", Variant::Primary).on_click(move |_, _, _| confirm(ws)),
+                ),
         )
 }
 
@@ -394,6 +410,7 @@ pub fn register_commands(ws: Workspace) {
                 };
                 let path = path.map(PathBuf::from);
                 print_document(
+                    ws,
                     doc,
                     range.as_deref(),
                     copies.unwrap_or(1),

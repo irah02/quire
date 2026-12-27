@@ -16,6 +16,8 @@
 mod a11y;
 mod actions;
 mod annot;
+#[cfg(test)]
+mod app_tests;
 mod attachments;
 mod bench;
 mod bookmarks;
@@ -96,6 +98,24 @@ fn main() {
                 move |_, _| app(ws, two_paged, files.clone())
             })
         });
+}
+
+/// The per-user folder for recovery files, saved signatures and trusted
+/// certificates.
+#[cfg(not(test))]
+fn data_dir() -> Option<PathBuf> {
+    ripplet::data_dir_for("quire")
+}
+
+/// Tests never touch the user's own folder: each has the one it chose, or none.
+#[cfg(test)]
+fn data_dir() -> Option<PathBuf> {
+    app_tests::data_dir()
+}
+
+/// Asked before printing or starting another program: tests may do neither.
+fn outside_the_app() -> Result<(), String> {
+    if cfg!(test) { Err("Tests don't leave the app".to_string()) } else { Ok(()) }
 }
 
 /// The files to open: arguments that aren't automation flags (or a `--run`
@@ -233,7 +253,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             root.child(organize::dialog())
                 .child(pageops::dialogs())
                 .child(view::dialogs())
-                .child(files::dialog())
+                .child(files::dialog(ws))
                 .child(recovery::dialog())
                 .child(safety::dialog(ws))
                 .child(properties::dialog())
@@ -244,7 +264,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(sign::dialogs())
                 .child(redact::dialog(ws))
                 .child(sanitize::dialog())
-                .child(print::dialog())
+                .child(print::dialog(ws))
                 .child(security::dialog())
                 .child(security::protect_dialog_ui())
                 .children(home::dialogs(ws))

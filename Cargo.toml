@@ -46,5 +46,10 @@ vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "ed4874e47cde
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
+[dev-dependencies]
+# Headless windows, for the tests that run the whole app.
+ripplet = { version = "2", features = ["test-support"] }
+gpui = { version = "0.3", features = ["test-support"] }
+
 [build-dependencies]
 embed-resource = "3"

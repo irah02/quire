@@ -190,6 +190,7 @@ fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandRes
     }
     let (bytes, password) =
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let source = bytes.clone();
     let query = Replace {
         find: request.find.clone(),
         with: request.with.clone(),
@@ -295,6 +296,7 @@ fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandRes
             let plan = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
             let applied = plan.edit.is_some();
             if let Some(edit) = plan.edit.clone() {
+                doc::ensure_unchanged(doc.id, &source)?;
                 doc.apply(edit)?;
             }
             let skipped = plan.skipped_total();

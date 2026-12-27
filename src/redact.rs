@@ -982,6 +982,21 @@ fn parse_search_args(args: &Args) -> Result<Option<SearchSpec>, String> {
 /// Marks found by the search worker: page and quad list per match.
 type FoundMarks = Vec<(usize, Vec<[f64; 8]>)>;
 
+/// A warning naming the pages (0-based) a redaction search couldn't read.
+fn unread_warning(pages: &[usize]) -> Option<String> {
+    const SHOWN: usize = 10;
+    let first = pages.iter().take(SHOWN).map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ");
+    let more = pages.len().saturating_sub(SHOWN);
+    match pages.len() {
+        0 => None,
+        1 => Some(format!("Page {first} couldn't be read and wasn't searched. Check it by hand.")),
+        _ if more > 0 => Some(format!(
+            "Pages {first} and {more} more couldn't be read and weren't searched. Check them by hand."
+        )),
+        _ => Some(format!("Pages {first} couldn't be read and weren't searched. Check them by hand.")),
+    }
+}
+
 /// Finds matches off the UI thread and marks them for redaction on completion.
 fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usize>) -> CommandResult {
     let _ = ws;
@@ -991,8 +1006,10 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     }
     let (bytes, config) =
         crate::doc::render_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let (source, _) =
+        crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let infos = doc.pages.get_untracked().clone();
-    let slot: Arc<Mutex<FoundMarks>> = Arc::new(Mutex::new(Vec::new()));
+    let slot: Arc<Mutex<(FoundMarks, Vec<usize>)>> = Arc::default();
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
     let spec_work = spec.clone();
@@ -1002,6 +1019,7 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
             let mut renderer = PageRenderer::new(bytes, config);
             let total = pages.len().max(1);
             let mut found: FoundMarks = Vec::new();
+            let mut unread: Vec<usize> = Vec::new();
             for (index, &page) in pages.iter().enumerate() {
                 if ctx.cancelled() {
                     return Err(CANCELLED.to_string());
@@ -1013,7 +1031,10 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
                     scale: 1.0,
                     ..Default::default()
                 });
-                let Some(text) = out.text else { continue };
+                let Some(text) = out.text else {
+                    unread.push(page);
+                    continue;
+                };
                 let hits = match &spec_work {
                     SearchSpec::Phrase { text: needle, case_sensitive, whole_words } => {
                         text.find_opts(needle, *case_sensitive, *whole_words)
@@ -1040,18 +1061,25 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
             }
             let count = found.len();
             if let Ok(mut guard) = slot_work.lock() {
-                *guard = found;
+                *guard = (found, unread);
             }
             ctx.progress(1.0);
             Ok(jobs::Outcome::toast("", json!({ "matches": count })))
         },
         move |result| {
             result?;
-            let found = slot_finish.lock().map(|g| g.clone()).unwrap_or_default();
+            let (found, unread) = slot_finish.lock().map(|g| g.clone()).unwrap_or_default();
+            let pages_unread: Vec<usize> = unread.iter().map(|p| p + 1).collect();
+            if let Some(warning) = unread_warning(&unread) {
+                toast::error(warning);
+            }
             if found.is_empty() {
                 toast::info("No matches were found to mark for redaction");
-                return Ok(json!({ "marked": 0, "pages_marked": [], "matches": 0 }));
+                return Ok(
+                    json!({ "marked": 0, "pages_marked": [], "matches": 0, "pages_unread": pages_unread }),
+                );
             }
+            crate::doc::ensure_unchanged(doc.id, &source)?;
             let edits: Vec<Edit> =
                 found.iter().map(|(page, quads)| mark_edit(*page, quads.clone(), None)).collect();
             let marked = edits.len();
@@ -1067,6 +1095,7 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
                 "marked": marked,
                 "pages_marked": marked_pages,
                 "marks_pending": pending_marks(doc),
+                "pages_unread": pages_unread,
                 "search": spec.json(),
             }))
         },
@@ -1415,11 +1444,14 @@ fn close_confirm() {
 }
 
 fn confirm_apply() {
-    let Some(pending) = PENDING_APPLY.with(|p| p.borrow_mut().take()) else {
+    // Kept until it succeeds, so pressing the button again after an error
+    // tries again rather than closing the dialog as if it had worked.
+    let Some((doc, pages)) = PENDING_APPLY.with(|p| p.borrow().as_ref().map(|p| (p.doc, p.pages.clone())))
+    else {
         close_confirm();
         return;
     };
-    match apply_redactions(pending.doc, pending.pages) {
+    match apply_redactions(doc, pages) {
         Ok(_) => close_confirm(),
         Err(error) => ui().confirm_error.set(error),
     }
@@ -1628,5 +1660,19 @@ pub fn paint_marks(
                 fill(bounds, Hsla { a: 0.0, ..color }).border_widths(px(1.5)).border_color(color),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_a_search_could_not_read_are_named() {
+        assert_eq!(unread_warning(&[]), None);
+        assert!(unread_warning(&[2]).unwrap().starts_with("Page 3 couldn't"));
+        assert!(unread_warning(&[0, 4]).unwrap().starts_with("Pages 1, 5 couldn't"));
+        let many: Vec<usize> = (0..12).collect();
+        assert!(unread_warning(&many).unwrap().contains("10 and 2 more"));
     }
 }

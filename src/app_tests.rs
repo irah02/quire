@@ -1,0 +1,634 @@
+//! The whole app, headless: the real root component in a test window, driven
+//! through its commands (as the menus, shortcuts and agents are) and clicks.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ripplet::gpui::{self, TestAppContext, VisualTestContext};
+use ripplet::prelude::*;
+use ripplet::testing::{click, mount_app, press, settle};
+use serde_json::{Value, json};
+
+use crate::doc::{Doc, Workspace};
+use crate::save_tests::{all_text, open};
+
+thread_local! {
+    static DATA_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    DATA_DIR.with(|d| d.borrow().clone())
+}
+
+/// A running app with a folder of its own, removed afterwards.
+struct Quire<'a> {
+    cx: &'a mut VisualTestContext,
+    ws: Workspace,
+    dir: PathBuf,
+}
+
+impl Drop for Quire<'_> {
+    fn drop(&mut self) {
+        DATA_DIR.with(|d| d.borrow_mut().take());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn fresh_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("quire-app-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    dir
+}
+
+fn start<'a>(cx: &'a mut TestAppContext, tag: &str) -> Quire<'a> {
+    start_in(cx, fresh_dir(tag))
+}
+
+fn start_in(cx: &mut TestAppContext, dir: PathBuf) -> Quire<'_> {
+    DATA_DIR.with(|d| *d.borrow_mut() = Some(dir.join("data")));
+    ripplet::persist::set_location(dir.join("state.json"));
+    let (root, ws) = ripplet::reactive::Root::new(Workspace::new);
+    std::mem::forget(root);
+    let cx = mount_app(cx, move || crate::app(ws, false, Arc::new(Vec::new())));
+    settle(cx);
+    Quire { cx, ws, dir }
+}
+
+impl Quire<'_> {
+    /// Runs a command as an agent would.
+    fn try_run(&mut self, id: &str, args: Value) -> Result<Value, String> {
+        let reply =
+            self.cx.update(|_, _| ripplet::automation::handle_json(&json!({ "command": id, "args": args })));
+        settle(self.cx);
+        match reply.get("error") {
+            Some(e) => Err(e.as_str().unwrap_or_default().to_string()),
+            None => Ok(reply["ok"].clone()),
+        }
+    }
+
+    #[track_caller]
+    fn run(&mut self, id: &str, args: Value) -> Value {
+        self.try_run(id, args).unwrap_or_else(|e| panic!("{id}: {e}"))
+    }
+
+    /// Runs a command as its menu item does: it may ask, and works in the
+    /// background.
+    fn choose(&mut self, id: &str, args: Args) -> Result<Value, String> {
+        let result = self.cx.update(|_, _| command::run(id, args));
+        settle(self.cx);
+        result
+    }
+
+    /// A copy of a sample in the test's folder.
+    fn copy(&self, sample: &str) -> PathBuf {
+        let to = self.dir.join(sample);
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(sample), &to).unwrap();
+        to
+    }
+
+    #[track_caller]
+    fn open(&mut self, sample: &str) -> Doc {
+        let path = self.copy(sample);
+        self.run("file.open", json!({ "path": path }));
+        self.ws.doc().expect("opened")
+    }
+}
+
+/// Everything of a document that its views show, to tell whether an edit,
+/// undo, or save and reopen changed it.
+fn contents(doc: Doc) -> Vec<(&'static str, String)> {
+    let annotations = doc.annotations.get_untracked();
+    let mut properties = (*doc.description.get_untracked()).clone();
+    // Saving dates the file.
+    (properties.modified, properties.modified_raw) = Default::default();
+    vec![
+        ("pages", format!("{:?}", doc.pages.get_untracked())),
+        ("text", all_text(doc)),
+        ("outline", format!("{:?}", doc.outline.get_untracked())),
+        ("properties", format!("{properties:?}")),
+        ("annotations", format!("{annotations:?}")),
+        ("forms", format!("{:?}", doc.forms.get_untracked())),
+        ("layers", format!("{:?}", doc.layers.get_untracked())),
+        ("attachments", format!("{:?}", doc.attachments.get_untracked())),
+    ]
+}
+
+fn bytes(doc: Doc) -> Arc<Vec<u8>> {
+    crate::doc::working_source(doc.id).unwrap().0
+}
+
+#[track_caller]
+fn assert_same(what: &str, a: &[(&str, String)], b: &[(&str, String)]) {
+    for ((part, a), (_, b)) in a.iter().zip(b) {
+        if a != b {
+            let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+            let near = |s: &str| {
+                String::from_utf8_lossy(
+                    &s.as_bytes()[at.saturating_sub(80).min(s.len())..(at + 160).min(s.len())],
+                )
+                .into_owned()
+            };
+            panic!("{what}: the {part} differ:\n  {}\n  {}", near(a), near(b));
+        }
+    }
+}
+
+// ---- Unsaved changes ------------------------------------------------------
+
+#[gpui::test]
+fn closing_an_unsaved_document_asks_and_cancel_keeps_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-cancel");
+    let doc = q.open("field-guide.pdf");
+    q.run("pages.rotate-right", json!({}));
+    q.choose("file.close", Args::new()).unwrap();
+    assert!(crate::safety::prompt_open());
+    click(q.cx, "unsaved-cancel");
+    assert!(!crate::safety::prompt_open());
+    assert_eq!(q.ws.docs.get_untracked().len(), 1);
+    assert!(doc.dirty.get_untracked());
+}
+
+#[gpui::test]
+fn discarding_closes_without_touching_the_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-discard");
+    q.open("field-guide.pdf");
+    let path = q.dir.join("field-guide.pdf");
+    let before = std::fs::read(&path).unwrap();
+    q.run("pages.rotate-right", json!({}));
+    q.choose("file.close", Args::new()).unwrap();
+    click(q.cx, "unsaved-discard");
+    assert!(q.ws.docs.get_untracked().is_empty());
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[gpui::test]
+fn saving_from_the_prompt_writes_then_closes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-save");
+    let doc = q.open("field-guide.pdf");
+    q.run("pages.rotate-right", json!({}));
+    let rotated = doc.pages.get_untracked()[0].rotation;
+    q.choose("file.close", Args::new()).unwrap();
+    click(q.cx, "unsaved-save");
+    assert!(q.ws.docs.get_untracked().is_empty());
+    assert_eq!(open(&q.dir.join("field-guide.pdf")).pages.get_untracked()[0].rotation, rotated);
+}
+
+#[gpui::test]
+fn a_failed_save_keeps_the_document_open(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-fail");
+    let folder = q.dir.join("gone");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("a.pdf");
+    std::fs::copy(q.copy("field-guide.pdf"), &path).unwrap();
+    q.run("file.open", json!({ "path": path }));
+    q.run("pages.rotate-right", json!({}));
+    std::fs::remove_dir_all(&folder).unwrap();
+    q.choose("file.close", Args::new()).unwrap();
+    click(q.cx, "unsaved-save");
+    assert_eq!(q.ws.docs.get_untracked().len(), 1, "the changes are still here");
+    assert!(q.ws.doc().unwrap().dirty.get_untracked());
+    assert!(crate::safety::prompt_open(), "still asking");
+}
+
+#[gpui::test]
+fn a_new_document_asks_where_to_save(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-new");
+    q.run("create.blank", json!({}));
+    assert!(q.ws.doc().unwrap().path.get_untracked().is_none());
+    q.choose("file.close", Args::new()).unwrap();
+    click(q.cx, "unsaved-save");
+    assert!(q.cx.did_prompt_for_new_path());
+    q.cx.simulate_new_path_selection(|_| None);
+    settle(q.cx);
+    assert_eq!(q.ws.docs.get_untracked().len(), 1, "dismissing the file dialog closes nothing");
+
+    let to = q.dir.join("new.pdf");
+    click(q.cx, "unsaved-save");
+    q.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    settle(q.cx);
+    assert!(q.ws.docs.get_untracked().is_empty());
+    assert_eq!(open(&to).page_count(), 1);
+}
+
+#[gpui::test]
+fn quitting_asks_about_each_unsaved_document(cx: &mut TestAppContext) {
+    let mut q = start(cx, "quit");
+    q.open("field-guide.pdf");
+    q.run("pages.rotate-right", json!({}));
+    q.open("mixed-sizes.pdf");
+    q.run("pages.rotate-right", json!({}));
+    q.open("form.pdf");
+
+    assert!(!crate::safety::allow_window_close(q.ws), "the window waits too");
+    settle(q.cx);
+    click(q.cx, "unsaved-cancel");
+    assert_eq!(q.ws.docs.get_untracked().len(), 3, "cancel stops the quit");
+
+    q.choose("file.quit", Args::new()).unwrap();
+    click(q.cx, "unsaved-discard");
+    assert!(crate::safety::prompt_open(), "the second one asks as well");
+    assert_eq!(q.ws.docs.get_untracked().len(), 2);
+    let second = q.dir.join("mixed-sizes.pdf");
+    let before = std::fs::read(&second).unwrap();
+    click(q.cx, "unsaved-save");
+    assert!(!crate::safety::prompt_open());
+    assert!(std::fs::read(&second).unwrap() != before, "saved on the way out");
+    assert!(crate::safety::allow_window_close(q.ws), "nothing unsaved is left");
+}
+
+#[gpui::test]
+fn close_all_stops_at_cancel(cx: &mut TestAppContext) {
+    let mut q = start(cx, "close-all");
+    q.open("field-guide.pdf");
+    q.open("mixed-sizes.pdf");
+    q.run("pages.rotate-right", json!({}));
+    q.open("form.pdf");
+    q.choose("file.close-all", Args::new()).unwrap();
+    click(q.cx, "unsaved-cancel");
+    let left: Vec<String> = q.ws.docs.get_untracked().iter().map(|d| d.name.get_untracked()).collect();
+    assert_eq!(left, ["mixed-sizes.pdf", "form.pdf"]);
+}
+
+// ---- Crash recovery -------------------------------------------------------
+
+/// Edits a document in an app of its own thread, as another process would,
+/// and leaves without closing it.
+fn crash_after_editing(dir: &Path) {
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || {
+        let mut cx = TestAppContext::single();
+        let mut q = start_in(&mut cx, dir);
+        q.open("field-guide.pdf");
+        q.run("pages.rotate-right", json!({}));
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(61));
+        settle(q.cx);
+        std::mem::forget(q);
+    })
+    .join()
+    .unwrap();
+}
+
+fn backups(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("data/recovery")).map_or(0, |d| {
+        d.filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|e| e == "pdf")).count()
+    })
+}
+
+#[gpui::test]
+fn autosave_brings_unsaved_changes_back_after_a_crash(cx: &mut TestAppContext) {
+    let dir = fresh_dir("crash");
+    crash_after_editing(&dir);
+    assert_eq!(backups(&dir), 1, "backed up within a minute");
+    let original = open(&dir.join("field-guide.pdf")).pages.get_untracked()[0].rotation;
+
+    let mut q = start_in(cx, dir);
+    assert_eq!(crate::recovery::pending().len(), 1, "offered at start");
+    click(q.cx, "recovery-restore");
+    let doc = q.ws.doc().expect("restored");
+    assert!(doc.dirty.get_untracked(), "still unsaved");
+    assert_ne!(doc.pages.get_untracked()[0].rotation, original);
+    assert_eq!(backups(&q.dir), 1, "still backed up");
+    q.run("file.save", json!({}));
+    assert_ne!(open(&q.dir.join("field-guide.pdf")).pages.get_untracked()[0].rotation, original);
+    assert_eq!(backups(&q.dir), 0, "a saved document needs no backup");
+}
+
+#[gpui::test]
+fn discarding_recovered_documents_removes_them(cx: &mut TestAppContext) {
+    let dir = fresh_dir("crash-discard");
+    crash_after_editing(&dir);
+    let q = start_in(cx, dir);
+    click(q.cx, "recovery-discard");
+    assert!(q.ws.docs.get_untracked().is_empty());
+    assert_eq!(backups(&q.dir), 0);
+}
+
+// ---- Privacy --------------------------------------------------------------
+
+#[gpui::test]
+fn redacting_through_the_dialogs_removes_the_text_from_the_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact");
+    let doc = q.open("compare-old.pdf");
+    let original = std::fs::read(q.dir.join("compare-old.pdf")).unwrap();
+    q.run("redact.search", json!({ "query": "March" }));
+    q.choose("redact.apply", Args::new()).unwrap();
+    click(q.cx, "redact-confirm-cancel");
+    assert!(all_text(doc).contains("March"), "cancel applies nothing");
+    q.choose("redact.apply", Args::new()).unwrap();
+    click(q.cx, "redact-confirm-apply");
+    q.run("file.save", json!({}));
+    let saved = std::fs::read(q.dir.join("compare-old.pdf")).unwrap();
+    assert!(!saved.starts_with(&original), "the original is not kept inside");
+    let text = all_text(open(&q.dir.join("compare-old.pdf")));
+    assert!(!text.contains("March") && text.contains("Budget review"), "{text}");
+}
+
+#[gpui::test]
+fn sanitizing_leaves_nothing_hidden_in_the_saved_file(cx: &mut TestAppContext) {
+    for sample in ["commented.pdf", "attachments.pdf", "layers.pdf", "form.pdf"] {
+        let mut q = start(cx, "sanitize");
+        q.open(sample);
+        q.run("document.properties", json!({ "author": "Someone Private", "title": "Hidden title" }));
+        q.run("file.save", json!({}));
+        let original = std::fs::read(q.dir.join(sample)).unwrap();
+        assert!(q.run("document.hidden-info", json!({}))["total"].as_u64().unwrap() > 0);
+        q.run("document.sanitize", json!({ "all": true }));
+        q.run("file.save", json!({}));
+        q.run("file.close", json!({}));
+        let saved = std::fs::read(q.dir.join(sample)).unwrap();
+        assert!(!saved.starts_with(&original), "{sample}: the original is not kept inside");
+        q.run("file.open", json!({ "path": q.dir.join(sample) }));
+        let left = q.run("document.hidden-info", json!({}));
+        let doc = q.ws.doc().unwrap();
+        // The date of the save is all that's left.
+        let mut properties = (*doc.description.get_untracked()).clone();
+        (properties.modified, properties.modified_raw) = Default::default();
+        assert_eq!(properties, Default::default(), "{sample}");
+        for category in left["categories"].as_array().unwrap() {
+            let allowed = u64::from(category["id"] == "metadata");
+            assert!(category["count"].as_u64().unwrap() <= allowed, "{sample}: {left}");
+        }
+        assert!(doc.attachments.get_untracked().is_empty(), "{sample}");
+    }
+}
+
+#[gpui::test]
+fn the_sanitize_checklist_removes_what_is_checked(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sanitize-list");
+    let doc = q.open("attachments.pdf");
+    assert!(!doc.attachments.get_untracked().is_empty());
+    q.choose("document.sanitize", Args::new()).unwrap();
+    click(q.cx, "sanitize-cancel");
+    assert!(!doc.dirty.get_untracked());
+    q.choose("document.sanitize", Args::new()).unwrap();
+    click(q.cx, "sanitize-apply");
+    assert!(doc.attachments.get_untracked().is_empty());
+}
+
+#[gpui::test]
+fn a_password_locks_the_saved_file_until_removed(cx: &mut TestAppContext) {
+    let mut q = start(cx, "password");
+    let path = q.dir.join("field-guide.pdf");
+    let doc = q.open("field-guide.pdf");
+    let text = all_text(doc);
+    q.run(
+        "document.protect",
+        json!({ "open_password": "open sesame", "permissions_password": "owner", "copy": false }),
+    );
+    q.run("file.save", json!({}));
+    q.run("file.close", json!({}));
+
+    for password in [None, Some("wrong"), Some("")] {
+        assert!(Doc::open_with_password(&path, password).is_err(), "{password:?} opens it");
+    }
+    q.run("file.open", json!({ "path": path, "password": "open sesame" }));
+    let doc = q.ws.doc().unwrap();
+    assert_eq!(all_text(doc), text);
+    assert!(q.try_run("document.remove-protection", json!({})).is_err(), "needs the owner password");
+    assert!(q.try_run("document.unlock", json!({ "password": "wrong" })).is_err());
+    q.run("document.unlock", json!({ "password": "owner" }));
+    q.run("document.remove-protection", json!({}));
+    q.run("file.save", json!({}));
+    assert_eq!(all_text(open(&path)), text, "opens without a password again");
+}
+
+// ---- Every edit: undo, redo, save, reopen ---------------------------------
+
+fn edits() -> Vec<(&'static str, &'static str, Value)> {
+    let guide = "field-guide.pdf";
+    vec![
+        (guide, "pages.rotate-left", json!({})),
+        (guide, "pages.rotate-right", json!({})),
+        (guide, "pages.delete", json!({})),
+        (guide, "pages.insert-blank", json!({})),
+        (guide, "pages.insert-from-file", json!({ "path": "form.pdf" })),
+        (guide, "pages.move-later", json!({})),
+        (guide, "pages.move-to", json!({ "to": 2 })),
+        (guide, "pages.duplicate", json!({})),
+        (guide, "page.duplicate_before", json!({})),
+        (guide, "pages.reverse", json!({})),
+        (guide, "page.cut", json!({})),
+        (guide, "page.boxes", json!({ "box": "crop", "margins": [10, 10, 10, 10] })),
+        (guide, "page.crop", json!({ "margins": [20, 20, 20, 20] })),
+        (guide, "page.number", json!({ "prefix": "A-", "start": 5 })),
+        (guide, "page.rotate_dialog", json!({ "degrees": 180, "pages": "1" })),
+        (guide, "page.properties", json!({ "order": "row" })),
+        (guide, "page.replace", json!({ "path": "form.pdf", "page": 1 })),
+        (guide, "edit.header_footer", json!({ "text": "Page <<1>>" })),
+        (guide, "edit.watermark", json!({ "text": "DRAFT" })),
+        (guide, "edit.background", json!({ "color": "#ffeecc" })),
+        (guide, "edit.bates", json!({ "prefix": "Q" })),
+        (guide, "edit.text", json!({ "text": "Added words", "at": [72, 72] })),
+        (guide, "edit.link", json!({ "url": "https://example.org", "rect": [72, 72, 200, 100] })),
+        (guide, "edit.attach", json!({ "path": "form.pdf" })),
+        (guide, "bookmark.add", json!({ "title": "A place" })),
+        (
+            guide,
+            "annot.add",
+            json!({ "kind": "rectangle", "type": "rectangle", "rect": [72, 72, 200, 140], "text": "Boxed" }),
+        ),
+        (guide, "comment.stamp", json!({ "stamp": "Approved", "at": [200, 200] })),
+        (guide, "document.properties", json!({ "title": "A new title" })),
+        (guide, "redact.mark", json!({ "rect": [72, 72, 200, 100] })),
+        ("commented.pdf", "comment.flatten", json!({})),
+        ("commented.pdf", "annot.delete", json!({})),
+        ("commented.pdf", "annot.edit", json!({ "text": "Changed" })),
+        ("commented.pdf", "annot.reply", json!({ "text": "A reply" })),
+        ("form.pdf", "form.set", json!({})),
+        ("form.pdf", "form.flatten", json!({})),
+    ]
+}
+
+/// Runs one edit in an app (and thread) of its own.
+fn check_edit(n: usize, sample: &str, id: &str, mut args: Value) {
+    let mut cx = TestAppContext::single();
+    let mut q = start(&mut cx, &format!("edit-{n}"));
+    let doc = q.open(sample);
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        args["path"] = json!(q.copy(path));
+    }
+    if id.starts_with("annot.") && id != "annot.add" {
+        args["id"] = first_id(&q.run("annot.list", json!({})));
+    }
+    if id == "form.set" {
+        let fields = doc.forms.get_untracked();
+        let field = fields.iter().find(|f| format!("{f:?}").contains("Text")).unwrap();
+        args = json!({ "name": field.name, "value": "Filled in" });
+    }
+    let (before, original) = (contents(doc), bytes(doc));
+    q.run(id, args);
+    assert!(doc.dirty.get_untracked() && bytes(doc) != original, "changed nothing");
+    let after = contents(doc);
+    q.run("edit.undo", json!({}));
+    assert_same("undone", &before, &contents(doc));
+    q.run("edit.redo", json!({}));
+    assert_same("redone", &after, &contents(doc));
+    let to = q.dir.join("saved.pdf");
+    q.run("file.save-as", json!({ "path": to }));
+    assert_same("reopened", &after, &contents(open(&to)));
+}
+
+#[test]
+fn every_edit_can_be_undone_redone_saved_and_reopened() {
+    let runs: Vec<_> = edits()
+        .into_iter()
+        .enumerate()
+        .map(|(n, (sample, id, args))| (id, std::thread::spawn(move || check_edit(n, sample, id, args))))
+        .collect();
+    let failures: Vec<String> = runs
+        .into_iter()
+        .filter_map(|(id, run)| {
+            let panic = run.join().err()?;
+            let message = panic.downcast_ref::<String>().cloned();
+            Some(format!(
+                "{id}: {}",
+                message.or(panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+            ))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn first_id(list: &Value) -> Value {
+    match list {
+        Value::Array(a) => a.iter().map(first_id).find(|v| !v.is_null()).unwrap_or(Value::Null),
+        Value::Object(o) => match o.get("id") {
+            Some(id) if id.is_string() => id.clone(),
+            _ => o.values().map(first_id).find(|v| !v.is_null()).unwrap_or(Value::Null),
+        },
+        _ => Value::Null,
+    }
+}
+
+// ---- Jobs -----------------------------------------------------------------
+
+#[gpui::test]
+fn a_cancelled_job_finishes_nothing_and_the_next_one_runs(cx: &mut TestAppContext) {
+    let mut q = start(cx, "job-cancel");
+    q.open("field-guide.pdf");
+    let finished = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut job = |cancel: bool| {
+        let finished = finished.clone();
+        q.cx.update(|_, _| {
+            let work = |_: &crate::jobs::JobCtx| Ok(crate::jobs::Outcome::toast("Done", json!(null)));
+            crate::jobs::run("Test", work, move |r| {
+                finished.set(finished.get() + 1);
+                r.map(|o| o.value)
+            })
+            .unwrap();
+            assert!(crate::jobs::run("Second", work, |_| Ok(json!(null))).is_err(), "one at a time");
+            if cancel {
+                crate::jobs::cancel();
+            }
+        });
+        settle(q.cx);
+    };
+    job(true);
+    assert_eq!(finished.get(), 0, "cancelled");
+    job(false);
+    assert_eq!(finished.get(), 1);
+}
+
+#[gpui::test]
+fn a_job_that_fails_or_panics_says_so_and_frees_the_next(cx: &mut TestAppContext) {
+    let q = start(cx, "job-fail");
+    let result = std::rc::Rc::new(RefCell::new(None));
+    for panics in [false, true] {
+        let sink = result.clone();
+        q.cx.update(|_, _| {
+            let work = move |_: &crate::jobs::JobCtx| {
+                if panics {
+                    panic!("on purpose");
+                }
+                Err("No room".to_string())
+            };
+            crate::jobs::run("Test", work, move |r| {
+                *sink.borrow_mut() = r.as_ref().err().cloned();
+                r.map(|o| o.value)
+            })
+            .unwrap();
+        });
+        settle(q.cx);
+        let error = result.borrow_mut().take().expect("finished");
+        assert_eq!(error, if panics { "The task failed unexpectedly" } else { "No room" });
+    }
+}
+
+#[gpui::test]
+fn files_made_in_the_background_are_complete(cx: &mut TestAppContext) {
+    let mut q = start(cx, "job-files");
+    let doc = q.open("field-guide.pdf");
+    let (pages, dir) = (doc.page_count(), q.dir.clone());
+    q.choose("pages.extract", Args::new().with("pages", json!([2]))).unwrap();
+    let extracted = q.ws.doc().unwrap();
+    assert!(extracted.id != doc.id && extracted.page_count() == 1, "opened when done");
+    q.ws.active.set(Some(doc.id));
+    settle(q.cx);
+    q.choose(
+        "file.print",
+        Args::new().with("path", dir.join("print.pdf").to_str().unwrap()).with("range", "1-2"),
+    )
+    .unwrap();
+    assert_eq!(open(&dir.join("print.pdf")).page_count(), 2);
+    q.choose("file.split", Args::new().with("dir", dir.join("parts").to_str().unwrap()).with("every", 1))
+        .unwrap();
+    assert_eq!(std::fs::read_dir(dir.join("parts")).unwrap().count(), pages);
+    let files = [q.copy("form.pdf"), q.copy("layers.pdf")];
+    let sum: usize = files.iter().map(|f| open(f).page_count()).sum();
+    q.choose("file.combine", Args::new().with("paths", json!(files))).unwrap();
+    assert_eq!(q.ws.doc().unwrap().page_count(), sum);
+}
+
+// ---- Every command --------------------------------------------------------
+
+/// Chooses every command as a user would, on `sample`, drawing the app after
+/// each: whatever it opens or refuses, nothing may panic.
+fn choose_everything(cx: &mut TestAppContext, sample: Option<&str>) {
+    let mut q = start(cx, &format!("sweep-{}", sample.unwrap_or("none")));
+    let ids: Vec<String> = {
+        if let Some(sample) = sample {
+            q.open(sample);
+        }
+        command::commands().iter().map(|c| c.id.to_string()).collect()
+    };
+    assert!(ids.len() > 200, "{}", ids.len());
+    for id in ids {
+        if let Some(sample) = sample
+            && q.ws.docs.get_untracked().is_empty()
+        {
+            q.open(sample);
+        }
+        println!("{id}");
+        let _ = q.choose(&id, Args::new());
+        for _ in 0..3 {
+            press(q.cx, "escape");
+        }
+    }
+}
+
+#[gpui::test]
+fn every_command_with_nothing_open(cx: &mut TestAppContext) {
+    choose_everything(cx, None);
+}
+
+#[gpui::test]
+fn every_command_on_a_document(cx: &mut TestAppContext) {
+    choose_everything(cx, Some("field-guide.pdf"));
+}
+
+#[gpui::test]
+fn every_command_on_a_form(cx: &mut TestAppContext) {
+    choose_everything(cx, Some("form.pdf"));
+}
+
+#[gpui::test]
+fn every_command_on_a_commented_document(cx: &mut TestAppContext) {
+    choose_everything(cx, Some("commented.pdf"));
+}
+
+#[gpui::test]
+fn every_command_on_a_restricted_document(cx: &mut TestAppContext) {
+    choose_everything(cx, Some("restricted.pdf"));
+}

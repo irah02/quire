@@ -9,6 +9,7 @@
 //! on the UI thread to open new documents and show toasts.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ripplet::command;
@@ -109,7 +110,7 @@ impl JobCtx {
 type Finish = Box<dyn FnOnce(Result<Outcome, String>) -> Result<Value, String>>;
 
 struct ActiveJob {
-    handle: TaskHandle<Result<Outcome, String>>,
+    handle: Rc<TaskHandle<Result<Outcome, String>>>,
     finish: Finish,
 }
 
@@ -192,6 +193,7 @@ pub fn run(
     if JOB.with(|slot| slot.borrow().is_some()) {
         return Err("Another task is still running".to_string());
     }
+    let ui = UI.with(|slot| *slot.borrow()).ok_or_else(|| "The job system is not ready".to_string())?;
     let label = label.into();
     let handle = task(move |ctx: TaskCtx| {
         let job_ctx = JobCtx::task(ctx);
@@ -203,9 +205,8 @@ pub fn run(
         }
     });
     JOB.with(|slot| {
-        *slot.borrow_mut() = Some(ActiveJob { handle, finish: Box::new(finish) });
+        *slot.borrow_mut() = Some(ActiveJob { handle: Rc::new(handle), finish: Box::new(finish) });
     });
-    let ui = UI.with(|slot| *slot.borrow()).ok_or_else(|| "The job system is not ready".to_string())?;
     batch(|| {
         ui.label.set(label.clone());
         ui.active.set(true);
@@ -221,11 +222,12 @@ pub fn progress() -> f32 {
 
 /// Cancels the running job, if any.
 pub fn cancel() {
-    JOB.with(|slot| {
-        if let Some(job) = slot.borrow().as_ref() {
-            job.handle.cancel();
-        }
-    });
+    // Cancelling runs the completion watcher right away, and it takes the job
+    // out of `JOB`: don't hold the borrow meanwhile.
+    let handle = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.handle.clone()));
+    if let Some(handle) = handle {
+        handle.cancel();
+    }
 }
 
 /// Opens the job's new document (if it made one), shows its toast and returns

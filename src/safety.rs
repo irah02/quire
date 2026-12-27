@@ -67,6 +67,17 @@ fn next_dirty(ws: Workspace) -> Option<Doc> {
     ws.docs.get_untracked().into_iter().find(|d| d.dirty.get_untracked())
 }
 
+/// Applies text still being typed into the document, so it counts as an
+/// unsaved change. Says why and returns false when it can't be applied; the
+/// document then stays open, and Escape drops the typing.
+fn commit_typing(doc: Doc) -> bool {
+    crate::doc::commit_open_edits(doc).map_err(toast::error).is_ok()
+}
+
+fn commit_all_typing(ws: Workspace) -> bool {
+    ws.docs.get_untracked().into_iter().all(commit_typing)
+}
+
 fn show_prompt(doc: Doc, pending: Pending) {
     let Some(prompt) = prompt() else { return };
     prompt.name.set(doc.name.get_untracked());
@@ -107,6 +118,9 @@ pub fn request_close_all(ws: Workspace) {
 fn close_sequence(ws: Workspace, ids: Vec<DocId>) {
     for (i, &id) in ids.iter().enumerate() {
         let Some(doc) = find_doc(ws, id) else { continue };
+        if !commit_typing(doc) {
+            return;
+        }
         if doc.dirty.get_untracked() {
             show_prompt(doc, Pending::Close(ids[i + 1..].to_vec()));
             return;
@@ -117,6 +131,9 @@ fn close_sequence(ws: Workspace, ids: Vec<DocId>) {
 
 /// Asks to quit, prompting for dirty documents first.
 pub fn request_quit(ws: Workspace) -> Result<Value, String> {
+    if !commit_all_typing(ws) {
+        return Ok(json!({ "quitting": false }));
+    }
     if let Some(doc) = next_dirty(ws) {
         show_prompt(doc, Pending::Quit);
         return Ok(json!({ "prompted": true }));
@@ -128,7 +145,7 @@ pub fn request_quit(ws: Workspace) -> Result<Value, String> {
 /// Asked by the window before it closes: false keeps it open while a dirty
 /// document is resolved (or the prompt is already showing).
 pub fn allow_window_close(ws: Workspace) -> bool {
-    if prompt_open() {
+    if prompt_open() || !commit_all_typing(ws) {
         return false;
     }
     if let Some(doc) = next_dirty(ws) {

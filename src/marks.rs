@@ -1932,7 +1932,8 @@ fn expand_preview_text(text: &str, page: usize, total: usize) -> String {
     {
         let token = &out[start + 2..start + end];
         let parts: Vec<&str> = token.split('#').collect();
-        let digits = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(6);
+        // Formatting panics on a width past 65535, and this is typed text.
+        let digits = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(6).min(32);
         let first = parts.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
         let prefix = parts.get(3).copied().unwrap_or("");
         let suffix = parts.get(4).copied().unwrap_or("");
@@ -2565,4 +2566,15 @@ fn bf_body(ui: Ui) -> impl IntoElement {
             div().id("marks-bf-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
         )
         .child(preview_panel(PreviewKind::BatesFiles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bates_preview_survives_any_digit_count() {
+        assert_eq!(expand_preview_text("<<Bates Number#4#7#A-#>>", 2, 9), "A-0008");
+        assert_eq!(expand_preview_text("<<Bates Number#99999999#1>>", 1, 1).len(), 32);
+    }
 }

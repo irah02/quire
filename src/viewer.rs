@@ -632,6 +632,21 @@ pub fn forget(id: DocId) {
     });
 }
 
+/// The scroll offset that centres `rect` (page points) of a page laid out at
+/// `page_rect`.
+fn centre_on(
+    page_rect: [f32; 4],
+    rect: [f32; 4],
+    zoom: f32,
+    viewport: (f32, f32),
+    max: (f32, f32),
+) -> (f32, f32) {
+    (
+        (page_rect[0] + (rect[0] + rect[2]) * zoom / 2. - viewport.0 / 2.).clamp(0., max.0),
+        (page_rect[1] + (rect[1] + rect[3]) * zoom / 2. - viewport.1 / 2.).clamp(0., max.1),
+    )
+}
+
 /// Zooms so the non-white content on the current page fills the view.
 pub fn fit_visible(doc: Doc) -> Result<serde_json::Value, String> {
     let pages = doc.pages.get_untracked();
@@ -698,10 +713,7 @@ pub fn fit_visible(doc: Doc) -> Result<serde_json::Value, String> {
         return Err("The page no longer exists".to_string());
     };
     let max = new.max_scroll();
-    let (sx, sy) = (
-        (page_rect[0] + (rect[2] - rect[0]) * zoom / 2. - vw / 2.).clamp(0., max.0),
-        (page_rect[1] + (rect[3] - rect[1]) * zoom / 2. - vh / 2.).clamp(0., max.1),
-    );
+    let (sx, sy) = centre_on(page_rect, rect, zoom, (vw, vh), max);
     LAYOUTS.with(|layouts| layouts.borrow_mut().insert(doc.id, new));
     untrack(|| {
         doc.fit.set(Fit::Zoom(zoom));
@@ -2208,6 +2220,13 @@ mod tests {
         assert!(laid.rects[0][0] > laid.content.0 / 2., "the cover is alone on the right");
         assert_eq!(laid.rects[1][1], laid.rects[2][1], "pages 2 and 3 face each other");
         assert_eq!(laid.page_at(laid.scroll_to(2)), 1, "spread starts at page 2");
+    }
+
+    #[test]
+    fn fitting_content_centres_it_not_the_page_corner() {
+        // Content in the bottom right quarter of a 300 x 400 page, at 4x.
+        let (sx, sy) = centre_on([20., 10., 1200., 1600.], [200., 300., 300., 400.], 4., VIEW, (9e9, 9e9));
+        assert_eq!((sx + VIEW.0 / 2., sy + VIEW.1 / 2.), (20. + 250. * 4., 10. + 350. * 4.));
     }
 
     #[test]

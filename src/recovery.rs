@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::view::use_theme;
@@ -22,8 +23,7 @@ use serde_json::{Value, json};
 
 use crate::doc::{Doc, Workspace, with_session};
 
-/// Folder under the per-user data directory holding recovery files.
-const APP_DIR: &str = "quire";
+/// Folder under Quire's data folder holding recovery files.
 const RECOVERY_DIR: &str = "recovery";
 const INDEX_FILE: &str = "index.json";
 /// How often dirty documents are snapshotted.
@@ -60,10 +60,13 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// Snapshot files this session owns, by engine document id.
     static OWNED: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+    /// The bytes last written for each document, to skip unchanged ones.
+    /// Weak, so an old version of a document isn't kept in memory.
+    static WRITTEN: RefCell<HashMap<u64, Weak<Vec<u8>>>> = RefCell::new(HashMap::new());
 }
 
 fn recovery_dir() -> Option<PathBuf> {
-    Some(ripplet::data_dir_for(APP_DIR)?.join(RECOVERY_DIR))
+    Some(crate::data_dir()?.join(RECOVERY_DIR))
 }
 
 fn state() -> Option<State> {
@@ -114,9 +117,18 @@ pub fn init() {
 /// Starts the 60-second autosave timer.
 pub fn start_autosave(ws: Workspace) {
     spawn_local(async move {
+        let mut failing = false;
         loop {
             sleep(AUTOSAVE_INTERVAL).await;
-            let _ = snapshot(ws);
+            match snapshot(ws) {
+                Ok(_) => failing = false,
+                // Say so once, not every minute.
+                Err(e) if !failing => {
+                    failing = true;
+                    toast::error(format!("Unsaved changes aren't being backed up: {e}"));
+                }
+                Err(_) => {}
+            }
         }
     })
     .detach();
@@ -128,17 +140,34 @@ pub fn snapshot(ws: Workspace) -> Result<Value, String> {
     let Some(dir) = recovery_dir() else {
         return Err("No data folder is available for recovery snapshots".to_string());
     };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-    let mut index = read_index(&dir);
-    let docs = ws.docs.get_untracked();
+    snapshot_in(&dir, &ws.docs.get_untracked())
+}
+
+/// [`snapshot`] of `docs` into `dir`. One document that can't be written
+/// doesn't stop the others; the error names it once the rest are safe.
+fn snapshot_in(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    let mut index = read_index(dir);
     let mut written = Vec::new();
-    for doc in &docs {
+    let mut errors = Vec::new();
+    for doc in docs {
         if doc.dirty.get_untracked() {
             let Some(snap) = with_session(|s| s.recovery_snapshot(doc.id)) else { continue };
             let file = OWNED
                 .with(|o| o.borrow().get(&doc.id.0).cloned())
-                .unwrap_or_else(|| choose_file(&dir, &index, doc.id.0));
-            write_atomic(&dir.join(&file), &snap.bytes)?;
+                .unwrap_or_else(|| choose_file(dir, &index, doc.id.0));
+            let path = dir.join(&file);
+            let unchanged = path.is_file()
+                && WRITTEN.with(|w| {
+                    w.borrow().get(&doc.id.0).is_some_and(|last| last.as_ptr() == Arc::as_ptr(&snap.bytes))
+                });
+            if !unchanged {
+                if let Err(e) = write_atomic(&path, &snap.bytes) {
+                    errors.push(e);
+                    continue;
+                }
+                WRITTEN.with(|w| w.borrow_mut().insert(doc.id.0, Arc::downgrade(&snap.bytes)));
+            }
             let entry = Entry {
                 id: doc.id.0,
                 name: snap.name,
@@ -156,7 +185,7 @@ pub fn snapshot(ws: Workspace) -> Result<Value, String> {
                 "encrypted": entry.encrypted,
             }));
         } else {
-            drop_owned(&dir, &mut index, doc.id.0);
+            drop_owned(dir, &mut index, doc.id.0);
         }
     }
     // Drop snapshots of documents that are no longer open.
@@ -164,9 +193,12 @@ pub fn snapshot(ws: Workspace) -> Result<Value, String> {
     let stale: Vec<u64> =
         OWNED.with(|o| o.borrow().keys().copied().filter(|id| !open_ids.contains(id)).collect());
     for id in stale {
-        drop_owned(&dir, &mut index, id);
+        drop_owned(dir, &mut index, id);
     }
-    write_index(&dir, &index)?;
+    write_index(dir, &index)?;
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
     Ok(json!({
         "dir": dir.display().to_string(),
         "count": written.len(),
@@ -193,6 +225,7 @@ fn choose_file(dir: &Path, index: &Index, id: u64) -> String {
 
 /// Removes the snapshot this session owns for `id`, if any.
 fn drop_owned(dir: &Path, index: &mut Index, id: u64) {
+    WRITTEN.with(|w| w.borrow_mut().remove(&id));
     let Some(file) = OWNED.with(|o| o.borrow_mut().remove(&id)) else { return };
     if let Some(entry) = index.remove(&file) {
         let _ = std::fs::remove_file(dir.join(entry.file));
@@ -204,13 +237,11 @@ fn drop_owned(dir: &Path, index: &mut Index, id: u64) {
 /// Forgets a document's recovery snapshot (on save or close).
 pub fn forget(id: DocId) {
     let Some(dir) = recovery_dir() else { return };
-    let Some(file) = OWNED.with(|o| o.borrow_mut().remove(&id.0)) else { return };
-    let mut index = read_index(&dir);
-    if let Some(entry) = index.remove(&file) {
-        let _ = std::fs::remove_file(dir.join(entry.file));
-    } else {
-        let _ = std::fs::remove_file(dir.join(file));
+    if OWNED.with(|o| !o.borrow().contains_key(&id.0)) {
+        return;
     }
+    let mut index = read_index(&dir);
+    drop_owned(&dir, &mut index, id.0);
     let _ = write_index(&dir, &index);
 }
 
@@ -241,9 +272,9 @@ fn entry_json(entry: &Entry) -> Value {
     })
 }
 
-/// Restores the offered recovery snapshots as unsaved documents. Snapshots
-/// that open are removed from the old index and immediately snapshotted
-/// again under their new document ids.
+/// Restores the offered recovery snapshots as unsaved documents. Those that
+/// open are snapshotted again under their new document ids, and only then are
+/// the old snapshots removed.
 pub fn restore(ws: Workspace) -> Result<Value, String> {
     let Some(dir) = recovery_dir() else {
         return Err("No data folder is available for recovery snapshots".to_string());
@@ -274,12 +305,19 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
             }
         }
     }
-    let mut index = read_index(&dir);
-    for (entry, _) in &recovered {
-        index.remove(&entry.file);
-        let _ = std::fs::remove_file(dir.join(&entry.file));
+    // Write the new snapshots before removing the old: if that fails (a full
+    // disk), the old ones stay and are offered again next time.
+    if !recovered.is_empty()
+        && let Err(e) = snapshot(ws)
+    {
+        toast::error(format!("The restored documents aren't backed up yet: {e}"));
     }
-    write_index(&dir, &index)?;
+    let replaced: Vec<Entry> = recovered
+        .iter()
+        .filter(|(_, doc)| OWNED.with(|o| o.borrow().contains_key(&doc.id.0)))
+        .map(|(entry, _)| entry.clone())
+        .collect();
+    remove_entries(&dir, &replaced)?;
     state.entries.set(remaining.clone());
     state.open.set(!remaining.is_empty());
     let restored: Vec<Value> = recovered
@@ -293,11 +331,6 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
             })
         })
         .collect();
-    // Persist the recovered documents under their new ids right away, so a
-    // second crash before the next autosave does not lose them.
-    if !recovered.is_empty() {
-        let _ = snapshot(ws);
-    }
     if !errors.is_empty() {
         toast::error(format!("Couldn't restore {}", errors.join("; ")));
     }
@@ -309,22 +342,24 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
     }))
 }
 
-/// Discards all offered recovery snapshots.
+/// Deletes `entries`' snapshots and takes them out of the index, leaving
+/// every other snapshot alone.
+fn remove_entries(dir: &Path, entries: &[Entry]) -> Result<(), String> {
+    let mut index = read_index(dir);
+    for entry in entries {
+        index.remove(&entry.file);
+        let _ = std::fs::remove_file(dir.join(&entry.file));
+    }
+    write_index(dir, &index)
+}
+
+/// Discards the offered recovery snapshots. Snapshots of documents open now
+/// (here or in another Quire) are kept.
 pub fn discard() -> Result<Value, String> {
-    let count = pending().len();
+    let entries = pending();
+    let count = entries.len();
     if let Some(dir) = recovery_dir() {
-        let index = read_index(&dir);
-        let total = index.len().max(count);
-        for entry in index.values() {
-            let _ = std::fs::remove_file(dir.join(&entry.file));
-        }
-        let _ = std::fs::remove_file(dir.join(INDEX_FILE));
-        let _ = std::fs::remove_dir(&dir);
-        if let Some(state) = state() {
-            state.entries.set(Vec::new());
-            state.open.set(false);
-        }
-        return Ok(json!({ "discarded": total }));
+        remove_entries(&dir, &entries)?;
     }
     if let Some(state) = state() {
         state.entries.set(Vec::new());
@@ -392,4 +427,81 @@ fn restore_body(state: State) -> impl IntoElement {
                         .on_click(|_, _, _| command::trigger("recovery.restore", Args::new())),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_engine::Edit;
+
+    fn dirty_doc(name: &str) -> Doc {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/field-guide.pdf");
+        let doc = Doc::open_new(name.to_string(), std::fs::read(path).unwrap()).unwrap();
+        edit(doc);
+        assert!(doc.dirty.get_untracked());
+        doc
+    }
+
+    fn edit(doc: Doc) {
+        doc.apply(Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    }
+
+    fn owned(doc: Doc) -> String {
+        OWNED.with(|o| o.borrow()[&doc.id.0].clone())
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn one_failed_snapshot_does_not_stop_the_others() {
+        let dir = crate::files::private_temp_dir("test-recovery").unwrap();
+        let (a, b) = (dirty_doc("a.pdf"), dirty_doc("b.pdf"));
+        snapshot_in(&dir, &[a]).unwrap();
+        // A folder in the way: the next write of `a` fails.
+        let blocked = dir.join(owned(a));
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        edit(a);
+        assert!(snapshot_in(&dir, &[a, b]).is_err(), "the failure is reported");
+        assert!(read_index(&dir).contains_key(&owned(b)), "b is backed up and listed");
+        assert!(dir.join(owned(b)).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unchanged_documents_are_not_written_again() {
+        let dir = crate::files::private_temp_dir("test-recovery").unwrap();
+        let doc = dirty_doc("a.pdf");
+        snapshot_in(&dir, &[doc]).unwrap();
+        let path = dir.join(owned(doc));
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        snapshot_in(&dir, &[doc]).unwrap();
+        assert_eq!(modified(&path), old, "same bytes, no write");
+        edit(doc);
+        snapshot_in(&dir, &[doc]).unwrap();
+        assert_ne!(modified(&path), old, "changed, written");
+        std::fs::remove_file(&path).unwrap();
+        snapshot_in(&dir, &[doc]).unwrap();
+        assert!(path.is_file(), "missing, written");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn discarding_old_snapshots_keeps_the_current_ones() {
+        let dir = crate::files::private_temp_dir("test-recovery").unwrap();
+        let old =
+            Entry { id: 0, name: "old.pdf".into(), path: None, file: "old.pdf".into(), encrypted: false };
+        std::fs::write(dir.join("old.pdf"), b"old").unwrap();
+        write_index(&dir, &Index::from([(old.file.clone(), old.clone())])).unwrap();
+        let doc = dirty_doc("now.pdf");
+        snapshot_in(&dir, &[doc]).unwrap();
+        remove_entries(&dir, &[old]).unwrap();
+        assert!(!dir.join("old.pdf").exists());
+        assert!(dir.join(owned(doc)).is_file());
+        assert_eq!(read_index(&dir).into_keys().collect::<Vec<_>>(), [owned(doc)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

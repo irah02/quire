@@ -137,19 +137,89 @@ fn safe_name(name: &str) -> String {
         base.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') { '_' } else { c }).collect();
     let trimmed = cleaned.trim().trim_matches('.');
     let name = if trimmed.is_empty() { "attachment" } else { trimmed };
-    name.chars().take(160).collect()
+    // File systems allow 255 bytes. Cut the stem, so the type stays visible.
+    const MAX: usize = 200;
+    if name.len() <= MAX {
+        return name.to_string();
+    }
+    let ext = name.rfind('.').map(|i| &name[i..]).filter(|ext| ext.len() <= 20).unwrap_or("");
+    format!("{}{ext}", &name[..name.floor_char_boundary(MAX - ext.len())])
 }
 
-/// The temporary path an attachment is opened from.
-fn temp_path(index: usize, name: &str) -> PathBuf {
-    std::env::temp_dir()
-        .join(format!("quire-attachments-{}", std::process::id()))
-        .join(index.to_string())
-        .join(safe_name(name))
+/// File types the desktop may run rather than show.
+const RUNNABLE: &[&str] = &[
+    "action",
+    "app",
+    "appimage",
+    "application",
+    "appref-ms",
+    "bash",
+    "bat",
+    "cmd",
+    "com",
+    "command",
+    "cpl",
+    "csh",
+    "deb",
+    "desktop",
+    "dmg",
+    "exe",
+    "flatpakref",
+    "gadget",
+    "hta",
+    "inf",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "ksh",
+    "lnk",
+    "mpkg",
+    "msc",
+    "msi",
+    "msix",
+    "msp",
+    "pif",
+    "pkg",
+    "pl",
+    "ps1",
+    "py",
+    "pyw",
+    "rb",
+    "reg",
+    "rpm",
+    "run",
+    "scf",
+    "scpt",
+    "scr",
+    "sct",
+    "settingcontent-ms",
+    "sh",
+    "snap",
+    "terminal",
+    "tool",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "webloc",
+    "workflow",
+    "ws",
+    "wsf",
+    "wsh",
+    "zsh",
+];
+
+/// Whether opening a file called `name` could run it. A PDF's attachments
+/// come from whoever made the PDF, so those are only ever saved.
+fn could_run(name: &str) -> bool {
+    let name = name.trim_end_matches([' ', '.']);
+    name.rsplit_once('.').is_some_and(|(_, ext)| RUNNABLE.iter().any(|r| ext.eq_ignore_ascii_case(r)))
 }
 
 /// Hands `path` to the desktop's default handler.
 fn open_in_default(path: &Path) -> Result<(), String> {
+    crate::outside_the_app()?;
     #[cfg(target_os = "linux")]
     let program = "xdg-open";
     #[cfg(target_os = "macos")]
@@ -181,10 +251,12 @@ pub fn start_open(ws: Workspace, doc: Doc, index: usize) -> Result<Value, String
     let attachment = with_document(doc.id, |d| d.info.attachments.get(index).cloned())
         .flatten()
         .ok_or_else(|| "The attachment no longer exists".to_string())?;
+    let file_name = safe_name(&attachment.name);
+    if could_run(&file_name) {
+        return Err(format!("{file_name} could run as a program. Use Save As if you trust it."));
+    }
     let (bytes, password) = extraction_source(doc, index)?;
     let name = attachment.name.clone();
-    let path = temp_path(index, &attachment.name);
-    let path_display = path.display().to_string();
     jobs::run(
         "Opening attachment…",
         move |ctx| {
@@ -197,10 +269,7 @@ pub fn start_open(ws: Workspace, doc: Doc, index: usize) -> Result<Value, String
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.75);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
-            }
+            let path = crate::files::private_temp_dir("attachment")?.join(file_name);
             std::fs::write(&path, &data).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
             open_in_default(&path)?;
             ctx.progress(1.0);
@@ -208,7 +277,7 @@ pub fn start_open(ws: Workspace, doc: Doc, index: usize) -> Result<Value, String
                 value: json!({
                     "opened": true,
                     "name": name,
-                    "path": path_display,
+                    "path": path.display().to_string(),
                     "temp": true,
                     "bytes": data.len(),
                 }),
@@ -466,4 +535,28 @@ pub fn register_commands(ws: Workspace) {
                 Ok(json!({ "prompted": true, "name": list[index].name }))
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_recognised_whatever_their_spelling() {
+        for name in ["setup.exe", "Invoice.pdf.EXE", "run.sh", "a.desktop", "a.exe. ", "x.Jar"] {
+            assert!(could_run(name), "{name}");
+        }
+        for name in ["report.pdf", "data.csv", "photo.png", "exe", "notes.txt", "README"] {
+            assert!(!could_run(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn long_names_fit_the_file_system_and_keep_their_type() {
+        let name = safe_name(&format!("{}.exe", "\u{6587}".repeat(200)));
+        assert!(name.len() <= 200, "{} bytes", name.len());
+        assert!(could_run(&name));
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("a.pdf"), "a.pdf");
+    }
 }

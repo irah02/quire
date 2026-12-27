@@ -562,7 +562,7 @@ struct Snapshot {
 /// The cache identity of what the pages currently look like: the displayed
 /// bytes' pointer, mixed with each layer's visibility so toggling a layer
 /// invalidates cached rasters and text even though the file bytes are the same.
-fn look_value(doc: &Document) -> usize {
+pub(crate) fn look_value(doc: &Document) -> usize {
     let mut look = Arc::as_ptr(&doc.display) as usize;
     if doc.comments_hidden() {
         look = look.wrapping_mul(0x9e37_79b9usize).wrapping_add(1);
@@ -692,6 +692,57 @@ pub fn working_source(id: DocId) -> Option<(Arc<Vec<u8>>, Option<String>)> {
     })
 }
 
+/// A document as it is now, to open again in a worker thread's own session:
+/// its working bytes and what the session adds to how it prints.
+pub struct WorkerCopy {
+    bytes: Arc<Vec<u8>>,
+    password: Option<String>,
+    /// Which layers are shown, by index.
+    layers: Vec<bool>,
+    /// Signature marks print their verdict, which depends on these.
+    trusted: Vec<pdfcraft_engine::sign::Certificate>,
+}
+
+impl WorkerCopy {
+    pub fn of(id: DocId) -> Result<WorkerCopy, String> {
+        with_session(|s| {
+            let doc = s.get(id)?;
+            Some(WorkerCopy {
+                bytes: doc.bytes.clone(),
+                password: doc.password.clone(),
+                layers: doc.info.layers.iter().map(|l| l.visible).collect(),
+                trusted: s.trusted_certificates().to_vec(),
+            })
+        })
+        .ok_or_else(|| "The document is no longer open".to_string())
+    }
+
+    /// Opens the copy. Slow for a large document: call it off the UI thread.
+    pub fn open(self) -> Result<(Session, DocId), String> {
+        let mut session = Session::new();
+        if !self.trusted.is_empty() {
+            session.set_trusted_certificates(self.trusted);
+        }
+        let id = session
+            .open("document.pdf".to_string(), None, self.bytes, self.password.as_deref())
+            .map_err(|e| format!("Couldn't read the document: {e}"))?;
+        for (layer, visible) in self.layers.into_iter().enumerate() {
+            session.set_layer_visible(id, layer, visible);
+        }
+        Ok((session, id))
+    }
+}
+
+/// An error when `id` was edited or closed since `bytes` were its working
+/// bytes: results worked out from them no longer fit it.
+pub fn ensure_unchanged(id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), String> {
+    match working_source(id) {
+        Some((now, _)) if Arc::ptr_eq(&now, bytes) => Ok(()),
+        Some(_) => Err("The document changed in the meantime; try again".to_string()),
+        None => Err("The document is no longer open".to_string()),
+    }
+}
+
 /// Parses a page range string: `all`, `even`, `odd`, comma-separated numbers,
 /// labels and inclusive ranges (`1-3, 5`), returning sorted, unique 0-based pages.
 pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
@@ -791,6 +842,21 @@ pub fn parse_page_selection(
 /// leaves the target untouched.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     craft_atomic::atomic_write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+}
+
+/// Applies what is still being typed into `doc` (an open paragraph or form
+/// field), so saving, closing or printing doesn't miss it.
+pub fn commit_open_edits(doc: Doc) -> Result<(), String> {
+    crate::edit_text::commit_open(doc)?;
+    crate::fillsign::commit_text(doc)?;
+    crate::forms::commit_open(doc)
+}
+
+/// Whether something typed into `doc` hasn't been applied yet (tracked).
+pub fn has_open_edits(doc: Doc) -> bool {
+    crate::edit_text::has_open_edit(doc)
+        || crate::fillsign::has_open_text(doc)
+        || crate::forms::has_open_edit(doc)
 }
 
 /// All open documents and which one is shown.

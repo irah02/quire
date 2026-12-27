@@ -15,6 +15,7 @@ use pdfcraft_engine::{
     BorderShape, Edit, FillMark, MAX_SIGNATURE_CHARS, NewAnnotation, Rgb, Shape, Style, script_missing,
     script_outline, text_box_at, typed_signature_shape,
 };
+use pdfcraft_fonts::shaped_text;
 use ripplet::command::{self, Command, CommandResult};
 use ripplet::gpui::{
     Bounds, FillOptions, FillRule, Hsla, LineCap, LineJoin, MouseButton, PathBuilder, PathStyle, Pixels,
@@ -226,6 +227,7 @@ struct Ui {
 }
 
 thread_local! {
+    static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     /// The document the open text box belongs to.
     static TEXT_DOC: RefCell<Option<Doc>> = const { RefCell::new(None) };
@@ -332,16 +334,29 @@ pub fn active_tool() -> FillTool {
 }
 
 /// Closes the text box when another tool or document takes over. Its text is
-/// put on the page first, as clicking away does.
-pub fn leave_tool() {
-    let Some(ui) = try_ui() else { return };
+/// put on the page first, as clicking away does. Text that can't be (the
+/// document became read-only) isn't thrown away: the box stays open, and this
+/// returns false.
+pub fn leave_tool() -> bool {
+    let Some(ui) = try_ui() else { return true };
     if let Some(doc) = TEXT_DOC.with(|d| *d.borrow())
         && doc::with_document(doc.id, |_| ()).is_some()
         && let Err(err) = untrack(|| commit_text(doc))
     {
-        toast::error(err);
+        toast::error(format!("{err}. The text is still open; Escape drops it."));
+        return false;
     }
     close_text_edit(&ui);
+    true
+}
+
+/// Whether another page tool may take over. A box still open in a document
+/// that isn't shown waits there.
+pub fn may_leave() -> bool {
+    let owner = TEXT_DOC.with(|d| d.borrow().map(|d| d.id));
+    let shown = WORKSPACE.with(|w| w.borrow().map(|ws| ws.active.get_untracked()));
+    let waits_elsewhere = owner.is_some_and(|o| shown.is_some_and(|s| s != Some(o)));
+    waits_elsewhere || leave_tool()
 }
 
 /// Whether the open text box belongs to `doc`.
@@ -351,11 +366,15 @@ fn text_box_is_in(doc: Doc) -> bool {
 
 /// Closes the open text box when the active document changes or closes.
 pub fn watch_active(ws: Workspace) {
+    WORKSPACE.with(|w| *w.borrow_mut() = Some(ws));
     effect(move || {
         let active = ws.active.get();
-        let open_owner = TEXT_DOC.with(|d| d.borrow().map(|d| d.id));
-        if open_owner.is_some() && open_owner != active {
+        let Some(owner) = TEXT_DOC.with(|d| d.borrow().map(|d| d.id)) else { return };
+        if Some(owner) != active {
             leave_tool();
+        } else if view::tool() != Tool::FillSign {
+            // Back at text that couldn't be placed: go on editing it.
+            untrack(|| view::set_tool(Tool::FillSign));
         }
     });
 }
@@ -581,6 +600,10 @@ pub fn page_clicked(
     match tool {
         FillTool::Text => {
             if ui.text_open.get_untracked() {
+                if let Some(other) = TEXT_DOC.with(|d| *d.borrow()).filter(|d| d.id != doc.id) {
+                    let name = other.name.get_untracked();
+                    return Err(format!("Finish the text in {name} first, or press Escape there to drop it"));
+                }
                 commit_text(doc)?;
             }
             doc.selected_annot.set(None);
@@ -704,6 +727,9 @@ pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
         doc.selected_annot.set(Some(a.key()));
     }
     close_text_edit(&ui);
+    if let Some(c) = shaped_text::first_undrawable(&draft) {
+        toast::info(format!("PDF's standard fonts have no \"{c}\", so it shows as ? on the page"));
+    }
     match annot::added_result(doc, page, &before)? {
         Some(value) => Ok(Some(value)),
         None => Ok(Some(json!({ "added": true, "page": page + 1 }))),
@@ -1733,7 +1759,8 @@ pub fn register_commands(ws: Workspace) {
             })
             .run_with(move |_| {
                 let ui = ui();
-                let had_text = ui.text_open.get_untracked();
+                let had_text =
+                    ui.text_open.get_untracked() && untrack(|| ws.doc()).is_some_and(text_box_is_in);
                 if had_text {
                     close_text_edit(&ui);
                 } else {

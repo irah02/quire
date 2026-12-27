@@ -333,6 +333,15 @@ pub fn init(ws: Workspace) {
             confirm_label: signal("Open".to_string()),
         });
     });
+    // However it is dismissed (Cancel, Escape, a click beside it), the files
+    // still waiting are dropped with it, and so is what was typed.
+    if let Some(prompt) = prompt() {
+        effect(move || {
+            if !prompt.open.get() {
+                untrack(cancel_password);
+            }
+        });
+    }
     PROTECT_DIALOG.with(|slot| {
         *slot.borrow_mut() = Some(ProtectDialog {
             open: signal(false),
@@ -370,6 +379,12 @@ pub fn prompt_open(ws: Workspace, path: PathBuf) {
     if !already_open {
         show_next();
     }
+}
+
+/// The file the prompt is asking about.
+#[cfg(test)]
+pub fn prompt_path() -> PathBuf {
+    PathBuf::from(prompt().unwrap().path.get_untracked())
 }
 
 fn show_next() {
@@ -435,18 +450,23 @@ fn confirm_password() {
     }
 }
 
+/// The password was right: closes the prompt, or goes on to the next file
+/// waiting for one.
+fn accepted(prompt: PasswordPrompt) {
+    batch(|| {
+        prompt.password.set(String::new());
+        prompt.error.set(String::new());
+        prompt.open.set(false);
+        show_next();
+    });
+}
+
 fn confirm_open(prompt: PasswordPrompt, password: &str) {
     let Some(ws) = workspace() else { return };
     let path = PathBuf::from(prompt.path.get_untracked());
     match ws.open_path_with_password(&path, Some(password)) {
         Ok(_) => {
-            prompt.password.set(String::new());
-            prompt.error.set(String::new());
-            prompt.open.set(false);
-            let more = PENDING.with(|queue| !queue.borrow().is_empty());
-            if more {
-                show_next();
-            }
+            accepted(prompt);
         }
         Err(OpenFailure::WrongPassword | OpenFailure::NeedsPassword) => {
             prompt.password.set(String::new());
@@ -469,9 +489,7 @@ fn confirm_unlock(prompt: PasswordPrompt, id: DocId, then: Option<UnlockThen>, p
     let open_password_entered = crate::doc::with_document(id, |d| d.password.as_deref() == Some(password));
     match doc.unlock(password) {
         Ok(()) => {
-            prompt.password.set(String::new());
-            prompt.error.set(String::new());
-            prompt.open.set(false);
+            accepted(prompt);
             toast::success("Restrictions lifted");
             match then {
                 Some(UnlockThen::Protect) => {

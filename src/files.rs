@@ -96,6 +96,86 @@ pub fn private_temp_dir(tag: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+// ---- Files lent to other programs ----------------------------------------
+
+const LENT: &str = "attachment";
+
+/// Folders with a file lent to another program, by this session.
+static LENT_FILES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn lent_files() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    LENT_FILES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes `data` as a file for another program to show, in a folder of its
+/// own. It is read-only, so an editor asks where to save changes instead of
+/// losing them when Quire removes the file.
+pub fn lend(name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    let dir = private_temp_dir(LENT)?;
+    let path = dir.join(name);
+    let write = || {
+        std::fs::write(&path, data)?;
+        let mut permissions = std::fs::metadata(&path)?.permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions)
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("Couldn't write {}: {e}", path.display()));
+    }
+    lent_files().push(path.clone());
+    Ok(path)
+}
+
+/// Removes a lent file and its folder, unless someone made it writable:
+/// then it may hold their changes.
+pub fn take_back(path: &Path) {
+    lent_files().retain(|p| p != path);
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+    if !meta.is_file() || !meta.permissions().readonly() {
+        return;
+    }
+    // Windows doesn't delete read-only files.
+    #[cfg(windows)]
+    {
+        let mut permissions = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if std::fs::remove_file(path).is_ok()
+        && let Some(dir) = path.parent()
+    {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Removes this session's lent files. Call when quitting.
+pub fn take_back_all() {
+    let paths = std::mem::take(&mut *lent_files());
+    paths.iter().for_each(|path| take_back(path));
+}
+
+/// Removes files lent more than a day ago that are still in `temp`: Quire
+/// crashed, or a program held on to them.
+pub fn take_back_old(temp: &Path) {
+    let prefix = format!("quire-{LENT}-");
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    for dir in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let ours = dir.file_name().to_string_lossy().starts_with(&prefix);
+        // Not through a link: `file_type` doesn't follow it.
+        if !ours || !dir.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|age| age > day) {
+                take_back(&file.path());
+            }
+        }
+    }
+}
+
 /// Whether there is a closed file-backed tab to reopen.
 pub fn can_reopen_closed() -> bool {
     CLOSED_TICK.with(|t| {
@@ -672,6 +752,37 @@ mod tests {
         assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir(a).unwrap();
         std::fs::remove_dir(b).unwrap();
+    }
+
+    #[test]
+    fn lent_files_are_removed_unless_someone_may_have_changed_them() {
+        let temp = private_temp_dir("test").unwrap();
+        let lent = lend("a.txt", b"hello").unwrap();
+        assert!(std::fs::metadata(&lent).unwrap().permissions().readonly());
+        take_back(&lent);
+        assert!(!lent.parent().unwrap().exists());
+
+        // What an earlier session left: old and untouched, new, and changed.
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let leave = |tag: &str, days: u32, readonly: bool| {
+            let dir = temp.join(format!("quire-attachment-{tag}"));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("a.txt");
+            std::fs::write(&path, b"x").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - day * days).unwrap();
+            let mut permissions = file.metadata().unwrap().permissions();
+            permissions.set_readonly(readonly);
+            file.set_permissions(permissions).unwrap();
+            dir
+        };
+        let (old, new, changed) = (leave("old", 2, true), leave("new", 0, true), leave("changed", 2, false));
+        let other = temp.join("someone-else");
+        std::fs::create_dir(&other).unwrap();
+        take_back_old(&temp);
+        assert_eq!([&old, &new, &changed, &other].map(|d| d.exists()), [false, true, true, true]);
+        #[cfg(unix)]
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 
     #[test]

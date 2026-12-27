@@ -394,8 +394,8 @@ pub fn tool() -> Tool {
 
 /// Sets the page tool, returning the new tool.
 pub fn set_tool(tool: Tool) -> Tool {
-    if tool != Tool::FillSign {
-        crate::fillsign::leave_tool();
+    if tool != Tool::FillSign && !crate::fillsign::may_leave() {
+        return state().tool.get_untracked();
     }
     if tool != Tool::EditText {
         crate::edit_text::leave_tool();

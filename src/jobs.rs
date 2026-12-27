@@ -10,8 +10,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use pdfcraft_engine::PreparedDocument;
 use ripplet::command;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -34,6 +35,9 @@ pub struct NewDocument {
     pub organize: bool,
     /// The success toast shown after it opens.
     pub message: String,
+    /// The parsed document, once [`run`] has read `bytes` in the background:
+    /// all but the last step of opening it.
+    prepared: Arc<Mutex<Option<PreparedDocument>>>,
 }
 
 /// What a job produces: JSON for automation, optionally a document to open
@@ -64,7 +68,13 @@ impl Outcome {
     ) -> Self {
         Outcome {
             value,
-            open: Some(NewDocument { name: name.into(), bytes, organize, message: message.into() }),
+            open: Some(NewDocument {
+                name: name.into(),
+                bytes,
+                organize,
+                message: message.into(),
+                prepared: Arc::default(),
+            }),
             toast: None,
         }
     }
@@ -177,6 +187,18 @@ pub fn run(
     work: impl FnOnce(&JobCtx) -> Result<Outcome, String> + Send + 'static,
     finish: impl FnOnce(Result<Outcome, String>) -> Result<Value, String> + 'static,
 ) -> Result<Value, String> {
+    // A document the job makes is also read there: a large one takes long.
+    let opener = crate::doc::with_session(|s| s.open_context());
+    let work = move |ctx: &JobCtx| {
+        let outcome = work(ctx)?;
+        if let Some(new) = outcome.open.as_ref().filter(|_| !ctx.cancelled()) {
+            let prepared = opener
+                .prepare_open(new.name.clone(), None, new.bytes.clone(), None)
+                .map_err(|e| format!("Couldn't open {}: {e}", new.name))?;
+            *new.prepared.lock().unwrap_or_else(|e| e.into_inner()) = Some(prepared);
+        }
+        Ok(outcome)
+    };
     if command::from_automation() {
         let ctx = JobCtx::sync();
         let joined = std::thread::Builder::new()
@@ -236,8 +258,11 @@ pub fn finish(ws: Workspace, result: Result<Outcome, String>) -> Result<Value, S
     let outcome = result?;
     let Outcome { mut value, open, toast: message } = outcome;
     if let Some(new) = open {
-        let bytes = Arc::try_unwrap(new.bytes).unwrap_or_else(|bytes| (*bytes).clone());
-        let doc = Doc::open_new(new.name.clone(), bytes)?;
+        let prepared = new.prepared.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let doc = match prepared {
+            Some(prepared) => Doc::open_prepared(new.name.clone(), prepared),
+            None => Doc::open_new(new.name.clone(), new.bytes)?,
+        };
         if new.organize {
             doc.organize.set(true);
         }

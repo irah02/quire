@@ -7,9 +7,15 @@
 //! with a small `index.json` naming each snapshot. On startup, any snapshots
 //! left behind are offered in a modal. Saving, closing or discarding a
 //! document removes its snapshot.
+//!
+//! Several Quires can run at once and share the folder. Each holds a lock on
+//! a `session-….lock` file, which the system releases however it ends, and
+//! names it in its entries: a snapshot is only offered when its session is
+//! gone. `index.lock` keeps them from changing the index at the same time.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -44,6 +50,9 @@ pub struct Entry {
     /// Whether the snapshot itself is encrypted.
     #[serde(default)]
     pub encrypted: bool,
+    /// The lock file of the Quire this belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// Recovery index keyed by snapshot file name, so ids from different
@@ -63,6 +72,87 @@ thread_local! {
     /// The bytes last written for each document, to skip unchanged ones.
     /// Weak, so an old version of a document isn't kept in memory.
     static WRITTEN: RefCell<HashMap<u64, Weak<Vec<u8>>>> = RefCell::new(HashMap::new());
+    /// This session's lock file: its folder, its name, and the held lock.
+    static SESSION: RefCell<Option<(PathBuf, String, File)>> = const { RefCell::new(None) };
+}
+
+/// Keeps other Quires from changing the index while `f` does. Waits for one
+/// that is, but not for one that hangs.
+fn locked<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
+    let file = File::options().create(true).append(true).open(dir.join("index.lock")).ok();
+    if let Some(file) = &file {
+        for _ in 0..100 {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+                _ => break,
+            }
+        }
+    }
+    f()
+}
+
+/// The name of this session's lock file in `dir`, made on first use (inside
+/// [`locked`]). `None` when the file system has no locks: then its snapshots
+/// are offered to everyone.
+fn session(dir: &Path) -> Option<String> {
+    SESSION.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some((d, name, _)) = &*s
+            && d == dir
+            && dir.join(name).is_file()
+        {
+            return Some(name.clone());
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+        let name = format!("session-{}-{}.lock", std::process::id(), now.as_nanos());
+        let path = dir.join(&name);
+        let file = File::options().create_new(true).write(true).open(&path).ok()?;
+        if file.try_lock().is_err() {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        *s = Some((dir.to_path_buf(), name.clone(), file));
+        Some(name)
+    })
+}
+
+/// Whether the Quire holding the lock file `name` is still running.
+fn is_running(dir: &Path, name: &str) -> bool {
+    if !name.starts_with("session-") || name.contains(['/', '\\']) {
+        return false;
+    }
+    let Ok(file) = File::options().write(true).open(dir.join(name)) else { return false };
+    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+/// The snapshots in `dir` that no running Quire has. They are this one's
+/// from now on, so another started meanwhile doesn't offer them too.
+fn claim(dir: &Path) -> Vec<Entry> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    locked(dir, || {
+        let mut index = read_index(dir);
+        let before = index.clone();
+        index.retain(|file, _| dir.join(file).is_file());
+        let mut mine = Vec::new();
+        for entry in index.values_mut() {
+            if !entry.session.as_ref().is_some_and(|s| is_running(dir, s)) {
+                entry.session = session(dir);
+                mine.push(entry.clone());
+            }
+        }
+        if index != before {
+            let _ = write_index(dir, &index);
+        }
+        for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.starts_with("session-") && name.ends_with(".lock") && !is_running(dir, &name) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+        mine
+    })
 }
 
 fn recovery_dir() -> Option<PathBuf> {
@@ -99,16 +189,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Loads recovery snapshots left by an earlier session and opens the
 /// restore prompt when there are any. Call once in the app's root component.
 pub fn init() {
-    let mut entries = Vec::new();
-    if let Some(dir) = recovery_dir() {
-        let mut index = read_index(&dir);
-        let before = index.len();
-        index.retain(|file, _| dir.join(file).is_file());
-        if index.len() != before {
-            let _ = write_index(&dir, &index);
-        }
-        entries = index.into_values().collect();
-    }
+    let entries = recovery_dir().map(|dir| claim(&dir)).unwrap_or_default();
     let open = signal(!entries.is_empty());
     let entries_signal = signal(entries);
     STATE.with(|s| *s.borrow_mut() = Some(State { open, entries: entries_signal }));
@@ -147,6 +228,10 @@ pub fn snapshot(ws: Workspace) -> Result<Value, String> {
 /// doesn't stop the others; the error names it once the rest are safe.
 fn snapshot_in(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    locked(dir, || snapshot_locked(dir, docs))
+}
+
+fn snapshot_locked(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
     let mut index = read_index(dir);
     let mut written = Vec::new();
     let mut errors = Vec::new();
@@ -174,6 +259,7 @@ fn snapshot_in(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
                 path: snap.path,
                 file: file.clone(),
                 encrypted: snap.encrypted,
+                session: session(dir),
             };
             index.insert(file.clone(), entry.clone());
             OWNED.with(|o| o.borrow_mut().insert(doc.id.0, file));
@@ -240,9 +326,11 @@ pub fn forget(id: DocId) {
     if OWNED.with(|o| !o.borrow().contains_key(&id.0)) {
         return;
     }
-    let mut index = read_index(&dir);
-    drop_owned(&dir, &mut index, id.0);
-    let _ = write_index(&dir, &index);
+    locked(&dir, || {
+        let mut index = read_index(&dir);
+        drop_owned(&dir, &mut index, id.0);
+        let _ = write_index(&dir, &index);
+    });
 }
 
 /// Snapshots currently offered by the recovery prompt.
@@ -345,12 +433,17 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
 /// Deletes `entries`' snapshots and takes them out of the index, leaving
 /// every other snapshot alone.
 fn remove_entries(dir: &Path, entries: &[Entry]) -> Result<(), String> {
-    let mut index = read_index(dir);
-    for entry in entries {
-        index.remove(&entry.file);
-        let _ = std::fs::remove_file(dir.join(&entry.file));
+    if entries.is_empty() {
+        return Ok(());
     }
-    write_index(dir, &index)
+    locked(dir, || {
+        let mut index = read_index(dir);
+        for entry in entries {
+            index.remove(&entry.file);
+            let _ = std::fs::remove_file(dir.join(&entry.file));
+        }
+        write_index(dir, &index)
+    })
 }
 
 /// Discards the offered recovery snapshots. Snapshots of documents open now
@@ -489,11 +582,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Another Quire's snapshots aren't offered while it runs; they are once
+    /// it is gone, and then only to one.
+    #[test]
+    fn a_running_quires_snapshots_are_left_alone() {
+        let dir = crate::files::private_temp_dir("test-recovery").unwrap();
+        let folder = dir.clone();
+        let (quit, wait) = std::sync::mpsc::channel::<()>();
+        let (ready, started) = std::sync::mpsc::channel::<()>();
+        // Sessions are per thread here, as they are per process outside tests.
+        let other = std::thread::spawn(move || {
+            snapshot_in(&folder, &[dirty_doc("other.pdf")]).unwrap();
+            ready.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        started.recv().unwrap();
+        assert!(claim(&dir).is_empty(), "still running");
+        let mine = dirty_doc("mine.pdf");
+        snapshot_in(&dir, &[mine]).unwrap();
+        assert_eq!(read_index(&dir).len(), 2, "both are listed, under different names");
+        quit.send(()).unwrap();
+        other.join().unwrap();
+        let folder = dir.clone();
+        let names = |entries: Vec<Entry>| entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(claim(&dir)), ["other.pdf"], "gone without cleaning up");
+        std::thread::spawn(move || assert!(claim(&folder).is_empty(), "already offered here"))
+            .join()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn discarding_old_snapshots_keeps_the_current_ones() {
         let dir = crate::files::private_temp_dir("test-recovery").unwrap();
-        let old =
-            Entry { id: 0, name: "old.pdf".into(), path: None, file: "old.pdf".into(), encrypted: false };
+        let old = Entry {
+            id: 0,
+            name: "old.pdf".into(),
+            path: None,
+            file: "old.pdf".into(),
+            encrypted: false,
+            session: None,
+        };
         std::fs::write(dir.join("old.pdf"), b"old").unwrap();
         write_index(&dir, &Index::from([(old.file.clone(), old.clone())])).unwrap();
         let doc = dirty_doc("now.pdf");

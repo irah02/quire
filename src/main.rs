@@ -164,6 +164,14 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         export::init();
         optimize::init();
         recovery::init();
+        cx.on_app_quit(|_| {
+            files::take_back_all();
+            async {}
+        })
+        .detach();
+        if !cfg!(test) {
+            std::thread::spawn(|| files::take_back_old(&std::env::temp_dir()));
+        }
         safety::init(cx);
         properties::init();
         properties::watch_active(ws);

@@ -19,7 +19,8 @@ use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde_json::{Value, json};
 
-use crate::doc::Doc;
+use crate::doc::{Doc, WorkerCopy};
+use crate::jobs::{self, CANCELLED, Outcome};
 use crate::pages;
 
 /// Cell and thumbnail geometry, in logical pixels.
@@ -30,6 +31,10 @@ const LABEL_H: f32 = 22.;
 const CELL_H: f32 = THUMB_H + LABEL_H;
 const GAP: f32 = 16.;
 const PAD: f32 = 24.;
+
+/// Pages of a document up to this size are copied at once, without a progress
+/// dialog flashing by. Small in tests, so they cover both ways.
+const INSTANT_COPY: usize = if cfg!(test) { 100_000 } else { 4_000_000 };
 
 /// Pages copied in Organize mode, ready to paste.
 #[derive(Clone)]
@@ -128,7 +133,10 @@ pub fn rotate(doc: Doc, degrees: i64) -> Result<Value, String> {
 
 /// Deletes the target pages, keeping at least one page in the document.
 pub fn delete(doc: Doc) -> Result<Value, String> {
-    let pages = targets(doc);
+    delete_pages(doc, targets(doc))
+}
+
+fn delete_pages(doc: Doc, pages: Vec<usize>) -> Result<Value, String> {
     let n = doc.page_count();
     if pages.is_empty() {
         return Err("The document has no pages".to_string());
@@ -299,12 +307,44 @@ pub fn copy_pages(doc: Doc, cut: bool) -> Result<Value, String> {
             return Err("A document must keep at least one page".to_string());
         }
     }
-    let bytes = crate::doc::with_session(|s| s.extract(doc.id, &pages)).map_err(|e| e.to_string())?;
+    let source = crate::doc::working_source(doc.id).ok_or("The document is no longer open")?.0;
+    if source.len() <= INSTANT_COPY {
+        let bytes = crate::doc::with_session(|s| s.extract(doc.id, &pages)).map_err(|e| e.to_string())?;
+        return copied(doc, &pages, bytes, cut);
+    }
+    // Copying from a large document takes long enough to notice.
+    let copy = WorkerCopy::of(doc.id)?;
+    let extracted = Arc::new(std::sync::Mutex::new(None));
+    let result = extracted.clone();
+    let wanted = pages.clone();
+    jobs::run(
+        if cut { "Cutting pages…" } else { "Copying pages…" },
+        move |ctx| {
+            let (session, id) = copy.open()?;
+            ctx.progress(0.5);
+            if ctx.cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            let bytes = session.extract(id, &wanted).map_err(|e| e.to_string())?;
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes);
+            Ok(Outcome { value: Value::Null, open: None, toast: None })
+        },
+        move |outcome| {
+            outcome?;
+            crate::doc::ensure_unchanged(doc.id, &source)?;
+            let bytes = extracted.lock().unwrap_or_else(|e| e.into_inner()).take();
+            copied(doc, &pages, bytes.ok_or("Nothing was copied")?, cut)
+        },
+    )
+}
+
+/// Keeps copied pages for pasting, and deletes them when they were cut.
+fn copied(doc: Doc, pages: &[usize], bytes: Arc<Vec<u8>>, cut: bool) -> Result<Value, String> {
     let count = pages.len();
     let name = doc.name.get_untracked();
     clip_store(PageClip { from: doc.id, name: name.clone(), bytes });
     if cut {
-        delete(doc)?;
+        delete_pages(doc, pages.to_vec())?;
     }
     let mut value = state_json(doc);
     if let Value::Object(map) = &mut value {

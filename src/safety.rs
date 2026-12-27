@@ -75,7 +75,12 @@ fn commit_typing(doc: Doc) -> bool {
 }
 
 fn commit_all_typing(ws: Workspace) -> bool {
-    ws.docs.get_untracked().into_iter().all(commit_typing)
+    let stuck = ws.docs.get_untracked().into_iter().find(|doc| !commit_typing(*doc));
+    if let Some(doc) = stuck {
+        // Show what the message is about.
+        ws.active.set(Some(doc.id));
+    }
+    stuck.is_none()
 }
 
 fn show_prompt(doc: Doc, pending: Pending) {

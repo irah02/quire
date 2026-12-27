@@ -234,10 +234,22 @@ impl Doc {
 
     /// Opens PDF bytes made in the app (combined, extracted) as a new,
     /// unsaved document.
-    pub fn open_new(name: String, bytes: Vec<u8>) -> Result<Doc, String> {
-        let id = with_session(|s| s.open_new(name.clone(), Arc::new(bytes)))
+    pub fn open_new(name: String, bytes: impl Into<Arc<Vec<u8>>>) -> Result<Doc, String> {
+        let id = with_session(|s| s.open_new(name.clone(), bytes.into()))
             .map_err(|e| format!("Couldn't open {name}: {e}"))?;
         Ok(Doc::track(id, name))
+    }
+
+    /// Shows a document made in the app that a background job has already
+    /// read, as [`open_new`](Self::open_new) does with its bytes.
+    pub fn open_prepared(name: String, prepared: pdfcraft_engine::PreparedDocument) -> Doc {
+        let id = with_session(|s| {
+            let id = s.commit_open(prepared);
+            // Unsaved, and without a file.
+            s.mark_recovered(id, None);
+            id
+        });
+        Doc::track(id, name)
     }
 
     /// Reopens a document written to crash recovery. It starts unsaved, and

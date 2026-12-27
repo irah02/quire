@@ -581,6 +581,103 @@ fn files_made_in_the_background_are_complete(cx: &mut TestAppContext) {
     assert_eq!(q.ws.doc().unwrap().page_count(), sum);
 }
 
+// ---- Nothing typed or waiting is lost -------------------------------------
+
+/// Fill & Sign text can't go on the page of a document that became read-only.
+/// It stays open until it can, or is dropped on purpose.
+#[gpui::test]
+fn text_that_cannot_be_placed_stays_open(cx: &mut TestAppContext) {
+    use crate::view::{Tool, tool};
+    let mut q = start(cx, "unplaceable");
+    let other = q.open("form.pdf");
+    let doc = q.open("field-guide.pdf");
+    let before = doc.annotations.get_untracked().len();
+    q.choose("sign.fill.text", Args::new()).unwrap();
+    let info = doc.pages.get_untracked()[0].clone();
+    q.cx.update(|_, _| crate::fillsign::page_clicked(doc, 0, &info, [80., 80.])).unwrap();
+    settle(q.cx);
+    ripplet::testing::type_text(q.cx, "Hi");
+    doc.read_only.set(Some("It is locked".into()));
+    settle(q.cx);
+    assert!(crate::fillsign::has_open_text(doc));
+
+    // Another tool can't take over, and quitting waits.
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert_eq!(tool(), Tool::FillSign);
+    assert!(crate::fillsign::has_open_text(doc));
+    // Another document can; the text waits in its own.
+    q.ws.active.set(Some(other.id));
+    settle(q.cx);
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert_eq!(tool(), Tool::Hand);
+    q.choose("file.quit", Args::new()).unwrap();
+    assert_eq!(q.ws.active.get_untracked(), Some(doc.id), "quitting shows what is unfinished");
+    settle(q.cx);
+    assert_eq!(tool(), Tool::FillSign);
+    assert!(crate::fillsign::has_open_text(doc));
+
+    // Once it can, it goes on the page.
+    doc.read_only.set(None);
+    settle(q.cx);
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert_eq!(tool(), Tool::Hand);
+    assert_eq!(doc.annotations.get_untracked().len(), before + 1);
+
+    // Letters PDF's standard fonts lack are kept, but show as ?: it says so.
+    q.choose("sign.fill.text", Args::new()).unwrap();
+    q.cx.update(|_, _| crate::fillsign::page_clicked(doc, 0, &info, [80., 200.])).unwrap();
+    settle(q.cx);
+    ripplet::testing::type_text(q.cx, "Hi 你好");
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert!(doc.annotations.get_untracked().iter().any(|a| a.contents.as_deref() == Some("Hi 你好")));
+    let said = untrack(ripplet::prelude::toast::current);
+    assert!(said.iter().any(|t| t.message.contains('你')), "it warns");
+}
+
+#[gpui::test]
+fn dismissing_the_password_prompt_drops_the_files_waiting(cx: &mut TestAppContext) {
+    let mut q = start(cx, "password-escape");
+    let encrypted = q.copy("encrypted.pdf");
+    let second = q.dir.join("second.pdf");
+    std::fs::copy(&encrypted, &second).unwrap();
+    let ws = q.ws;
+    let ask = |q: &mut Quire, paths: &[&Path]| {
+        for path in paths {
+            q.cx.update(|_, _| crate::security::open_path(ws, path));
+        }
+        settle(q.cx);
+        assert!(ripplet::testing::exists(q.cx, "password-cancel"), "it asks");
+    };
+    ask(&mut q, &[&encrypted, &second]);
+    press(q.cx, "escape");
+    assert!(!ripplet::testing::exists(q.cx, "password-cancel"));
+    // The next prompt is for the file just opened, and the only one.
+    ask(&mut q, &[&second]);
+    assert_eq!(crate::security::prompt_path(), second);
+    click(q.cx, "password-cancel");
+    assert!(!ripplet::testing::exists(q.cx, "password-cancel"));
+}
+
+#[gpui::test]
+fn large_pages_are_copied_and_cut_in_the_background(cx: &mut TestAppContext) {
+    let mut q = start(cx, "organize-copy");
+    let doc = q.open("field-guide.pdf");
+    let pages = doc.page_count();
+    doc.organize.set(true);
+    doc.selected.set([1].into());
+    settle(q.cx);
+    let started = q.choose("page.cut", Args::new()).unwrap();
+    assert_eq!(started["started"], true, "a job with progress and Cancel");
+    assert_eq!(doc.page_count(), pages - 1);
+    q.choose("page.paste", Args::new()).unwrap();
+    assert_eq!(doc.page_count(), pages);
+    // A small document needs no dialog.
+    let form = q.open("form.pdf");
+    form.organize.set(true);
+    settle(q.cx);
+    assert_eq!(q.choose("page.copy", Args::new()).unwrap()["copied"], 1);
+}
+
 // ---- Every command --------------------------------------------------------
 
 /// Chooses every command as a user would, on `sample`, drawing the app after

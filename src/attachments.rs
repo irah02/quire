@@ -269,9 +269,11 @@ pub fn start_open(ws: Workspace, doc: Doc, index: usize) -> Result<Value, String
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.75);
-            let path = crate::files::private_temp_dir("attachment")?.join(file_name);
-            std::fs::write(&path, &data).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
-            open_in_default(&path)?;
+            let path = crate::files::lend(&file_name, &data)?;
+            if let Err(e) = open_in_default(&path) {
+                crate::files::take_back(&path);
+                return Err(e);
+            }
             ctx.progress(1.0);
             Ok(Outcome {
                 value: json!({

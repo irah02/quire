@@ -162,6 +162,7 @@ pub fn remove_recent(index: i64) -> CommandResult {
             list.remove(index);
         }
     });
+    crate::reading::forget(&removed.path);
     Ok(json!({
         "removed": removed.name,
         "path": removed.path,
@@ -173,6 +174,7 @@ pub fn remove_recent(index: i64) -> CommandResult {
 pub fn clear_recent() -> CommandResult {
     let cleared = recent_untracked().len();
     state().recent.set(Vec::new());
+    crate::reading::clear();
     Ok(json!({ "cleared": cleared }))
 }
 

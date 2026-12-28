@@ -729,3 +729,100 @@ fn every_command_on_a_commented_document(cx: &mut TestAppContext) {
 fn every_command_on_a_restricted_document(cx: &mut TestAppContext) {
     choose_everything(cx, Some("restricted.pdf"));
 }
+
+// ---- Links ----------------------------------------------------------------
+
+/// Where a point of a page (from its top left, in points) is in the window.
+fn on_page(q: &mut Quire, doc: Doc, page: usize, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let view = q.cx.debug_bounds("page-view").unwrap();
+    let l = crate::viewer::layout(doc).unwrap();
+    let (sx, sy) = doc.scroll.get_untracked();
+    let r = l.rects[page];
+    let at = (r[0] + x * l.zoom - sx, r[1] + y * l.zoom - sy);
+    gpui::point(view.origin.x + px(at.0), view.origin.y + px(at.1))
+}
+
+#[gpui::test]
+fn clicking_a_link_goes_there_and_previous_view_comes_back(cx: &mut TestAppContext) {
+    let mut q = start(cx, "links");
+    let doc = q.open("field-guide.pdf");
+    q.run("edit.link", json!({ "page": 1, "rect": [100, 60, 200, 80], "to_page": 3 }));
+    q.run("edit.link", json!({ "page": 1, "rect": [100, 100, 200, 120], "url": "https://example.com/a" }));
+    q.run("edit.link", json!({ "page": 1, "rect": [100, 140, 200, 160], "url": "file:///etc/passwd" }));
+    q.run("view.select-tool", json!({}));
+    let listed = q.run("view.follow_link", json!({ "page": 1 }));
+    assert_eq!(listed["links"][0]["to_page"], 3, "{listed}");
+    assert_eq!(listed["links"][1]["url"], "https://example.com/a");
+    assert!(listed["links"][2]["unavailable"].is_string(), "never opens files: {listed}");
+
+    // Scrolled a little, to see that it is remembered.
+    doc.scroll.update(|s| s.1 += 20.);
+    settle(q.cx);
+    let before = doc.scroll.get_untracked();
+    let link = on_page(&mut q, doc, 0, 150., 70.);
+
+    // Resting on it shows the page, and leaving hides that.
+    q.cx.simulate_mouse_move(link, None, gpui::Modifiers::default());
+    assert!(!ripplet::testing::exists(q.cx, "link-preview"), "not at once");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "link-preview"));
+    assert_eq!(doc.scroll.get_untracked(), before, "looking doesn't move the view");
+    let beside = on_page(&mut q, doc, 0, 20., 70.);
+    q.cx.simulate_mouse_move(beside, None, gpui::Modifiers::default());
+    settle(q.cx);
+    assert!(!ripplet::testing::exists(q.cx, "link-preview"));
+
+    q.cx.simulate_click(link, gpui::Modifiers::default());
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 2);
+    q.run("view.previous_view", json!({}));
+    assert_eq!((doc.current.get_untracked(), doc.scroll.get_untracked()), (0, before));
+
+    // Dragging from a link selects text instead.
+    let to = on_page(&mut q, doc, 0, 190., 200.);
+    q.cx.simulate_mouse_down(link, gpui::MouseButton::Left, gpui::Modifiers::default());
+    q.cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    q.cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 0);
+}
+
+// ---- Continue where you left off -------------------------------------------
+
+#[gpui::test]
+fn a_file_opens_where_it_was_left(cx: &mut TestAppContext) {
+    let mut q = start(cx, "resume");
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap();
+    let last = doc.page_count() - 1;
+    assert!(last >= 2);
+    crate::viewer::zoom_to(doc, 1.5, None);
+    crate::viewer::show_place(doc, last - 1, Some(100.));
+    settle(q.cx);
+    let left = (crate::viewer::place(doc).unwrap(), doc.zoom.get_untracked());
+    q.run("file.close", json!({}));
+
+    let reopen = |q: &mut Quire| {
+        q.run("file.open", json!({ "path": path }));
+        q.ws.doc().unwrap()
+    };
+    let doc = reopen(&mut q);
+    let now = (crate::viewer::place(doc).unwrap(), doc.zoom.get_untracked());
+    assert!(now.0.0 == left.0.0 && (now.0.1 - left.0.1).abs() < 0.01 && now.1 == left.1, "{now:?} {left:?}");
+
+    // Also noted while reading, in case the app is killed.
+    crate::viewer::show_page(doc, 1);
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    settle(q.cx);
+    doc.path.set(None); // Closing now notes nothing.
+    q.ws.close(doc.id);
+    let doc = reopen(&mut q);
+    assert_eq!(crate::viewer::place(doc).unwrap().0, 1);
+
+    // Clearing the recent files forgets it.
+    q.ws.close(doc.id);
+    q.cx.update(|_, _| crate::home::clear_recent()).unwrap();
+    let doc = reopen(&mut q);
+    assert_eq!((doc.current.get_untracked(), doc.scroll.get_untracked().1), (0, 0.));
+}

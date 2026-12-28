@@ -918,6 +918,7 @@ impl Workspace {
             return Ok(doc);
         }
         let doc = Doc::open_with_password(path, password)?;
+        crate::reading::resume(doc, path);
         self.add(doc);
         crate::home::record_opened(
             path,
@@ -932,6 +933,7 @@ impl Workspace {
         let docs = self.docs.get_untracked();
         let Some(i) = docs.iter().position(|d| d.id == id) else { return };
         let doc = docs[i];
+        crate::reading::note(doc);
         if let Some(path) = doc.path.get_untracked() {
             crate::files::remember_closed(path);
         }

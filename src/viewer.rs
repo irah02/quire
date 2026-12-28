@@ -532,19 +532,26 @@ fn with_layout<R>(id: DocId, f: impl FnOnce(&Layout) -> R) -> Option<R> {
 
 /// Scrolls so `page` is at the top of the view.
 pub fn show_page(doc: Doc, page: usize) {
+    show_place(doc, page, None);
+}
+
+/// Scrolls so the place `top` points down `page` (as displayed) is near the
+/// top of the view; `None`, or a view that flips pages: the page's top.
+pub fn show_place(doc: Doc, page: usize, top: Option<f32>) {
     match layout(doc) {
         Some(l) => {
-            let target = l.scroll_to(page);
             let page = page.min(l.rects.len().saturating_sub(1));
-            if !RESTORING.with(|r| r.get()) {
-                let empty = HISTORY.with(|h| h.borrow().get(&doc.id).is_none_or(|v| v.spots.is_empty()));
-                if empty {
-                    let prev = doc.current.get_untracked().min(l.rects.len().saturating_sub(1));
-                    record_spot(
-                        doc,
-                        ViewSpot { page: prev, scroll: doc.scroll.get_untracked(), zoom: l.zoom },
-                    );
+            let target = match (top, l.rects.get(page)) {
+                (Some(top), Some(rect)) if l.continuous && l.rotation == 0 => {
+                    (rect[1] + top * l.zoom - PAD).clamp(0., l.max_scroll().1)
                 }
+                _ => l.scroll_to(page),
+            };
+            if !RESTORING.with(|r| r.get()) {
+                // Where the reader is now, which scrolling may have changed
+                // since the last jump: Previous View comes back here.
+                let prev = doc.current.get_untracked().min(l.rects.len().saturating_sub(1));
+                record_spot(doc, ViewSpot { page: prev, scroll: doc.scroll.get_untracked(), zoom: l.zoom });
             }
             doc.scroll.update(|s| s.1 = target);
             doc.current.set(page);
@@ -557,6 +564,31 @@ pub fn show_page(doc: Doc, page: usize) {
         }
         None => doc.go_to.set(Some(page)),
     }
+}
+
+thread_local! {
+    /// How far down its `go_to` page a document just opened should start.
+    static OPEN_AT: RefCell<HashMap<DocId, (usize, f32)>> = RefCell::new(HashMap::new());
+}
+
+/// Shows a document that hasn't been laid out yet from `down` (a share of the
+/// page's height) on `page`.
+pub fn open_at(doc: Doc, page: usize, down: f32) {
+    OPEN_AT.with(|o| o.borrow_mut().insert(doc.id, (page, down)));
+    doc.go_to.set(Some(page));
+}
+
+/// The page at the top of the view and how far down it that is, as a share of
+/// its height; `None` before the document has been shown.
+pub fn place(doc: Doc) -> Option<(usize, f32)> {
+    let l = layout(doc)?;
+    if !l.continuous || l.rects.is_empty() {
+        return Some((doc.current.get_untracked(), 0.));
+    }
+    let y = doc.scroll.with_untracked(|s| s.1);
+    let page = l.rects.partition_point(|r| r[1] + r[3] < y).min(l.rects.len() - 1);
+    let r = l.rects[page];
+    Some((page, ((y - r[1]) / r[3].max(1.)).min(1.)))
 }
 
 /// Records `spot` in a document's view history, dropping anything after the
@@ -624,6 +656,9 @@ pub fn history_step(doc: Doc, forward: bool) -> serde_json::Value {
 
 /// Drops a closed document's layout and view history.
 pub fn forget(id: DocId) {
+    OPEN_AT.with(|o| {
+        o.borrow_mut().remove(&id);
+    });
     LAYOUTS.with(|l| {
         l.borrow_mut().remove(&id);
     });
@@ -974,7 +1009,13 @@ fn render(
             untrack(|| doc.scroll.set((sx, sy)));
         }
         if let Some(page) = doc.go_to.get() {
-            sy = layout.scroll_to(page);
+            let at = OPEN_AT.with(|o| o.borrow_mut().remove(&doc.id));
+            sy = match (at, layout.rects.get(page)) {
+                (Some((for_page, down)), Some(r)) if for_page == page && layout.continuous => {
+                    r[1] + down * r[3]
+                }
+                _ => layout.scroll_to(page),
+            };
             untrack(|| {
                 doc.go_to.set(None);
                 doc.scroll.set((sx, sy));
@@ -1019,6 +1060,12 @@ fn render(
         let pan = tool_now == view::Tool::Hand || space.get_untracked();
         match e.phase {
             DragPhase::Start => {
+                let plain = e.click_count < 2 && !e.modifiers.modified() && !space.get_untracked();
+                if plain && matches!(tool_now, view::Tool::Select | view::Tool::Hand) {
+                    crate::links::pressed(doc, &l, &doc.pages.get_untracked(), content_pos);
+                } else {
+                    crate::links::unpress();
+                }
                 if pan {
                     set_drag_mode(DragMode::Pan);
                     panning.set(true);
@@ -1466,6 +1513,7 @@ fn render(
                 if panning.get_untracked() {
                     panning.set(false);
                 }
+                crate::links::released(doc, &l, content_pos);
                 window.refresh();
             }
             _ => {}
@@ -1474,6 +1522,7 @@ fn render(
 
     let on_scroll = move |e: &ScrollEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
         let Some(l) = layout_of(id) else { return };
+        crate::links::pointer_moved(doc, &l, None);
         let delta = e.delta.pixel_delta(px(16.));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
         if e.modifiers.platform || e.modifiers.control {
@@ -1511,6 +1560,13 @@ fn render(
             crate::home::open_dropped(paths.paths());
         })
         .on_mouse_move(move |e: &ripplet::gpui::MouseMoveEvent, window, _| {
+            if let Some(l) = layout_of(id) {
+                let (ox, oy) = ORIGIN.with(|o| *o.borrow());
+                let (sx, sy) = doc.scroll.get_untracked();
+                let at = (f32::from(e.position.x) - ox + sx, f32::from(e.position.y) - oy + sy);
+                let looking = matches!(view::state().tool.get_untracked(), Tool::Select | Tool::Hand);
+                crate::links::pointer_moved(doc, &l, (looking && e.pressed_button.is_none()).then_some(at));
+            }
             if view::state().tool.get_untracked() == Tool::Measure {
                 let (ox, oy) = ORIGIN.with(|o| *o.borrow());
                 let (sx, sy) = doc.scroll.get_untracked();
@@ -1736,6 +1792,7 @@ fn render(
         .child(crate::edit_text::overlay(doc, &layout, (sx, sy)))
         .child(crate::find::bar(doc))
         .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
+        .child(crate::links::overlay(doc, &layout, (sx, sy)))
         .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::strip()));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
@@ -1793,6 +1850,14 @@ fn update_cursor(
         || mx > origin.0 + f32::from(bounds.size.width)
         || my > origin.1 + f32::from(bounds.size.height)
     {
+        return;
+    }
+    let on_link = matches!(tool, view::Tool::Select | view::Tool::Hand)
+        && !space_down
+        && !panning
+        && crate::links::clickable(doc, layout, pages, (mx - origin.0 + scroll.0, my - origin.1 + scroll.1));
+    if on_link {
+        set(CursorStyle::PointingHand);
         return;
     }
     if tool == view::Tool::Hand || space_down || panning {

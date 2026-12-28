@@ -1738,6 +1738,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     // ---- Page decoration, content tools, snapshot/column select, search ----
     crate::marks::register_commands(ws);
     crate::content::register_commands(ws);
+    crate::links::register_commands(ws);
     crate::snapshot::register_commands(ws);
     crate::search::register_commands(ws);
     layers::register_commands(ws);

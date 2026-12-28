@@ -37,6 +37,7 @@ mod help;
 mod home;
 mod jobs;
 mod layers;
+mod links;
 mod marks;
 mod measure;
 mod menubar;
@@ -49,6 +50,7 @@ mod prepress;
 mod print;
 mod properties;
 mod quickbar;
+mod reading;
 mod recovery;
 mod redact;
 mod safety;
@@ -156,6 +158,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         ocr::init(ws);
         ocr::watch_active(ws);
         content::init();
+        reading::init(ws);
+        links::init();
         content::watch_active(ws);
         snapshot::init();
         snapshot::watch_active(ws);
@@ -164,8 +168,11 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         export::init();
         optimize::init();
         recovery::init();
-        cx.on_app_quit(|_| {
+        cx.on_app_quit(move |_| {
             files::take_back_all();
+            // Saved state may already have been written: write it again.
+            reading::note_all(ws);
+            ripplet::persist::flush();
             async {}
         })
         .detach();

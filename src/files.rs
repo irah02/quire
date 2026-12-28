@@ -228,6 +228,29 @@ pub fn reopen_closed(ws: Workspace) -> Result<Value, String> {
 // Reveal in file manager
 // ===========================================================================
 
+/// Opens a web or mail address with the system's default app for it. Check an
+/// address from a document first (`pdfcraft_engine::links::document_url`).
+pub fn open_address(address: &str) -> Result<(), String> {
+    crate::outside_the_app()?;
+    let (program, args): (_, &[&str]) = if cfg!(target_os = "windows") {
+        // No shell, which would read `&` in an address as a command's end.
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .arg(address)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't open {address}: {e}"))
+}
+
 /// Opens the folder containing `path` in the platform's file manager.
 pub fn reveal(path: &Path) -> Result<Value, String> {
     let folder = if path.is_dir() {

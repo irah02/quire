@@ -241,7 +241,7 @@ fn page_words(text: &pdfcraft_render::PageText, info: &pdfcraft_render::PageInfo
         .collect()
 }
 
-fn extract_words(
+pub fn extract_words(
     ctx: &jobs::JobCtx,
     bytes: &Arc<Vec<u8>>,
     password: Option<&str>,

@@ -350,6 +350,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                     ],
                 ),
                 Cmd("doc.compare"),
+                Cmd("comment.carry_over"),
                 Sep,
                 Cmd("view.organize"),
                 Cmd("file.combine"),

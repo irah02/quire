@@ -729,6 +729,12 @@ impl WorkerCopy {
         .ok_or_else(|| "The document is no longer open".to_string())
     }
 
+    /// A file that isn't open.
+    pub fn of_file(path: &Path) -> Result<WorkerCopy, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        Ok(WorkerCopy { bytes: Arc::new(bytes), password: None, layers: Vec::new(), trusted: Vec::new() })
+    }
+
     /// Opens the copy. Slow for a large document: call it off the UI thread.
     pub fn open(self) -> Result<(Session, DocId), String> {
         let mut session = Session::new();
@@ -895,6 +901,13 @@ impl Workspace {
         self.active.set(Some(doc.id));
     }
 
+    /// The document this file is open as.
+    pub fn opened(&self, path: &Path) -> Option<Doc> {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let same = |p: PathBuf| p.canonicalize().unwrap_or(p) == canonical;
+        self.docs.with_untracked(|d| d.iter().find(|d| d.path.get_untracked().is_some_and(same)).copied())
+    }
+
     /// Opens a file, or shows it if it's already open.
     pub fn open_path(&self, path: &Path) -> Result<Doc, String> {
         self.open_path_with_password(path, None).map_err(|e| e.message(path))
@@ -903,12 +916,7 @@ impl Workspace {
     /// Opens a file (with an optional password), or shows it if it's already
     /// open. Password failures stay distinguishable for the password prompt.
     pub fn open_path_with_password(&self, path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(doc) = self.docs.with_untracked(|d| {
-            d.iter()
-                .find(|d| d.path.get_untracked().is_some_and(|p| p.canonicalize().unwrap_or(p) == canonical))
-                .copied()
-        }) {
+        if let Some(doc) = self.opened(path) {
             self.active.set(Some(doc.id));
             crate::home::record_opened(
                 path,

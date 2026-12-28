@@ -328,24 +328,8 @@ pub fn moved(xfdf: &str, spot: &Spot) -> String {
             (Put::Shift(by), true) => out.push_str(&shifted(text, *by)),
             _ => out.push_str(text),
         }
-        // An attribute's value may hold a '>'.
-        let mut quote = None;
-        let end = tag_on
-            .char_indices()
-            .find(|(_, c)| match (quote, *c) {
-                (Some(q), c) if c == q => {
-                    quote = None;
-                    false
-                }
-                (None, '"' | '\'') => {
-                    quote = Some(*c);
-                    false
-                }
-                (None, '>') => true,
-                _ => false,
-            })
-            .map_or(tag_on.len(), |(i, _)| i + 1);
-        let (tag, after) = tag_on.split_at(end);
+        let tag = start_tag(tag_on);
+        let after = &tag_on[tag.len()..];
         let name = tag[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
         points = matches!(name, "vertices" | "gesture");
         let comment = attribute(tag, "page").is_some();
@@ -355,6 +339,42 @@ pub fn moved(xfdf: &str, spot: &Spot) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The copied comment under this name, if it has none of its own.
+pub fn named(xfdf: &str, name: &str) -> String {
+    let Some(at) = xfdf.find("<annots>").map(|i| i + "<annots>".len()) else { return xfdf.to_owned() };
+    let Some(tag) = xfdf[at..].find('<').map(|i| at + i) else { return xfdf.to_owned() };
+    let whole = start_tag(&xfdf[tag..]);
+    match attribute(whole, "page") {
+        Some(page) if attribute(whole, "name").is_none() => {
+            // Before ` page="`.
+            let at = tag + page.start - " page=\"".len();
+            format!("{} name=\"{name}\"{}", &xfdf[..at], &xfdf[at..])
+        }
+        _ => xfdf.to_owned(),
+    }
+}
+
+/// The start tag `text` begins with. An attribute's value may hold a '>'.
+fn start_tag(text: &str) -> &str {
+    let mut quote = None;
+    let end = text
+        .char_indices()
+        .find(|(_, c)| match (quote, *c) {
+            (Some(q), c) if c == q => {
+                quote = None;
+                false
+            }
+            (None, '"' | '\'') => {
+                quote = Some(*c);
+                false
+            }
+            (None, '>') => true,
+            _ => false,
+        })
+        .map_or(text.len(), |(i, _)| i + 1);
+    &text[..end]
 }
 
 /// Where the value of `name` is in a start tag.
@@ -452,6 +472,17 @@ mod tests {
 
     const TEXT: &str = "The quick brown fox jumps over the lazy dog while seven grey wolves watch from \
         the old stone bridge and a tired farmer counts his sheep before the storm arrives";
+
+    #[test]
+    fn only_a_nameless_comment_gets_a_name() {
+        let file = |tag: &str| format!("<xfdf><annots>\n{tag}</text>\n</annots></xfdf>");
+        assert_eq!(
+            named(&file("<text title=\"a > b\" page=\"0\">"), "n"),
+            file("<text title=\"a > b\" name=\"n\" page=\"0\">")
+        );
+        let has = file("<text page=\"0\" name=\"own\">");
+        assert_eq!(named(&has, "n"), has);
+    }
 
     #[test]
     fn words_added_before_push_a_highlight_along() {

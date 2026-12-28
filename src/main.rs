@@ -21,8 +21,8 @@ mod app_tests;
 mod attachments;
 mod bench;
 mod bookmarks;
-#[allow(dead_code)] // Until its command exists.
 mod carry;
+mod carry_dialog;
 mod commands;
 mod compare;
 mod content;
@@ -157,6 +157,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         marks::init(ws);
         measure::init_with_workspace(ws);
         compare::init(ws);
+        carry_dialog::init();
         ocr::init(ws);
         ocr::watch_active(ws);
         content::init();
@@ -294,6 +295,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(jobs::dialog())
                 .child(measure::dialog())
                 .child(compare::dialogs())
+                .child(carry_dialog::dialog())
                 .child(ocr::dialogs())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())

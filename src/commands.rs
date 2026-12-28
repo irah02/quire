@@ -1745,6 +1745,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     attachments::register_commands(ws);
     measure::register_commands(ws);
     compare::register_commands(ws);
+    crate::carry_dialog::register_commands(ws);
     ocr::register_commands(ws);
     crate::a11y::register_commands(ws, side);
     crate::prepress::register_commands(ws);

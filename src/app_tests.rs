@@ -788,6 +788,81 @@ fn clicking_a_link_goes_there_and_previous_view_comes_back(cx: &mut TestAppConte
     assert_eq!(doc.current.get_untracked(), 0);
 }
 
+// ---- Carry over comments ---------------------------------------------------
+
+/// The older version with two highlights: on words that stay, and on "March.",
+/// which the newer one replaced.
+fn commented_old(q: &mut Quire) -> PathBuf {
+    let old = q.open("compare-old.pdf");
+    for (x0, x1, text) in [(268.6, 393.1, "When?"), (420.6, 469.5, "Really?")] {
+        let quad = [x0, 186.5, x1, 186.5, x0, 204.4, x1, 204.4];
+        q.run("annot.add", json!({ "type": "highlight", "page": 1, "quads": [quad], "text": text }));
+    }
+    old.path.get_untracked().unwrap()
+}
+
+fn said(doc: Doc) -> Vec<String> {
+    let mut all: Vec<String> = doc
+        .annotations
+        .with_untracked(|l| l.iter().filter(|a| a.is_comment()).filter_map(|a| a.contents.clone()).collect());
+    all.sort();
+    all
+}
+
+#[gpui::test]
+fn comments_carry_over_to_the_same_words_and_unsure_ones_are_listed(cx: &mut TestAppContext) {
+    let mut q = start(cx, "carry");
+    // Not saved: an open document counts as it is now.
+    let old = commented_old(&mut q);
+    let doc = q.open("compare-new.pdf");
+    let same = q.try_run("comment.carry_over", json!({ "path": doc.path.get_untracked().unwrap() }));
+    assert!(same.unwrap_err().contains("older version"));
+
+    let reply = q.run("comment.carry_over", json!({ "path": old }));
+    assert_eq!(reply["carried"], 1, "{reply}");
+    assert_eq!(reply["unsure"][0]["contents"], "Really?", "{reply}");
+    assert_eq!(reply["unsure"][0]["old_page"], 1);
+    assert!(!reply["unsure"][0]["reason"].as_str().unwrap().is_empty());
+    assert_eq!(said(doc), ["When?"]);
+    // On "launch is planned", which starts 8 points further right here.
+    let x = doc.annotations.with_untracked(|l| l[0].quads[0][0]);
+    assert!((x - 276.6).abs() < 1., "{x}");
+
+    let again = q.run("comment.carry_over", json!({ "path": old }));
+    assert_eq!((&again["carried"], &again["already_there"]), (&json!(0), &json!(1)), "{again}");
+    assert_eq!(said(doc), ["When?"]);
+
+    // One step to undo.
+    q.run("edit.undo", json!({}));
+    assert!(said(doc).is_empty());
+    let all = q.run("comment.carry_over", json!({ "path": old, "place_unsure": true }));
+    assert_eq!(all["carried"], 2, "{all}");
+    q.run("edit.undo", json!({}));
+    assert!(said(doc).is_empty());
+}
+
+#[gpui::test]
+fn an_unsure_comment_is_placed_from_the_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut q = start(cx, "carry-list");
+    let old = commented_old(&mut q);
+    let doc = q.open("compare-new.pdf");
+    let args = Args::new().with("path", old.display().to_string());
+    q.choose("comment.carry_over", args).unwrap();
+    for _ in 0..500 {
+        if ripplet::testing::exists(q.cx, "carry-place-0") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(q.cx);
+    }
+    assert_eq!(said(doc), ["When?"], "the sure one is there");
+    click(q.cx, "carry-place-0");
+    settle(q.cx);
+    assert_eq!(said(doc), ["Really?", "When?"]);
+    assert!(!ripplet::testing::exists(q.cx, "carry-close"), "nothing left to place");
+}
+
 // ---- Continue where you left off -------------------------------------------
 
 #[gpui::test]

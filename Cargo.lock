@@ -3280,6 +3280,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -3508,6 +3509,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -3526,6 +3528,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",
@@ -6744,7 +6747,7 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "craft-atomic",
  "embed-resource",
@@ -7227,13 +7230,14 @@ dependencies = [
 
 [[package]]
 name = "ripplet"
-version = "2.1.0"
+version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce3a517f1cbbb4331006f9b0840c36d5f8ff367fac4966e3dd4788cbb1ef98b3"
+checksum = "35f6ad4048e83863afb3a8e06e2dc70d40537d32ad05a6ea912d665949e67001"
 dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "gpui_platform_apple",
  "image",
  "ripplet-macros",
  "ripplet-reactive",
@@ -7244,9 +7248,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet-macros"
-version = "2.1.0"
+version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a8d627ecad5beef79d8cd3cea404a1d51b8e23a08301ad033fe6c331fb57ce2"
+checksum = "68701c1532e015d538b7924901705b0e8dfbd59f0ceffac2b0dd909dd64ecb2a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7255,9 +7259,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet-reactive"
-version = "2.1.0"
+version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4532b787af145f882a537e7cf1ea3f5ace7557d4b26f831df6e3be58ff907cae"
+checksum = "07803d798836988bff81ecf6748a29d59f6ebd05d77630e86f0e1d9fe0260ab7"
 
 [[package]]
 name = "roxmltree"

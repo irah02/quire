@@ -21,6 +21,8 @@ mod app_tests;
 mod attachments;
 mod bench;
 mod bookmarks;
+#[allow(dead_code)] // Until its command exists.
+mod carry;
 mod commands;
 mod compare;
 mod content;

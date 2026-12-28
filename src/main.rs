@@ -218,7 +218,10 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         help::init();
         find::bind_keys(cx);
         commands::register(ws, side);
+        // `--two-paged` wins over the layouts these files had.
+        reading::keep_layout(two_paged);
         commands::open_paths(ws, files.iter().cloned());
+        reading::keep_layout(false);
         menubar::install(cx, ws);
         recovery::start_autosave(ws);
         window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));

@@ -171,14 +171,36 @@ pub fn place(mark: &Mark, old: &[Word], new: &[Word], pairs: &[Option<usize>]) -
     if mark.quads.is_empty() { place_near(mark, old, new, pairs) } else { place_on(mark, old, new, pairs) }
 }
 
-/// A highlight and its like: it belongs on the same words.
-fn place_on(mark: &Mark, old: &[Word], new: &[Word], pairs: &[Option<usize>]) -> Found {
+/// The words a highlight or its like is on, to show what it was about.
+pub fn marked_words(mark: &Mark, old: &[Word]) -> String {
+    let words: Vec<&str> = words_on(mark, old).into_iter().map(|i| old[i].text.as_str()).collect();
+    words.join(" ")
+}
+
+/// The box a comment at `rect` covers once it is at `spot`.
+pub fn box_at(spot: &Spot, rect: [f64; 4]) -> [f64; 4] {
+    match &spot.put {
+        Put::Shift([x, y]) => [rect[0] + x, rect[1] + y, rect[2] + x, rect[3] + y],
+        Put::Quads(quads) => quads
+            .iter()
+            .map(|q| bounds(&q.map(|v| v as f32)))
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+            .unwrap_or(rect),
+    }
+}
+
+fn words_on(mark: &Mark, old: &[Word]) -> Vec<usize> {
     let boxes: Vec<[f64; 4]> = mark.quads.iter().map(bounds).collect();
     let on = |w: &Word| {
         let [x, y] = centre(&w.rect);
         w.page == mark.page && boxes.iter().any(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
     };
-    let marked: Vec<usize> = (0..old.len()).filter(|i| on(&old[*i])).collect();
+    (0..old.len()).filter(|i| on(&old[*i])).collect()
+}
+
+/// A highlight and its like: it belongs on the same words.
+fn place_on(mark: &Mark, old: &[Word], new: &[Word], pairs: &[Option<usize>]) -> Found {
+    let marked = words_on(mark, old);
     let (Some(&first), Some(&last)) = (marked.first(), marked.last()) else {
         return match place_near(mark, old, new, pairs) {
             Found::Sure(spot) | Found::Unsure(Some(spot), _) => {

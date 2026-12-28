@@ -704,8 +704,12 @@ pub fn working_source(id: DocId) -> Option<(Arc<Vec<u8>>, Option<String>)> {
     })
 }
 
+/// What [`WorkerCopy::open`] says when the password is missing or wrong.
+pub const NEEDS_PASSWORD: &str = "This file needs its password";
+
 /// A document as it is now, to open again in a worker thread's own session:
 /// its working bytes and what the session adds to how it prints.
+#[derive(Clone)]
 pub struct WorkerCopy {
     bytes: Arc<Vec<u8>>,
     password: Option<String>,
@@ -730,9 +734,9 @@ impl WorkerCopy {
     }
 
     /// A file that isn't open.
-    pub fn of_file(path: &Path) -> Result<WorkerCopy, String> {
+    pub fn of_file(path: &Path, password: Option<String>) -> Result<WorkerCopy, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        Ok(WorkerCopy { bytes: Arc::new(bytes), password: None, layers: Vec::new(), trusted: Vec::new() })
+        Ok(WorkerCopy { bytes: Arc::new(bytes), password, layers: Vec::new(), trusted: Vec::new() })
     }
 
     /// Opens the copy. Slow for a large document: call it off the UI thread.
@@ -743,7 +747,10 @@ impl WorkerCopy {
         }
         let id = session
             .open("document.pdf".to_string(), None, self.bytes, self.password.as_deref())
-            .map_err(|e| format!("Couldn't read the document: {e}"))?;
+            .map_err(|e| match e {
+                OpenError::NeedsPassword | OpenError::WrongPassword => NEEDS_PASSWORD.to_string(),
+                e => format!("Couldn't read the document: {e}"),
+            })?;
         for (layer, visible) in self.layers.into_iter().enumerate() {
             session.set_layer_visible(id, layer, visible);
         }

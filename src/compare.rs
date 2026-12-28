@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pdfcraft_compare::{
     Change, Comparison, Kind, Side, Word, compare as compare_words, report as compare_report,
@@ -249,8 +250,6 @@ pub fn extract_words(
     selected: &[usize],
     progress: (f32, f32),
 ) -> Result<Vec<Word>, String> {
-    let config = RenderConfig { password: password.map(Arc::from), ..Default::default() };
-    let mut renderer = PageRenderer::new(bytes.clone(), config);
     let pages: Vec<usize> = if selected.is_empty() {
         (0..infos.len()).collect()
     } else {
@@ -259,26 +258,62 @@ pub fn extract_words(
         pages.dedup();
         pages
     };
-    let total = pages.len().max(1) as f32;
-    let mut out = Vec::new();
-    for (index, page) in pages.iter().copied().enumerate() {
-        if ctx.cancelled() {
-            return Err(CANCELLED.to_string());
+    // Reading a page's words takes a few milliseconds, which adds up in a long
+    // document: several threads, each with its own reader, share the work.
+    let chunks: Vec<&[usize]> = pages.chunks(16).collect();
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let stop = AtomicBool::new(false);
+    let parts = Mutex::new(Vec::with_capacity(chunks.len()));
+    let read = || {
+        let config = RenderConfig { password: password.map(Arc::from), ..Default::default() };
+        let mut renderer = PageRenderer::new(bytes.clone(), config);
+        while let Some((index, chunk)) = {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            chunks.get(index).map(|c| (index, *c))
+        } {
+            let mut words = Vec::new();
+            for &page in chunk {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let rendered = renderer.render(RenderRequest {
+                    page,
+                    kind: pdfcraft_render::RequestKind::Text,
+                    scale: 1.0,
+                    ..Default::default()
+                });
+                if let Some(text) = rendered.text {
+                    words.extend(page_words(&text, &infos[page], page));
+                }
+                done.fetch_add(1, Ordering::Relaxed);
+            }
+            parts.lock().unwrap_or_else(|e| e.into_inner()).push((index, words));
         }
-        let Some(info) = infos.get(page) else { continue };
-        let rendered = renderer.render(RenderRequest {
-            page,
-            kind: pdfcraft_render::RequestKind::Text,
-            scale: 1.0,
-            ..Default::default()
-        });
-        if let Some(text) = rendered.text {
-            out.extend(page_words(&text, info, page));
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(chunks.len());
+    std::thread::scope(|scope| {
+        let mut readers = Vec::new();
+        for _ in 0..threads {
+            let thread = std::thread::Builder::new().name("quire-words".into()).stack_size(8 << 20);
+            readers
+                .push(thread.spawn_scoped(scope, read).map_err(|e| format!("Couldn't start reading: {e}"))?);
         }
-        let p = progress.0 + (progress.1 - progress.0) * ((index + 1) as f32 / total);
-        ctx.progress(p);
+        while readers.iter().any(|r| !r.is_finished()) {
+            if ctx.cancelled() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            let share = done.load(Ordering::Relaxed) as f32 / pages.len().max(1) as f32;
+            ctx.progress(progress.0 + (progress.1 - progress.0) * share);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok::<(), String>(())
+    })?;
+    if ctx.cancelled() {
+        return Err(CANCELLED.to_string());
     }
-    Ok(out)
+    let mut parts = parts.into_inner().unwrap_or_else(|e| e.into_inner());
+    parts.sort_unstable_by_key(|(index, _)| *index);
+    Ok(parts.into_iter().flat_map(|(_, words)| words).collect())
 }
 
 fn compare_preview_png(

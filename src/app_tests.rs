@@ -788,6 +788,40 @@ fn clicking_a_link_goes_there_and_previous_view_comes_back(cx: &mut TestAppConte
     assert_eq!(doc.current.get_untracked(), 0);
 }
 
+#[gpui::test]
+fn each_file_keeps_its_own_layout(cx: &mut TestAppContext) {
+    use crate::view::{ViewMode, state};
+    let dir = fresh_dir("layouts");
+    let guide = dir.join("field-guide.pdf");
+    {
+        let mut q = start_in(cx, dir.clone());
+        let a = q.open("field-guide.pdf");
+        q.run("view.two-up", json!({}));
+        state().rotation.set(90);
+        settle(q.cx);
+        assert_eq!(state().mode.get_untracked(), ViewMode::TwoUp);
+        let b = q.open("form.pdf");
+        state().mode.set(ViewMode::SinglePage);
+        state().rotation.set(0);
+        settle(q.cx);
+        // Going from one to the other brings each one's layout along.
+        q.ws.active.set(Some(a.id));
+        settle(q.cx);
+        let l = state().layout_untracked();
+        assert_eq!((l.mode, l.rotation), (ViewMode::TwoUp, 90));
+        q.ws.active.set(Some(b.id));
+        settle(q.cx);
+        let l = state().layout_untracked();
+        assert_eq!((l.mode, l.rotation), (ViewMode::SinglePage, 0));
+        // And so does closing and opening again.
+        q.ws.close(a.id);
+        settle(q.cx);
+        q.run("file.open", json!({ "path": guide }));
+        let l = state().layout_untracked();
+        assert_eq!((l.mode, l.rotation), (ViewMode::TwoUp, 90));
+    }
+}
+
 // ---- Carry over comments ---------------------------------------------------
 
 /// The older version with two highlights: on words that stay, and on "March.",
@@ -850,17 +884,81 @@ fn an_unsure_comment_is_placed_from_the_list(cx: &mut TestAppContext) {
     let args = Args::new().with("path", old.display().to_string());
     q.choose("comment.carry_over", args).unwrap();
     for _ in 0..500 {
-        if ripplet::testing::exists(q.cx, "carry-place-0") {
+        if ripplet::testing::exists(q.cx, "carry-place") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
         settle(q.cx);
     }
     assert_eq!(said(doc), ["When?"], "the sure one is there");
-    click(q.cx, "carry-place-0");
+    assert!(ripplet::testing::exists(q.cx, "carry-picture"));
+    click(q.cx, "carry-place");
     settle(q.cx);
     assert_eq!(said(doc), ["Really?", "When?"]);
-    assert!(!ripplet::testing::exists(q.cx, "carry-close"), "nothing left to place");
+    assert!(!ripplet::testing::exists(q.cx, "carry-place"), "nothing left to place");
+    let selected = doc.selected_annot.get_untracked().expect("the placed one, to move it");
+    let text = |key| {
+        doc.annotations.with_untracked(|l| l.iter().find(|a| a.key() == key).and_then(|a| a.contents.clone()))
+    };
+    assert_eq!(text(selected).as_deref(), Some("Really?"));
+}
+
+#[gpui::test]
+fn an_open_older_version_is_offered(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut q = start(cx, "carry-choose");
+    commented_old(&mut q);
+    let doc = q.open("compare-new.pdf");
+    q.choose("comment.carry_over", Args::new()).unwrap();
+    click(q.cx, "carry-from-0");
+    for _ in 0..500 {
+        if ripplet::testing::exists(q.cx, "carry-skip") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(q.cx);
+    }
+    assert_eq!(said(doc), ["When?"]);
+    // Skipping the last one ends it.
+    click(q.cx, "carry-skip");
+    settle(q.cx);
+    assert!(!ripplet::testing::exists(q.cx, "carry-skip"));
+    assert_eq!(said(doc), ["When?"]);
+}
+
+#[gpui::test]
+fn a_protected_older_version_asks_for_its_password(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut q = start(cx, "carry-password");
+    let old = commented_old(&mut q);
+    q.run("protect.password", json!({ "open_password": "sesame" }));
+    q.run("file.save", json!({}));
+    q.run("file.close", json!({}));
+    let doc = q.open("compare-new.pdf");
+    let no = q.try_run("comment.carry_over", json!({ "path": old })).unwrap_err();
+    assert!(no.contains("password"), "{no}");
+    let wrong = q.try_run("comment.carry_over", json!({ "path": old, "password": "nope" }));
+    assert!(wrong.unwrap_err().contains("wrong"));
+    assert!(said(doc).is_empty());
+
+    q.choose("comment.carry_over", Args::new().with("path", old.display().to_string())).unwrap();
+    let wait = |q: &mut Quire, id: &'static str| {
+        for _ in 0..500 {
+            if ripplet::testing::exists(q.cx, id) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            settle(q.cx);
+        }
+        let toasts: Vec<String> = untrack(toast::current).iter().map(|t| t.message.to_string()).collect();
+        let asks = ripplet::testing::exists(q.cx, "carry-password-go");
+        panic!("no {id}; said {toasts:?}; still asking: {asks}");
+    };
+    wait(&mut q, "carry-password-go");
+    ripplet::testing::type_text(q.cx, "sesame");
+    click(q.cx, "carry-password-go");
+    wait(&mut q, "carry-place");
+    assert_eq!(said(doc), ["When?"]);
 }
 
 // ---- The research board ----------------------------------------------------

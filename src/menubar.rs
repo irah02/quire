@@ -172,6 +172,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Cmd("view.actual-size"),
                 Sep,
                 Cmd("view.sidebar"),
+                Cmd("view.board"),
                 Submenu(
                     "Panels",
                     &[

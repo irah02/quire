@@ -245,7 +245,7 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
             let picture = canvas(
                 |_, _, _| (),
                 move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-                    crate::pages::paint_page(window, id, look, page, size, bounds, edge.into(), false);
+                    crate::pages::paint_page(window, id, look, page, size, bounds, edge, false);
                 },
             );
             let label = crate::doc::page_label(&pages, page);

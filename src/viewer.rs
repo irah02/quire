@@ -435,9 +435,6 @@ pub(crate) fn page_at_point_fast(layout: &Layout, x: f32, y: f32) -> Option<usiz
 enum DragMode {
     None,
     Select,
-    /// A press on the selection: dragging takes it to the board
-    /// ([`crate::board`]), a click starts a new selection.
-    Passage,
     /// A press on blank space with the Select tool: dragging from it selects
     /// from the nearest glyph ([`BLANK_ANCHOR`]), as Acrobat does.
     SelectFromBlank,
@@ -1350,8 +1347,6 @@ fn render(
                 } else if e.click_count == 2 {
                     selection::select_word(doc, pos);
                     set_drag_mode(DragMode::Word);
-                } else if plain && tool_now == view::Tool::Select && crate::board::takes(doc, pos) {
-                    set_drag_mode(DragMode::Passage);
                 } else {
                     selection::set(doc, pos, pos);
                     set_drag_mode(DragMode::Select);
@@ -1376,7 +1371,6 @@ fn render(
                     });
                     window.refresh();
                 }
-                DragMode::Passage => crate::board::carry(doc, e.position, e.total()),
                 DragMode::SelectFromBlank => {
                     // Start selecting once the pointer has really moved.
                     if let Some((anchor, start)) = BLANK_ANCHOR.with(|a| a.get())
@@ -1454,9 +1448,6 @@ fn render(
             DragPhase::End => {
                 let mode = drag_mode();
                 set_drag_mode(DragMode::None);
-                if mode == DragMode::Passage && !crate::board::drop_at(doc, e.position) {
-                    selection::clear(doc);
-                }
                 if mode == DragMode::MarqueeZoom {
                     let rect = MARQUEE.with(|m| m.borrow_mut().take());
                     if let Some(mut r) = rect {

@@ -40,11 +40,11 @@ A fast, native PDF reader and workbench for the desktop, built with
   multi-select), the bookmark outline, and document properties. Its width and the open
   panel are remembered.
 * **Links that peek.** Rest on a link to see the page it leads to; click to go there, and
-  Previous View brings you back. Each file reopens where you left off.
+  Previous View brings you back. Each file reopens where you left off,
+  in the layout you read it in.
 * **Carry comments over.** Got a new version of a document? Tools → Carry Over Comments moves
-  the old version's comments to the same words. Unsure ones are listed for you to place.
-* **Research board.** Drag passages from any PDF onto a canvas beside it and arrange them. A
-  click on one goes back to where you read it.
+  the old version's comments to the same words. It shows you the unsure ones one by one, with
+  a picture of the likely spot.
 * **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;

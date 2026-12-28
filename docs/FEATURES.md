@@ -115,8 +115,7 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `actions.distribution` | Prepare for distribution… | `actions.distribution` | done | Prepare for Distribution preset. |
 | `actions.optimize_scans` | Optimize scanned documents… | `actions.optimize_scans` | done | Optimize Scanned Documents preset. |
 | `doc.compare` | Compare files… | `doc.compare` | done | Document compare off the UI thread with progress/cancel. |
-| — | — | `comment.carry_over` | done | Quire's own: brings an older version's comments over to the same words; unsure ones are listed to place. |
-| — | — | `view.board`, `board.*` | done | Quire's own: a research board collecting passages of any PDF, each leading back to its source. |
+| — | — | `comment.carry_over` | done | Quire's own: brings an older version's comments over to the same words; unsure ones are shown one by one with a picture of the likely spot. |
 | `form.detect` | Detect form fields | `form.detect` | done | Detects form fields off the UI thread with progress/cancel. |
 | `form.merge_data` | Merge data files into spreadsheet… | `form.merge_data` | done | Merges data files into a CSV spreadsheet off the UI thread. |
 | `form.flatten` | Flatten form fields | `form.flatten` | done | Flattens form fields (optionally comments). |

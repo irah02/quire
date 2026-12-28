@@ -20,7 +20,6 @@ mod annot;
 mod app_tests;
 mod attachments;
 mod bench;
-mod board;
 mod bookmarks;
 mod carry;
 mod carry_dialog;
@@ -159,7 +158,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         measure::init_with_workspace(ws);
         compare::init(ws);
         carry_dialog::init();
-        board::init();
         ocr::init(ws);
         ocr::watch_active(ws);
         content::init();
@@ -241,7 +239,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 }
                 None => home::screen(ws).into_any_element(),
             };
-            let center = if read_mode { center } else { board::beside(ws, center) };
             let mut root = div()
                 .size_full()
                 .flex()
@@ -302,7 +299,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(measure::dialog())
                 .child(compare::dialogs())
                 .child(carry_dialog::dialog())
-                .child(board::overlay())
                 .child(ocr::dialogs())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())

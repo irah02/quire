@@ -619,6 +619,9 @@ fn choose_body(ui: Ui) -> impl IntoElement {
         let n = old.annotations.with(|l| l.iter().filter(|a| a.is_comment()).count());
         button(("carry-from", i), format!("{} ({})", old.name.get(), comments(n)), Variant::Ghost)
             .w_full()
+            .justify_start()
+            .border_1()
+            .border_color(t.border)
             .on_click(move |_, _, _| {
                 ui.choose.set(false);
                 if let Err(error) = start(ws, doc, &path, None, false) {

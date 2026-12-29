@@ -1,8 +1,9 @@
 //! What floats over the page: a dock at the bottom centre that switches what
 //! the pointer does (select, pan, comment, fill & sign, edit text, redact),
 //! with undo and redo; the page number at its left; the zoom at its right.
-//! They fade while the page scrolls or is typed on, unless the pointer is on
-//! them.
+//! They slide out of the way while the page scrolls or is typed on, unless the
+//! pointer is on them. They are never see-through: a faint bar over text makes
+//! both hard to read.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -44,13 +45,15 @@ const ONE_ROW: f32 = 560.;
 const TICK: Duration = Duration::from_millis(16);
 /// Ticks without scrolling before the controls come back.
 const REST: u32 = 36;
-/// How visible they are meanwhile, and the change per tick.
-const FAINT: f32 = 0.12;
-const STEP: f32 = 0.11;
+/// The part of the way they move per tick.
+const STEP: f32 = 0.09;
+/// How far down is out of sight, for one row and for two.
+const AWAY: f32 = 88.;
+const AWAY_TWO_ROWS: f32 = 140.;
 
 #[derive(Clone, Copy)]
 struct State {
-    /// How visible the controls are.
+    /// 1 when the controls are in place, 0 when they are out of sight.
     shown: Signal<f32>,
     hovered: Signal<bool>,
     /// The page view's width.
@@ -59,17 +62,17 @@ struct State {
 
 thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
-    /// Ticks left to stay faint; the fade runs while this is above zero or
+    /// Ticks left to stay away; the slide runs while this is above zero or
     /// the controls aren't fully back.
     static LEFT: Cell<u32> = const { Cell::new(0) };
-    static FADING: Cell<bool> = const { Cell::new(false) };
+    static SLIDING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Creates the dock's state. Call once in the app's setup.
 pub fn init() {
     STATE.set(Some(State { shown: signal(1.), hovered: signal(false), room: signal(0.) }));
     LEFT.set(0);
-    FADING.set(false);
+    SLIDING.set(false);
 }
 
 #[cfg(test)]
@@ -88,19 +91,19 @@ pub fn set_room(width: f32) {
 pub fn hush() {
     let Some(s) = STATE.get() else { return };
     LEFT.set(REST);
-    if FADING.replace(true) {
+    if SLIDING.replace(true) {
         return;
     }
     spawn_local(async move {
         loop {
             let left = LEFT.get();
-            let target = if left > 0 && !s.hovered.get_untracked() { FAINT } else { 1. };
+            let target = if left > 0 && !s.hovered.get_untracked() { 0. } else { 1. };
             let now = s.shown.get_untracked();
             let next = if now > target { (now - STEP).max(target) } else { (now + STEP).min(target) };
             s.shown.set(next);
             LEFT.set(left.saturating_sub(1));
             if left == 0 && next >= 1. {
-                FADING.set(false);
+                SLIDING.set(false);
                 return;
             }
             sleep(TICK).await;
@@ -150,7 +153,12 @@ pub fn overlay(doc: Doc) -> impl IntoElement {
 
 /// A floating rounded bar.
 fn bar(t: &Theme, id: &'static str, state: State) -> Stateful<Div> {
+    let away = 1. - state.shown.get();
+    let distance = if state.room.get() < ONE_ROW { AWAY_TWO_ROWS } else { AWAY };
     div()
+        // Slow near its place, fast near the edge.
+        .relative()
+        .top(px(distance * away * away))
         .id(id)
         .debug_selector(move || id.into())
         .occlude()
@@ -166,7 +174,6 @@ fn bar(t: &Theme, id: &'static str, state: State) -> Stateful<Div> {
         .border_color(t.border)
         .shadow_lg()
         .text_size(t.scaled(14.))
-        .opacity(state.shown.get())
         .on_hover(move |on, _, _| {
             state.hovered.set(*on);
             if *on {

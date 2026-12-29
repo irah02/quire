@@ -8,12 +8,14 @@
 //! and GPUI's anchored and deferred elements, and the recent list comes from
 //! [`crate::home`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::time::Duration;
 
 use ripplet::command::{Args, CommandInfo};
 use ripplet::gpui::{
-    App, Menu as NativeMenu, MenuItem as NativeMenuItem, MouseButton, Role, Window, anchored, deferred,
-    point, px,
+    Anchor, App, Bounds, Menu as NativeMenu, MenuItem as NativeMenuItem, MouseButton, Pixels, Role, Stateful,
+    Window, anchored, canvas, deferred, point, px,
 };
 use ripplet::prelude::*;
 
@@ -649,25 +651,22 @@ fn push_native_entry(
 pub fn bar(ws: Workspace) -> Component {
     component(move || {
         let active: Signal<Option<usize>> = signal(None);
-        let recent_open = signal(false);
         let sub_open: Signal<Option<usize>> = signal(None);
         shortcut_when(
             "escape",
             move || active.get().is_some(),
             move |_, _| {
                 active.set(None);
-                recent_open.set(false);
                 sub_open.set(None);
             },
         );
-        move |window: &mut Window, _| render(ws, active, recent_open, sub_open, window)
+        move |window: &mut Window, _| render(ws, active, sub_open, window)
     })
 }
 
 fn render(
     ws: Workspace,
     active: Signal<Option<usize>>,
-    recent_open: Signal<bool>,
     sub_open: Signal<Option<usize>>,
     window: &mut Window,
 ) -> AnyElement {
@@ -682,7 +681,6 @@ fn render(
     let undo_label = ws.doc().and_then(|d| d.undo.get());
     let redo_label = ws.doc().and_then(|d| d.redo.get());
     let active_now = active.get();
-    let recent_now = recent_open.get();
     let sub_now = sub_open.get();
     let viewport = window.viewport_size();
     let defs = layout();
@@ -718,13 +716,18 @@ fn render(
             .text_size(t.scaled(14.))
             .when(is_open, |d| d.bg(t.border))
             .hover(move |s| s.bg(t.border.opacity(0.7)).text_color(t.text))
+            .on_hover(move |on, _, _| {
+                if *on && active.get_untracked().is_some_and(|open| open != menu_index) {
+                    active.set(Some(menu_index));
+                    sub_open.set(None);
+                }
+            })
             .on_click(move |_, _, _| {
                 if active.get_untracked() == Some(menu_index) {
                     active.set(None);
                 } else {
                     active.set(Some(menu_index));
                 }
-                recent_open.set(false);
                 sub_open.set(None);
             })
             .child(menu_name);
@@ -736,8 +739,6 @@ fn render(
                 undo_label: undo_label.as_deref(),
                 redo_label: redo_label.as_deref(),
                 active,
-                recent_open,
-                recent_now,
                 sub_open,
                 sub_now,
             };
@@ -745,6 +746,8 @@ fn render(
                 .id(("quire-menubar-menu", menu_index))
                 .occlude()
                 .min_w(px(240.))
+                .max_h(viewport.height - px(crate::BAR_HEIGHT + 8.))
+                .overflow_y_scroll()
                 .p(px(6.))
                 .flex()
                 .flex_col()
@@ -771,7 +774,6 @@ fn render(
             .h(viewport.height - px(crate::BAR_HEIGHT))
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 active.set(None);
-                recent_open.set(false);
                 sub_open.set(None);
             });
         row = row.child(
@@ -788,8 +790,6 @@ struct MenuContext<'a> {
     undo_label: Option<&'a str>,
     redo_label: Option<&'a str>,
     active: Signal<Option<usize>>,
-    recent_open: Signal<bool>,
-    recent_now: bool,
     sub_open: Signal<Option<usize>>,
     sub_now: Option<usize>,
 }
@@ -797,13 +797,12 @@ struct MenuContext<'a> {
 fn build_rows(ctx: &MenuContext<'_>, entries: &[Entry], prefix: &str) -> Vec<AnyElement> {
     let t = use_theme();
     let active = ctx.active;
-    let recent_open = ctx.recent_open;
     let sub_open = ctx.sub_open;
     let mut rows = Vec::new();
     for (row_index, entry) in entries.iter().enumerate() {
         match entry {
             Entry::Sep => {
-                rows.push(div().my_1().h(px(1.)).bg(t.border).into_any_element());
+                rows.push(div().flex_none().my_1().h(px(1.)).bg(t.border).into_any_element());
             }
             Entry::Cmd(id) => {
                 let info = lookup(ctx.all, id);
@@ -811,19 +810,23 @@ fn build_rows(ctx: &MenuContext<'_>, entries: &[Entry], prefix: &str) -> Vec<Any
                 let hint = info.and_then(|c| c.keys.as_ref().map(|k| k.to_string()));
                 let enabled = info.is_some_and(|c| c.enabled);
                 let action_id = info.map_or_else(|| id.to_string(), |c| c.id.to_string());
-                rows.push(menu_item_row(
-                    format!("{prefix}-row-{row_index}"),
-                    format!("menu-item-{label}"),
-                    label,
-                    hint,
-                    enabled,
-                    false,
-                    move || {
-                        active.set(None);
-                        recent_open.set(false);
-                        sub_open.set(None);
-                        command::trigger(&action_id, Args::new());
-                    },
+                rows.push(plain_row(
+                    ctx,
+                    prefix,
+                    row_index,
+                    menu_item_row(
+                        format!("{prefix}-row-{row_index}"),
+                        format!("menu-item-{label}"),
+                        label,
+                        hint,
+                        enabled,
+                        false,
+                        move || {
+                            active.set(None);
+                            sub_open.set(None);
+                            command::trigger(&action_id, Args::new());
+                        },
+                    ),
                 ));
             }
             Entry::Undo | Entry::Redo => {
@@ -839,19 +842,23 @@ fn build_rows(ctx: &MenuContext<'_>, entries: &[Entry], prefix: &str) -> Vec<Any
                     .unwrap_or_else(|| command::format_keys(fallback));
                 let enabled = step.is_some();
                 let action_id = id.to_string();
-                rows.push(menu_item_row(
-                    format!("{prefix}-row-{row_index}"),
-                    format!("menu-item-{label}"),
-                    label,
-                    Some(hint),
-                    enabled,
-                    false,
-                    move || {
-                        active.set(None);
-                        recent_open.set(false);
-                        sub_open.set(None);
-                        command::trigger(&action_id, Args::new());
-                    },
+                rows.push(plain_row(
+                    ctx,
+                    prefix,
+                    row_index,
+                    menu_item_row(
+                        format!("{prefix}-row-{row_index}"),
+                        format!("menu-item-{label}"),
+                        label,
+                        Some(hint),
+                        enabled,
+                        false,
+                        move || {
+                            active.set(None);
+                            sub_open.set(None);
+                            command::trigger(&action_id, Args::new());
+                        },
+                    ),
                 ));
             }
             Entry::Recent => {
@@ -863,6 +870,82 @@ fn build_rows(ctx: &MenuContext<'_>, entries: &[Entry], prefix: &str) -> Vec<Any
         }
     }
     rows
+}
+
+/// How long the pointer rests on another item before the open submenu gives
+/// way, so that crossing a corner of the menu to reach it doesn't close it.
+const CROSSING: Duration = Duration::from_millis(220);
+
+thread_local! {
+    /// Where each item with a submenu was drawn, by its row.
+    static PLACES: RefCell<HashMap<usize, Bounds<Pixels>>> = RefCell::default();
+    /// Counts what the pointer went to, so an earlier wait can tell it is over.
+    static POINTED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pointer came to (`on`) or left an item of the menu: `row` is its
+/// submenu, if it has one.
+fn point_at(sub_open: Signal<Option<usize>>, on: bool, row: Option<usize>) {
+    if !on {
+        return;
+    }
+    let turn = POINTED.get() + 1;
+    POINTED.set(turn);
+    let now = sub_open.get_untracked();
+    if now.is_none() || now == row {
+        sub_open.set(row);
+        return;
+    }
+    spawn_local(async move {
+        sleep(CROSSING).await;
+        // Not if the menu closed meanwhile.
+        if POINTED.get() == turn && sub_open.get_untracked() == now {
+            sub_open.set(row);
+        }
+    })
+    .detach();
+}
+
+/// An item without a submenu. In the menu itself (not in a submenu), pointing
+/// at it closes the open submenu.
+fn plain_row(ctx: &MenuContext<'_>, prefix: &str, row_index: usize, row: AnyElement) -> AnyElement {
+    if prefix.contains("-sub-") {
+        return row;
+    }
+    let sub_open = ctx.sub_open;
+    div()
+        .id(format!("{prefix}-item-{row_index}"))
+        .flex_none()
+        .on_hover(move |on, _, _| point_at(sub_open, *on, None))
+        .child(row)
+        .into_any_element()
+}
+
+/// Remembers where the item it is in was drawn, for [`beside`].
+fn note_place(row_index: usize) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            PLACES.with_borrow_mut(|places| places.insert(row_index, bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// A submenu at the right of its item, or at the left if there is no room.
+fn beside(row_index: usize, sub_open: Signal<Option<usize>>, sub: Stateful<Div>) -> impl IntoElement {
+    let place = PLACES.with_borrow(|places| places.get(&row_index).copied()).unwrap_or_default();
+    let sub = sub.on_hover(move |on, _, _| point_at(sub_open, *on, Some(row_index)));
+    deferred(
+        anchored()
+            .attach(place, Anchor::TopRight)
+            .anchor(Anchor::TopLeft)
+            .offset(point(px(4.), px(-7.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(sub),
+    )
+    .with_priority(2)
 }
 
 fn submenu_row(
@@ -893,26 +976,18 @@ fn submenu_row(
         .when(enabled, |d| d.cursor_pointer())
         .when(open, |d| d.bg(t.border.opacity(0.7)))
         .when(enabled, |d| {
-            d.hover(move |s| s.bg(t.border.opacity(0.7))).on_hover(move |hovered, _, _| {
-                if *hovered && sub_open.get_untracked() != Some(row_index) {
-                    sub_open.set(Some(row_index));
-                }
-            })
-        })
-        .on_click(move |_, _, _| {
-            if enabled {
-                sub_open.update(|current| {
-                    *current = if *current == Some(row_index) { None } else { Some(row_index) };
-                });
-            }
+            d.hover(move |s| s.bg(t.border.opacity(0.7)))
+                .on_hover(move |on, _, _| point_at(sub_open, *on, Some(row_index)))
+                .on_click(move |_, _, _| sub_open.set(Some(row_index)))
         })
         .child(label)
         .child(icon(Icon::ChevronRight).size(px(14.)).text_color(t.muted));
-    let mut wrapper = div().flex().flex_col().w_full().child(trigger);
+    let mut wrapper = div().relative().flex_none().w_full().child(trigger).child(note_place(row_index));
     if open && enabled {
         let sub_prefix = format!("{prefix}-sub-{row_index}");
         let mut sub = div()
             .id(format!("{sub_prefix}-panel"))
+            .debug_selector(|| "submenu".into())
             .occlude()
             .min_w(px(240.))
             .p(px(6.))
@@ -928,8 +1003,7 @@ fn submenu_row(
         for row in build_rows(ctx, children, &sub_prefix) {
             sub = sub.child(row);
         }
-        wrapper = wrapper
-            .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(sub)).with_priority(2));
+        wrapper = wrapper.child(beside(row_index, sub_open, sub));
     }
     wrapper.into_any_element()
 }
@@ -937,8 +1011,8 @@ fn submenu_row(
 fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
     let t = use_theme();
     let active = ctx.active;
-    let recent_open = ctx.recent_open;
     let sub_open = ctx.sub_open;
+    let open = ctx.sub_now == Some(row_index);
     let trigger = div()
         .id(("quire-recent-trigger", row_index))
         .debug_selector(|| "menu-item-Open Recent".into())
@@ -953,20 +1027,17 @@ fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
         .rounded(t.corner(5.))
         .cursor_pointer()
         .text_color(t.text)
-        .when(ctx.recent_now, |d| d.bg(t.border.opacity(0.7)))
+        .when(open, |d| d.bg(t.border.opacity(0.7)))
         .hover(move |s| s.bg(t.border.opacity(0.7)))
-        .on_hover(move |hovered, _, _| {
-            if *hovered && !recent_open.get_untracked() {
-                recent_open.set(true);
-            }
-        })
-        .on_click(move |_, _, _| recent_open.update(|open| *open = !*open))
+        .on_hover(move |on, _, _| point_at(sub_open, *on, Some(row_index)))
+        .on_click(move |_, _, _| sub_open.set(Some(row_index)))
         .child("Open Recent")
         .child(icon(Icon::ChevronRight).size(px(14.)).text_color(t.muted));
-    let mut wrapper = div().flex().flex_col().w_full().child(trigger);
-    if ctx.recent_now {
+    let mut wrapper = div().relative().flex_none().w_full().child(trigger).child(note_place(row_index));
+    if open {
         let mut sub = div()
             .id("quire-recent-submenu")
+            .debug_selector(|| "submenu".into())
             .occlude()
             .min_w(px(240.))
             .p(px(6.))
@@ -1011,7 +1082,6 @@ fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
                     false,
                     move || {
                         active.set(None);
-                        recent_open.set(false);
                         sub_open.set(None);
                         command::trigger(action_id, Args::new().with("index", index));
                     },
@@ -1030,14 +1100,12 @@ fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
                 false,
                 move || {
                     active.set(None);
-                    recent_open.set(false);
                     sub_open.set(None);
                     command::trigger("file.clear-recent", Args::new());
                 },
             ));
         }
-        wrapper = wrapper
-            .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(sub)).with_priority(2));
+        wrapper = wrapper.child(beside(row_index, sub_open, sub));
     }
     wrapper.into_any_element()
 }

@@ -8,12 +8,13 @@ window show.
 ### A new look
 
 - **One bar at the top** holds the menus, your open files and command search. The page gets the rest.
-- **The tools float in a dock** at the bottom, with the page number and zoom beside it. They fade
-  while you scroll. The page number and zoom used to be in a bar below the page.
+- **The tools float in a dock** at the bottom, with the page number and zoom beside it. They slide
+  away while you scroll. The page number and zoom used to be in a bar below the page.
 - **Pick your colour.** Eight are ready in View, Accent Colour, and any other is in Preferences.
 - **The home screen shows the first page of your recent files.** The pictures stay on your computer,
   files with a password never get one, and Clear deletes them.
 - The light and dark themes, panels, tool bars and dialogs are redrawn to match.
+- Submenus open beside their item instead of over the menu, and a click no longer closes them.
 
 ### Privacy
 

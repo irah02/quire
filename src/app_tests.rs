@@ -1548,13 +1548,72 @@ fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppConte
 
     let shown = |q: &mut Quire| q.cx.update(|_, _| crate::toolstrip::shown());
     assert_eq!(shown(&mut q), 1.);
+    let place = q.cx.debug_bounds("tool-strip").unwrap();
     q.cx.update(|_, _| crate::toolstrip::hush());
     q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
     settle(q.cx);
-    assert!(shown(&mut q) < 0.2);
+    assert_eq!(shown(&mut q), 0.);
+    assert!(q.cx.debug_bounds("tool-strip").unwrap().top() >= px(800.), "out of sight");
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
     assert_eq!(shown(&mut q), 1.);
+    assert_eq!(q.cx.debug_bounds("tool-strip").unwrap(), place);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_submenu_opens_beside_its_item_and_waits_for_the_pointer(cx: &mut TestAppContext) {
+    let mut q = start(cx, "submenus");
+    q.open("field-guide.pdf");
+    let size = |q: &mut Quire, w: f32, h: f32| {
+        q.cx.simulate_resize(gpui::size(px(w), px(h)));
+        settle(q.cx);
+    };
+    size(&mut q, 1300., 800.);
+    let place = |q: &mut Quire, name: &'static str| q.cx.debug_bounds(name);
+    let point = |q: &mut Quire, name: &'static str| {
+        let to = q.cx.debug_bounds(name).unwrap().center();
+        q.cx.simulate_mouse_move(to, None, gpui::Modifiers::default());
+        settle(q.cx);
+    };
+    let wait = |q: &mut Quire| {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        settle(q.cx);
+    };
+    click(q.cx, "menubar-View");
+    point(&mut q, "menu-item-Page Layout");
+    let (item, sub) = (place(&mut q, "menu-item-Page Layout").unwrap(), place(&mut q, "submenu").unwrap());
+    assert!(sub.left() >= item.right() && sub.top() <= item.top(), "{item:?} {sub:?}");
+    // The click that often follows the hover keeps it open.
+    click(q.cx, "menu-item-Page Layout");
+    assert!(place(&mut q, "submenu").is_some());
+    // Crossing another item on the way to the submenu doesn't change it.
+    point(&mut q, "menu-item-Rotate View");
+    assert_eq!(place(&mut q, "submenu"), Some(sub));
+    q.cx.simulate_mouse_move(sub.center(), None, gpui::Modifiers::default());
+    wait(&mut q);
+    assert_eq!(place(&mut q, "submenu"), Some(sub));
+    // Resting on it does, and an item without a submenu closes it.
+    point(&mut q, "menu-item-Rotate View");
+    wait(&mut q);
+    assert!(place(&mut q, "submenu").unwrap().top() > sub.top());
+    point(&mut q, "menu-item-Zoom In");
+    wait(&mut q);
+    assert!(place(&mut q, "submenu").is_none());
+    // With a menu open, pointing at another's name goes to that one.
+    point(&mut q, "menubar-Edit");
+    assert!(place(&mut q, "menu-item-Zoom In").is_none());
+    press(q.cx, "escape");
+    // At the right edge it opens to the left of its item, and in a low
+    // window the menu stays below the bar.
+    size(&mut q, 420., 420.);
+    click(q.cx, "menubar-menus");
+    click(q.cx, "menubar-View");
+    let bar = place(&mut q, "menubar-View").unwrap();
+    assert!(place(&mut q, "menu-item-Select Tool").unwrap().top() >= bar.bottom());
+    point(&mut q, "menu-item-Page Layout");
+    let sub = place(&mut q, "submenu").unwrap();
+    assert!(sub.left() >= px(0.) && sub.right() <= px(420.), "{sub:?}");
 }
 
 #[cfg(not(target_os = "macos"))]

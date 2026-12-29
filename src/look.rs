@@ -7,17 +7,17 @@ use ripplet::ui::Theme;
 
 /// The accent colours offered by name: command suffix, name, colour.
 pub const ACCENTS: &[(&str, &str, u32)] = &[
-    ("blue", "Quire Blue", 0x3470f5),
+    ("green", "Quire Green", 0x0a855a),
     ("red", "Red", 0xe5315c),
     ("orange", "Orange", 0xe8702a),
     ("yellow", "Yellow", 0xf0b429),
-    ("green", "Green", 0x2aa866),
     ("teal", "Teal", 0x1ba3ae),
+    ("blue", "Blue", 0x3470f5),
     ("violet", "Violet", 0x8a5cf0),
     ("grey", "Grey", 0x7d828c),
 ];
 
-/// Quire's own blue, the accent until another is picked.
+/// Quire's own green, the accent until another is picked.
 pub fn default_accent() -> Hsla {
     rgb(ACCENTS[0].2).into()
 }
@@ -30,18 +30,18 @@ const SHAPE: f32 = 3.;
 pub fn theme(light: bool, accent: Hsla) -> Theme {
     let mut t = if light { Theme::light() } else { Theme::dark() };
     if light {
-        t.background = rgb(0xf1f2f5).into();
-        t.surface = rgb(0xfdfdff).into();
-        t.border = rgb(0xdadce3).into();
-        t.text = rgb(0x1b1d24).into();
-        t.muted = rgb(0x636772).into();
+        t.background = rgb(0xf1f4f2).into();
+        t.surface = rgb(0xfdfefd).into();
+        t.border = rgb(0xd9dfdc).into();
+        t.text = rgb(0x1a201d).into();
+        t.muted = rgb(0x5f6964).into();
         t.danger = rgb(0xc02636).into();
     } else {
-        t.background = rgb(0x090a0e).into();
-        t.surface = rgb(0x15171d).into();
-        t.border = rgb(0x2b2e38).into();
-        t.text = rgb(0xf1f3f7).into();
-        t.muted = rgb(0x989eab).into();
+        t.background = rgb(0x080b0a).into();
+        t.surface = rgb(0x141917).into();
+        t.border = rgb(0x2a322e).into();
+        t.text = rgb(0xf1f5f3).into();
+        t.muted = rgb(0x98a49e).into();
         t.danger = rgb(0xff7468).into();
     }
     (t.accent, t.accent_text) = readable(accent, light, t.surface);
@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn quires_own_blue_is_barely_changed_in_the_dark() {
+    fn quires_own_green_is_barely_changed_in_the_dark() {
         let t = theme(false, default_accent());
         assert!((t.accent.l - default_accent().l).abs() < 0.05);
         assert_eq!(t.accent_text, hsla(0., 0., 1., 1.));

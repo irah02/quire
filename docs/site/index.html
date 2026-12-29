@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a080a">
+<title>Quire: a PDF app for Windows, macOS and Linux</title>
+<meta name="description" content="Quire is a free, open-source PDF app for Windows, macOS and Linux. Read, highlight, sign, edit, organize and compare PDFs on your own computer.">
+<meta property="og:title" content="Quire: a PDF app for Windows, macOS and Linux">
+<meta property="og:description" content="Read, mark up, sign, edit and organize PDFs in one fast app. Free and open source.">
+<meta property="og:image" content="https://irah02.github.io/quire/highlight.webp">
+<meta property="og:url" content="https://irah02.github.io/quire/">
+<link rel="icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0a080a;--tile:#151215;--card:#262126;--ink:#f7f2f4;--dim:#a99fa5;--line:#2c262b;--rose:#ff6f86;
+--shadow:0 1px 0 #ffffff14 inset,0 12px 32px #0009}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+.w{width:min(100% - 40px,1240px);margin-inline:auto}
+h1,h2,h3,p,ul{margin:0}h1,h2,h3{font-weight:500}
+h1{font-size:clamp(76px,11vw,136px);letter-spacing:-.055em;line-height:.9;margin-left:-.05em}
+h2{font-size:clamp(27px,2.7vw,35px);letter-spacing:-.025em;line-height:1.15;text-wrap:balance}h3{font-size:17px;line-height:1.4}
+a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--rose)}img{display:block;max-width:100%;height:auto}
+button,input{font:inherit;color:inherit}:focus-visible{outline:2px solid var(--rose);outline-offset:3px;border-radius:6px}
+.dim{color:var(--dim)}.dim a{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:0 28px;border-radius:25px;text-decoration:none;font-weight:500;font-size:17px;color:#fff;
+background:linear-gradient(#2d282c,#141114);box-shadow:0 0 0 1px #ffffff2e,0 0 0 2.5px #141114 inset,0 2px 5px #ffffff38 inset,0 -5px 10px #ffffff14 inset;transition:filter .2s}
+.btn:hover{filter:brightness(1.18)}.btn.main{background:linear-gradient(#ff7f6b,#d92a5a 62%,#b81d5c);box-shadow:0 0 0 1px #ff9a92,0 0 0 2.5px #c22458 inset,0 3px 6px #ffffff80 inset,0 -6px 12px #ff8f8066 inset,0 6px 34px #e0305a59}
+
+nav{display:flex;align-items:center;gap:4px 28px;min-height:64px;font-weight:500;font-size:15px}
+nav a{text-decoration:none;padding:10px 0}nav a:hover{color:var(--rose)}nav a:first-child{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:600}
+nav a:last-child{margin-left:auto}
+
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;padding-top:clamp(28px,5vw,64px)}
+.top h2{font-size:clamp(25px,3vw,38px);margin-top:26px}.top p{font-size:18px;max-width:44ch;margin:16px 0 28px}
+.go{display:flex;flex-wrap:wrap;gap:10px}
+header{position:relative}header>*:not(canvas){position:relative}
+#light{position:absolute;top:0;left:50%;width:100vw;height:calc(100% + 90px);transform:translateX(-50%);pointer-events:none}
+.quire{height:clamp(330px,38vw,500px)}
+.sys{display:flex;flex-wrap:wrap;justify-content:space-between;gap:18px 36px;padding-top:26px}
+.sys a{text-decoration:none;font-size:20px;line-height:1.35}.sys a:hover{color:var(--rose)}.sys small{display:block;font-size:14px;color:var(--dim)}
+.sys p{font-size:14px;color:var(--dim);align-self:center}
+
+section{padding-top:clamp(84px,11vw,150px)}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 40px;align-items:end;margin-bottom:36px}.head p{max-width:54ch}
+.shot{background:var(--tile);border-radius:20px;padding:clamp(10px,2.4vw,32px)}.shot img{width:100%;outline:1px solid #ffffff1a;border-radius:9px;box-shadow:var(--shadow)}
+
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px 20px}
+.box{height:264px;border-radius:20px;background:var(--tile);overflow:hidden;position:relative;margin-bottom:16px;display:grid;place-items:center}
+.tiles p{color:var(--dim);font-size:15px;margin-top:3px;max-width:44ch}
+.page{background:#fff;color:#241f24;border-radius:5px;box-shadow:var(--shadow);font:15px/1.65 "Source Serif 4",Georgia,serif;padding:26px 28px;width:min(86%,310px)}
+.page b{font-weight:600;font-size:19px;display:block;line-height:1.3;margin-bottom:8px}
+.bar{position:absolute;display:flex;gap:2px;background:var(--card);border-radius:11px;box-shadow:var(--shadow);padding:2px 6px;left:50%;transform:translateX(-50%)}
+.bar button{width:34px;height:40px;border:0;background:none;display:grid;place-items:center;cursor:pointer;padding:0}
+.bar button::before{content:"";width:18px;height:18px;border-radius:50%;background:var(--c)}.bar [aria-pressed=true]::before{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--c)}
+mark{color:inherit;padding:2px 0;background:linear-gradient(var(--m,#ffd60a) 0 0) no-repeat 0/var(--w,100%) 100%;transition:background-size .9s ease-in-out}
+.bar{transition:opacity .2s,translate .2s}.away .bar{opacity:0;translate:0 8px;pointer-events:none}
+.note{transition:transform .7s cubic-bezier(.2,.8,.2,1),opacity .35s}.note.off{opacity:0;pointer-events:none;transform:translate(-70px,50px) scale(.72)}
+.note{position:absolute;background:var(--card);border-radius:9px;box-shadow:var(--shadow);padding:10px 14px;font-size:14px;line-height:1.4;cursor:grab;touch-action:none;user-select:none;width:168px}
+.note:active{cursor:grabbing}.note small{display:block;color:var(--dim);font-size:13px;margin-top:3px}.note.pic{padding:0 0 8px;overflow:hidden}.note.pic small{padding:0 14px}.note.pic svg{display:block;width:100%}
+.sheets{display:flex;gap:16px}.sheets button{position:relative;left:calc(var(--x,0)*82px);width:66px;height:88px;border:0;border-radius:4px;background:#fff;box-shadow:var(--shadow);padding:10px;cursor:pointer;transition:transform .45s cubic-bezier(.3,.8,.2,1),left .5s cubic-bezier(.3,.8,.2,1);display:grid;align-content:start;gap:5px}
+.sheets button::before{content:"";height:7px;width:62%;background:var(--c);border-radius:2px;margin-bottom:3px}.sheets span{height:3px;background:#d8d3d8;border-radius:2px}
+.sheets span:last-child{width:55%}
+[contenteditable]{outline:1.5px solid #3b82f6;outline-offset:4px;border-radius:1px;caret-color:#3b82f6}
+.peek{border:0;background:none;padding:6px 0;margin:-6px 0;color:#2458c7;text-decoration:underline;cursor:pointer;font:inherit}
+.pop{position:absolute;right:7%;bottom:16px;width:132px;padding:14px;font-size:9px;line-height:1.5;opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}.pop b{font-size:13px;margin-bottom:4px}
+.peeked .pop{opacity:1;transform:none}
+.seg{position:absolute;top:14px;display:flex;background:var(--card);border-radius:12px;padding:3px;box-shadow:var(--shadow)}.seg button{border:0;background:none;border-radius:9px;min-height:38px;padding:0 16px;font-size:14px;cursor:pointer}.seg [aria-pressed=true]{background:var(--tile);font-weight:600}
+ins{background:#c9f2d5;text-decoration:none}del{background:#ffd3d6;text-decoration-color:#b4233a}
+#sign{width:100%;height:100%;touch-action:none;cursor:crosshair}.line{position:absolute;left:12%;right:12%;bottom:62px;border-top:1.5px solid var(--dim);pointer-events:none}
+.clear{position:absolute;right:12%;bottom:10px;border:0;background:none;min-height:44px;cursor:pointer;font-size:14px;color:var(--dim)}
+.word{border:0;padding:5px 1px;margin:-5px 0;font:inherit;cursor:pointer;color:inherit;border-radius:0}.word{background:linear-gradient(#111 0 0) 0 50%/0 1.25em no-repeat;transition:background-size .3s}.word[aria-pressed=true]{background-size:100% 1.25em;color:transparent}
+.pal{width:min(90%,330px);align-self:start;margin-top:22px;background:var(--card);border-radius:12px;box-shadow:var(--shadow);padding:8px}
+.pal input{width:100%;height:42px;border:1.5px solid #3b82f6;border-radius:8px;background:none;padding:0 12px;font-size:16px}
+.pal ul{list-style:none;padding:6px 0 0}.pal li{display:flex;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:6px;font-size:14px}.pal li:first-child{background:var(--tile)}.pal li span{color:var(--dim)}
+
+.big{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px;align-items:end}.big strong{font-weight:400;letter-spacing:-.04em;font-size:32px;line-height:1.1;display:block;margin-bottom:6px}.big div:first-child strong{font-size:clamp(64px,8.6vw,112px)}
+.bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
+.r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#8d1f61,#e53560 55%,#ff8f6b);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #e5356066}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.fine{font-size:14px;margin-top:26px;max-width:86ch}
+
+dl{margin:0}dl div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:6px 40px;padding:18px 0;border-top:1px solid var(--line)}dt{font-weight:500}dd{margin:0;color:var(--dim);max-width:72ch}dd a{color:var(--ink)}
+code{font:14px ui-monospace,"JetBrains Mono",monospace;overflow-wrap:anywhere;color:var(--ink)}
+.last{text-align:center;padding-top:clamp(100px,13vw,180px);position:relative}.last h2{font-size:clamp(34px,5vw,62px);letter-spacing:-.04em}.last p{margin:16px 0 26px}.last .go{justify-content:center}
+.last svg{display:block;width:100vw;margin:clamp(10px,3vw,40px) 0 0 calc(50% - 50vw);height:auto}.last+footer{margin-top:0;border:0}
+footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px);padding:26px 0 44px;border-top:1px solid var(--line);font-size:15px}footer p{margin-right:auto}
+@media(max-width:900px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.head{grid-template-columns:minmax(0,1fr)}.bars{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){.top,.tiles,dl div{grid-template-columns:minmax(0,1fr)}.quire{height:310px;margin-top:20px}.big{grid-template-columns:1fr 1fr}.big div:first-child{grid-column:1/-1}.hide{display:none}
+.shot{padding:0;background:none;overflow-x:auto;border-radius:9px;margin-right:-20px}.shot img{width:760px;max-width:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="w">
+<header>
+  <canvas id="light" aria-hidden="true"></canvas>
+  <nav aria-label="Main"><a href="./"><img src="icon.svg" width="28" height="28" alt="">Quire</a><a class="hide" href="#try">Features</a><a class="hide" href="#speed">Speed</a><a href="#download">Download</a><a href="https://github.com/irah02/quire">GitHub</a></nav>
+  <div class="top">
+    <div>
+      <h1>Quire</h1>
+      <h2>Everything you do with PDFs, in one fast app</h2>
+      <p class="dim">Read a paper, sign a contract, fix a typo, pull two files into one. Quire is free and open source, and your files stay on your computer.</p>
+      <div class="go"><a class="btn main" id="get" href="#download">Download</a><a class="btn" href="https://github.com/irah02/quire">Source code</a></div>
+    </div>
+    <div class="quire" id="quire"></div>
+  </div>
+  <div class="sys">
+    <a href="https://github.com/irah02/quire/releases/latest/download/Quire-windows-x86_64.zip">Windows<small>zip, 64-bit</small></a>
+    <a href="https://github.com/irah02/quire/releases/latest/download/Quire-macos-apple-silicon.zip">macOS<small>Apple Silicon</small></a>
+    <a href="https://github.com/irah02/quire/releases/latest/download/Quire-linux-x86_64.AppImage">Linux<small>AppImage, 64-bit</small></a>
+    <p>A quire is a small stack of folded sheets.<br>Sew a few together and you have a book.</p>
+  </div>
+</header>
+
+<section>
+  <div class="shot"><img src="highlight.webp" width="1400" height="900" alt="Quire showing a page with a highlighted passage and its colour bar, thumbnails on the left and the tool strip beside the page"></div>
+</section>
+
+<section id="try">
+  <div class="head"><h2>Go on, touch things</h2><p class="dim">Each tile is a small working model of something Quire does. Click, drag and type; nothing here can break.</p></div>
+  <div class="tiles">
+    <div><div class="box" id="hi"><p class="page" style="color:#241f24;font-size:15px;margin:44px 0 0">Drop a pebble into still water and a ring sets out. <mark id="mark">The water itself barely moves:</mark> what travels is the disturbance.</p><div class="bar" id="ink" role="group" aria-label="Highlight colour" style="top:16px"></div></div><h3>Highlight and comment</h3><p>Select a line and the colours appear beside it. Add notes, shapes and ink, and reply to other people’s.</p></div>
+    <div><div class="box" id="board"><div class="note" style="left:7%;top:20px">A ripple carries news, not water.<small>field-guide.pdf, page 2</small></div><div class="note pic" style="right:7%;top:62px;width:140px"><svg viewBox="0 0 140 84" fill="none" stroke="#9cc4ff" stroke-width="2"><path fill="#2458c7" stroke="none" d="M0 0h140v84H0z"/><circle cx="70" cy="84" r="16"/><circle cx="70" cy="84" r="34" opacity=".7"/><circle cx="70" cy="84" r="54" opacity=".45"/></svg><small>page 1</small></div><div class="note" style="left:12%;top:170px">Why do the rings slow down in shallow water?</div></div><h3>Research board</h3><p>Pull quotes and pictures out of your PDFs and lay them side by side. Click a source to go back to its page.</p></div>
+    <div><div class="box"><div class="sheets" id="sheets"></div></div><h3>Organize pages</h3><p>Click a page to turn it. Quire also lets you drag, delete and insert pages, and undo every step.</p></div>
+    <div><div class="box"><div class="page"><b>Minutes</b><span id="edit" contenteditable="true" role="textbox" aria-label="Editable line" spellcheck="false">The launch is planned for March.</span></div></div><h3>Fix the text itself</h3><p>Spotted a wrong date? Click the paragraph and type. It stays where it was, in the same font.</p></div>
+    <div><div class="box"><canvas id="sign" aria-label="Draw a signature here"></canvas><div class="line"></div><button class="clear" id="clear">Clear</button></div><h3>Fill and sign</h3><p>Draw your signature once and it’s ready for the next form. No printer needed.</p></div>
+    <div><div class="box"><p class="page" id="redact" style="color:#241f24;font-size:15px;margin:0"></p></div><h3>Redact</h3><p>Click a word to black it out. Quire removes the text from the file, so nobody can copy it from under the bar.</p></div>
+    <div><div class="box" id="cmp"><div class="seg" role="group" aria-label="Version"><button aria-pressed="false">Old</button><button aria-pressed="false">New</button><button aria-pressed="true">Both</button></div><p class="page" style="color:#241f24;font-size:15px;margin:44px 0 0"></p></div><h3>Compare versions</h3><p>See exactly which words changed, then move your comments over to the new version.</p></div>
+    <div><div class="box" id="link"><p class="page" style="color:#241f24;font-size:15px;margin:0 0 60px">Speed depends on wavelength, as <button class="peek" id="peek">Measurements</button> shows.</p><div class="page pop" aria-hidden="true"><b>4. Measurements</b>Ripple speeds measured across a pond, with the share of the fastest.</div></div><h3>Links that peek</h3><p>Rest the pointer on a link to see where it goes, without losing your place.</p></div>
+    <div><div class="box"><div class="pal"><input id="q" aria-label="Search commands" placeholder="Search commands" autocomplete="off"><ul id="found"></ul></div></div><h3>Find any tool</h3><p>Forgot which menu it’s in? Press Ctrl+Shift+P and type a word of its name.</p></div>
+  </div>
+</section>
+
+<section>
+  <div class="head"><h2>Keep your reading and your notes together</h2><p class="dim">The research board opens right beside the document. Collect quotes from several PDFs, cut out a figure, write down a question, and keep a separate board for each project.</p></div>
+  <div class="shot"><img src="board.webp" width="1400" height="900" loading="lazy" alt="A PDF beside the research board, which holds two quotes, a picture cut from a page and a note"></div>
+</section>
+
+<section id="speed">
+  <div class="head"><h2>1,276 pages, and no waiting</h2><p class="dim">That’s the length of the PDF we test with. Quire only draws the pages you’re looking at, so a long document feels like a short one.</p></div>
+  <div class="big"><div><strong>0 blank</strong><span class="dim">pages seen, however far we scrolled or zoomed</span></div><div><strong>50 ms</strong><span class="dim">to show a page at the other end</span></div><div><strong>&lt; 1 ms</strong><span class="dim">of work for each frame while scrolling</span></div></div>
+  <div class="bars">
+    <div><h3>Jump to the last page</h3><div class="r q"><span>Quire</span><i style="--v:37%"></i><span>0.06 s</span></div><div class="r"><span>PdfCraft</span><i style="--v:60%"></i><span>0.09 s</span></div><div class="r"><span>Okular</span><i style="--v:100%"></i><span>0.15 s</span></div></div>
+    <div><h3>Memory with that PDF open</h3><div class="r"><span>Okular</span><i style="--v:37%"></i><span>101 MB</span></div><div class="r q"><span>Quire</span><i style="--v:64%"></i><span>174 MB</span></div><div class="r"><span>PdfCraft</span><i style="--v:100%"></i><span>271 MB</span></div></div>
+    <div><h3>Launch to the first page</h3><div class="r"><span>Okular</span><i style="--v:53%"></i><span>0.20 s</span></div><div class="r"><span>PdfCraft</span><i style="--v:79%"></i><span>0.30 s</span></div><div class="r q"><span>Quire</span><i style="--v:100%"></i><span>0.38 s</span></div></div>
+  </div>
+  <p class="fine dim">Quire 0.4.0, PdfCraft 0.23.2 and Okular 26.08.3, measured in December 2026 on the same Linux computer. The jump and memory are the middle of five runs; the launch comes from 24 launches of each app. Okular is the lightest and starts first, and glides to a far page instead of jumping. PdfCraft was on page 20 and Okular on page 15 before the jump. Here are <a href="https://github.com/irah02/quire#performance">all the results</a> and <a href="https://github.com/irah02/quire/tree/main/bench">the script to run it yourself</a>.</p>
+</section>
+
+<section id="download">
+  <div class="head"><h2>Install it</h2><p class="dim">You only do this once. When there’s a new version, Quire tells you and installs it if you say yes. <a href="https://github.com/irah02/quire/releases/latest">See what’s new</a></p></div>
+  <dl>
+    <div><dt><a href="https://github.com/irah02/quire/releases/latest/download/Quire-windows-x86_64.zip">Windows</a></dt><dd>Unpack the zip and open <code>quire.exe</code>.</dd></div>
+    <div><dt><a href="https://github.com/irah02/quire/releases/latest/download/Quire-macos-apple-silicon.zip">macOS</a></dt><dd>For Macs with Apple Silicon. Move Quire to Applications and open it. macOS will block it, because Apple hasn’t checked it. Go to System Settings, Privacy &amp; Security, and choose Open Anyway. You only need to do that the first time.</dd></div>
+    <div><dt><a href="https://github.com/irah02/quire/releases/latest/download/Quire-linux-x86_64.AppImage">Linux</a></dt><dd>Make it executable with <code>chmod +x Quire-linux-x86_64.AppImage</code>, then open it.</dd></div>
+    <div><dt>Privacy</dt><dd>No account, no tracking, no uploads. Quire checks for a new version once a day, and you can turn that off in the Help menu.</dd></div>
+    <div><dt>License</dt><dd>Free to use, change and share, under MIT or Apache 2.0. <a href="https://github.com/irah02/quire">Get the source</a></dd></div>
+  </dl>
+</section>
+
+<section class="last">
+  <h2>Your next PDF is waiting</h2><p class="dim">Free for Windows, macOS and Linux</p>
+  <div class="go"><a class="btn main" href="#download">Download</a><a class="btn" href="https://github.com/irah02/quire">GitHub</a></div>
+  <svg viewBox="0 0 1200 210" fill="none" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#8d1f61" stop-opacity="0"/><stop offset=".3" stop-color="#c22a60"/><stop offset=".5" stop-color="#ff9a76"/><stop offset=".7" stop-color="#c22a60"/><stop offset="1" stop-color="#8d1f61" stop-opacity="0"/></linearGradient><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
+  <g stroke="url(#g)"><path filter="url(#b)" stroke-width="22" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/><g id="leaves" stroke-width="1.6"></g><path stroke-width="4" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/></g></svg>
+</section>
+
+<footer class="dim"><p>Built with <a href="https://irah02.github.io/ripplet/">Ripplet</a> on the <a href="https://github.com/storytold/pdfcraft">PdfCraft</a> engine</p><a href="https://github.com/irah02/quire/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/irah02/quire/issues">Report a problem</a></footer>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const press = (all, one) => all.forEach(b => b.setAttribute('aria-pressed', b === one));
+
+// The button names this computer's system. Phones keep the plain one.
+const ua = navigator.userAgent;
+const os = /Android|iPhone|iPad|Mobile/.test(ua) ? '' : (ua.match(/Windows|Mac|Linux/) || [''])[0];
+if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
+
+// Light over a fan of glass pages: the quire. Without WebGL the page is just black here.
+{
+  const c = $('light'), gl = c.getContext('webgl', {antialias: false});
+  const src = `precision highp float;uniform vec2 R,C,M;uniform float S,T,O,D;
+  // Written out: pow() of a negative number and smoothstep() with its edges
+  // swapped are undefined in GLSL, and Macs do give other results.
+  float sq(float x){return x*x;}
+  float ease(float a,float b,float x){float t=clamp((x-a)/(b-a),0.,1.);return t*t*(3.-2.*t);}
+  mat2 rot(float a){float s=sin(a),c=cos(a);return mat2(c,-s,s,c);}
+  float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
+  vec3 ramp(float x){return mix(mix(vec3(.36,.04,.27),vec3(.92,.15,.36),ease(0.,.55,x)),vec3(1.,.58,.40),ease(.5,1.,x));}
+  float flow(vec2 p){p+=.35*vec2(sin(p.y*1.7+T*.31),cos(p.x*1.4-T*.23));return .5+.5*sin(p.x*1.5+2.2*sin(p.y*.9+T*.17)+T*.12);}
+  void main(){
+    vec2 f=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y),p=(f-C)/S;p.y=-p.y;
+    float fl=flow(p*.8);
+    vec3 col=vec3(.039,.031,.039);
+    float right=ease(-3.2,.2,p.x);
+    float blob=exp(-sq(length((p-vec2(-.9+.35*sin(T*.21),1.05+.2*cos(T*.27)))*vec2(.85,1.25)))*1.1);
+    float sweep=exp(-sq((p.y+.95+.35*sin(p.x*1.1+T*.25))*2.4));
+    col+=mix(vec3(.50,.05,.30),vec3(1.,.20,.34),fl)*(blob*.72*right+sweep*(.12+.42*fl)*ease(-5.,.5,p.x)*.8);
+    vec2 pv=vec2(0.,-1.75),b=vec2(.62,.84);
+    vec2 L=normalize(vec2(cos(T*.33)+M.x*1.4,.75+.4*sin(T*.4)+M.y));
+    float px=1.6/S;
+    for(int k=0;k<11;k++){
+      float n=float(k),side=mod(n,2.)<.5?1.:-1.,ring=5.-floor(n*.5);
+      if(k==10){ring=0.;}
+      float a=side*ring*.118*O;
+      mat2 m=rot(a);vec2 q=m*(p-pv)+pv;
+      float d=box(q,b,.085),e=.004;
+      if(d<.35){
+        col*=1.-(k<1||k==1?.25:.55)*exp(-max(d,0.)*24.)*step(0.,d);
+        vec2 g=normalize(vec2(box(q+vec2(e,0),b,.085)-box(q-vec2(e,0),b,.085),box(q+vec2(0,e),b,.085)-box(q-vec2(0,e),b,.085))+1e-5)*m;
+        float in_=ease(px,-px,d),bev=ease(-.075,-.004,d);
+        float x=1.-ring/5.;
+        vec3 tint=ramp(.12+.72*x);
+        float streak=exp(-sq((q.x*.9+q.y*.55-1.5*sin(T*.37+ring*.55+side*.5))*2.1));
+        float lit=pow(max(dot(g,L),0.),2.5),back=pow(max(dot(g,-L),0.),4.);
+        vec3 s;
+        if(k<10){
+          s=tint*(.13+.30*flow(p*1.3+ring*.21))+(tint+.06)*streak*.62;
+          s=mix(s,s*.45,bev*.5);
+          s+=(tint*.9+.28)*bev*(lit*1.25+back*.35);
+          s+=vec3(1.,.86,.84)*ease(.02,0.,abs(d+.012))*(lit*.75+.07);
+        }else{
+          float t=clamp(.62+.42*(q.y*.6-q.x*.42)+.16*(streak-.4),0.,1.);
+          s=ramp(t)*(.88+.22*streak);
+          s*=1.-.32*bev*(1.-lit);s+=vec3(1.,.84,.78)*bev*lit*.75;
+          s+=vec3(1.,.93,.9)*ease(.02,0.,abs(d+.012))*(lit*.8+.12);
+          vec2 u=q-vec2(-.015,.07);
+          float ringd=abs(length(u)-.235)-.062;
+          vec2 pa=u-vec2(.075,-.085),ba=vec2(.21,-.22);
+          float tail=length(pa-ba*clamp(dot(pa,ba)/dot(ba,ba),0.,1.));
+          float gap=ease(px,-px,tail-.092);
+          float mk=max(ease(px,-px,ringd)*(1.-gap),ease(px,-px,tail-.056));
+          float sh=exp(-max(min(ringd,tail-.056)+.0,0.)*22.)*.28;
+          s=mix(s*(1.-sh),vec3(1.,.97,.96)-.13*(1.-clamp(.5+u.y+.6*streak,0.,1.)),mk);
+        }
+        col=mix(col,s,in_*ease(-1.02,-.60,p.y+.10*float(k==10)));
+      }
+    }
+    col*=ease(0.,120.*D,R.y-f.y);
+    col=max(col,vec3(.039,.031,.039));
+    col+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5)/255.;
+    gl_FragColor=vec4(col,1.);
+  }`;
+  const make = (type, text) => { const x = gl.createShader(type); gl.shaderSource(x, text); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; };
+  if (gl) {
+    const pr = gl.createProgram();
+    gl.attachShader(pr, make(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'));
+    gl.attachShader(pr, make(gl.FRAGMENT_SHADER, src)); gl.linkProgram(pr); gl.useProgram(pr);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.bindAttribLocation(pr, 0, 'a'); gl.linkProgram(pr); gl.useProgram(pr); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const u = n => gl.getUniformLocation(pr, n), U = Object.fromEntries(['R', 'C', 'M', 'S', 'T', 'O', 'D'].map(n => [n, u(n)]));
+    let mx = 0, my = 0, tx = 0, ty = 0, open = .15, seen = true, frame = 0, t0 = performance.now();
+    const paint = now => {
+      frame = 0;
+      const a = c.getBoundingClientRect(), b = $('quire').getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 1.5);
+      const w = Math.round(a.width * d), h = Math.round(a.height * d);
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; gl.viewport(0, 0, w, h); }
+      mx += (tx - mx) * .06; my += (ty - my) * .06; open += ((calm ? 1 : 1 + mx * .28) - open) * (calm ? 1 : .035);
+      gl.uniform2f(U.R, w, h); gl.uniform2f(U.C, (b.left - a.left + b.width / 2) * d, (b.top - a.top + b.height * .53) * d);
+      gl.uniform2f(U.M, mx, my); gl.uniform1f(U.S, Math.min(b.height * .47, b.width * .4) * d);
+      gl.uniform1f(U.T, calm ? 3 : (now - t0) / 1000); gl.uniform1f(U.O, open); gl.uniform1f(U.D, d);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (seen && !calm) frame = requestAnimationFrame(paint);
+    };
+    const kick = () => { if (!frame) frame = requestAnimationFrame(paint); };
+    addEventListener('pointermove', e => { tx = e.clientX / innerWidth * 2 - 1; ty = 1 - e.clientY / innerHeight * 2; }, {passive: true});
+    const vis = new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen) kick(); }); vis.observe(c);
+    const fit = new ResizeObserver(kick); fit.observe(c);
+  }
+}
+$('leaves').innerHTML = Array.from({length: 7}, (_, i) => { const y = (i + 1) * 9; return `<path opacity="${(.6 - i * .075).toFixed(2)}" d="M0 ${150 + y}C260 ${10 + y} 500 ${10 + y * 1.1} 600 ${110 + y} 700 ${10 + y * 1.1} 940 ${10 + y} 1200 ${150 + y}"/>`; }).join('');
+
+// Each tile plays by itself while it is in view. Touching it stops that, until
+// it has been left alone for a while.
+const play = (box, demo) => {
+  if (calm) return;
+  let seen = false, touched = -1e9;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const busy = () => performance.now() - touched < 12000 || box.querySelector('input:focus,[contenteditable]:focus');
+  const wait = async ms => { await sleep(ms); while (!seen && !busy()) await sleep(300); if (busy()) throw 'busy'; };
+  for (const ev of ['pointerdown', 'pointerup', 'keydown', 'focusin']) box.addEventListener(ev, () => touched = performance.now(), {capture: true});
+  const eye = new IntersectionObserver(([e]) => seen = e.isIntersecting, {threshold: .4}); eye.observe(box);
+  (async () => {
+    for (;;) {
+      while (!seen || busy()) await sleep(200);
+      try { await demo(wait); } catch (e) { if (e !== 'busy') throw e; }
+    }
+  })();
+};
+
+[['Yellow', '#ffd60a'], ['Green', '#5fd36a'], ['Blue', '#8dbbff'], ['Pink', '#ff9ccb'], ['Red', '#ff8a80']].forEach(([name, c], i) => {
+  const b = document.createElement('button');
+  b.ariaLabel = name; b.style.setProperty('--c', c); b.setAttribute('aria-pressed', !i);
+  b.onclick = () => { $('mark').style.setProperty('--m', c); press([...$('ink').children], b); };
+  $('ink').append(b);
+});
+play($('hi'), async wait => {
+  const m = $('mark'), dots = $('ink').children;
+  $('hi').classList.add('away'); m.style.transition = 'none'; m.style.setProperty('--w', '0%'); await wait(500);
+  m.style.transition = ''; m.style.setProperty('--w', '100%'); await wait(1000);
+  $('hi').classList.remove('away');
+  for (const i of [1, 3, 0]) { await wait(1100); dots[i].click(); }
+  await wait(1800);
+});
+$('hi').addEventListener('pointerdown', () => { $('hi').classList.remove('away'); $('mark').style.setProperty('--w', '100%'); });
+
+let front = 1;
+for (const n of document.querySelectorAll('.note')) {
+  let from = null;
+  n.onpointerdown = e => { from = [e.clientX - n.offsetLeft, e.clientY - n.offsetTop]; n.setPointerCapture(e.pointerId); n.style.zIndex = ++front; };
+  n.onpointermove = e => {
+    if (!from) return;
+    const b = $('board'), keep = (v, max) => Math.max(0, Math.min(v, max));
+    n.style.right = 'auto';
+    n.style.left = keep(e.clientX - from[0], b.clientWidth - n.offsetWidth) + 'px';
+    n.style.top = keep(e.clientY - from[1], b.clientHeight - n.offsetHeight) + 'px';
+  };
+  n.onpointerup = n.onpointercancel = () => from = null;
+}
+play($('board'), async wait => {
+  const all = [...document.querySelectorAll('.note')];
+  all.forEach(n => n.classList.add('off')); await wait(900);
+  for (const n of all) { n.classList.remove('off'); await wait(900); }
+  await wait(4500);
+});
+$('board').addEventListener('pointerdown', () => document.querySelectorAll('.note').forEach(n => n.classList.remove('off')));
+
+['#2458c7', '#dd3158', '#2c9a5b'].forEach((c, i) => {
+  const b = document.createElement('button'); let turn = i === 1 ? 90 : 0;
+  b.ariaLabel = `Turn page ${i + 1}`; b.style.setProperty('--c', c); b.innerHTML = '<span></span>'.repeat(6);
+  const set = () => b.style.transform = `rotate(${turn}deg)`; set();
+  b.onclick = () => { turn += 90; set(); };
+  $('sheets').append(b);
+});
+play($('sheets').parentNode, async wait => {
+  const [a, b, c] = $('sheets').children;
+  await wait(1300); b.click(); await wait(1200);
+  a.style.setProperty('--x', 2); c.style.setProperty('--x', -2); await wait(1500);
+  b.click(); await wait(1200); a.style.setProperty('--x', 0); c.style.setProperty('--x', 0); await wait(900);
+});
+play($('edit').closest('.box'), async wait => {
+  const e = $('edit'), base = 'The launch is planned for ';
+  for (const [from, to] of [['March', 'June'], ['June', 'March']]) {
+    await wait(1800);
+    for (let i = from.length; i >= 0; i--) { e.textContent = base + from.slice(0, i) + '.'; await wait(75); }
+    for (let i = 1; i <= to.length; i++) { e.textContent = base + to.slice(0, i) + '.'; await wait(130); }
+  }
+});
+
+'Paid to |Jordan Reyes| on 3 May, account |5550 1420|, for the pond survey.'.split('|').forEach((part, i) =>
+  part.split(' ').forEach((word, j) => {
+    if (j) $('redact').append(' ');
+    if (!word) return;
+    const b = document.createElement('button');
+    b.className = 'word'; b.textContent = word; b.setAttribute('aria-pressed', i === 3);
+    b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
+    $('redact').append(b);
+  }));
+play($('redact').parentNode, async wait => {
+  const w = [...$('redact').querySelectorAll('.word')], hide = [2, 3, 7, 8];
+  w.forEach(b => b.setAttribute('aria-pressed', false)); await wait(1200);
+  for (const i of hide) { w[i].setAttribute('aria-pressed', true); await wait(420); }
+  await wait(2600);
+});
+
+const text = [['', 'The launch is planned for '], ['del', 'March'], ['ins', 'June'], ['', '. The budget review is '], ['ins', 'almost '], ['', 'complete.']];
+const seg = [...$('cmp').querySelectorAll('button')];
+const show = b => { press(seg, b); const which = b.textContent; $('cmp').querySelector('p').innerHTML = text.map(([tag, s]) => !tag ? s : which === 'Both' ? `<${tag}>${s}</${tag}>` : (which === 'Old') === (tag === 'del') ? s : '').join(''); };
+seg.forEach(b => b.onclick = () => show(b)); show(seg[2]);
+play($('cmp'), async wait => { for (const b of [seg[0], seg[1], seg[2]]) { show(b); await wait(b === seg[2] ? 2800 : 1500); } });
+
+const peek = on => () => $('link').classList.toggle('peeked', on);
+$('peek').onpointerenter = $('peek').onfocus = peek(true); $('peek').onpointerleave = $('peek').onblur = peek(false);
+play($('link'), async wait => { await wait(1200); peek(true)(); await wait(2600); peek(false)(); await wait(700); });
+
+const all = [['Research Board', 'Ctrl+Shift+B'], ['Organize Pages', 'Ctrl+Shift+O'], ['Find', 'Ctrl+F'], ['Read Mode', 'Ctrl+Shift+R'], ['Rotate Right', 'Ctrl+]'], ['Rotate Left', 'Ctrl+['], ['Fit Width', 'Ctrl+2'], ['Fit Page', 'Ctrl+1'], ['Full Screen', 'F11'], ['Toggle Light/Dark Theme', 'Ctrl+Shift+L'], ['Toggle Sidebar', 'Ctrl+B'], ['Reopen Closed Tab', 'Ctrl+Shift+T'], ['All Tools', 'Ctrl+Shift+A'], ['Hand Tool', 'H'], ['Delete Pages', 'Delete'], ['Zoom In', 'Ctrl+='], ['Undo', 'Ctrl+Z']];
+const find = () => {
+  const q = $('q').value.trim().toLowerCase(), hits = all.filter(c => c[0].toLowerCase().includes(q)).slice(0, 4);
+  $('found').innerHTML = hits.map(c => `<li>${c[0]}<span>${c[1]}</span></li>`).join('') || '<li>Not in this small model</li>';
+};
+$('q').oninput = find; find();
+play($('q').closest('.box'), async wait => {
+  for (const t of ['rotate', 'board', 'fit']) {
+    for (let i = 1; i <= t.length; i++) { $('q').value = t.slice(0, i); find(); await wait(120); }
+    await wait(1500);
+    for (let i = t.length; i >= 0; i--) { $('q').value = t.slice(0, i); find(); await wait(45); }
+    await wait(350);
+  }
+});
+$('q').addEventListener('focus', () => { $('q').value = ''; find(); });
+
+// Signature: lines in units of the box, so they survive a resize.
+const cv = $('sign'), ctx = cv.getContext('2d');
+let lines = [[]], pen = false;
+for (let t = 0; t <= 1; t += .01) lines[0].push([.2 + .52 * t + .045 * Math.sin(t * 34), .55 - .2 * Math.cos(t * 26) * (1 - t) ** 1.3 - .03 * t]);
+const draw = () => {
+  const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * d; cv.height = h * d; ctx.scale(d, d);
+  ctx.strokeStyle = getComputedStyle(cv).color; ctx.lineWidth = 2.6; ctx.lineCap = ctx.lineJoin = 'round';
+  for (const l of lines) { ctx.beginPath(); l.forEach(([x, y]) => ctx.lineTo(x * w, y * h)); ctx.stroke(); }
+};
+const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+let own = false;
+cv.onpointerdown = e => { if (!own) lines = []; own = pen = true; lines.push([at(e), at(e)]); cv.setPointerCapture(e.pointerId); draw(); };
+cv.onpointermove = e => { if (pen) { lines.at(-1).push(at(e)); draw(); } };
+cv.onpointerup = cv.onpointercancel = () => pen = false;
+$('clear').onclick = () => { lines = []; own = true; draw(); };
+const size = new ResizeObserver(draw); size.observe(cv);
+const name = lines[0];
+play(cv.parentNode, async wait => {
+  for (let n = 1; n <= name.length; n += 1) { lines = [name.slice(0, n)]; draw(); await wait(16); }
+  await wait(3200);
+});
+}
+</script>
+</body>
+</html>

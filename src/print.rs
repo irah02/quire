@@ -298,7 +298,7 @@ pub fn dialog(ws: Workspace) -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else {
         return div().into_any_element();
     };
-    modal(ui.open, "Print", move || dialog_body(ws, ui)).into_any_element()
+    crate::view::dialog(ui.open, "Print", move || dialog_body(ws, ui)).into_any_element()
 }
 
 fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {

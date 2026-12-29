@@ -368,7 +368,7 @@ fn pdfa_command(ws: Workspace, args: &Args) -> CommandResult {
 /// The PDF/A dialog.
 pub fn dialog() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
-    modal(ui.open, "PDF/A", move || dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.open, "PDF/A", move || dialog_body(ui)).into_any_element()
 }
 
 fn dialog_body(ui: Ui) -> impl IntoElement {

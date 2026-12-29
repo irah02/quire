@@ -2781,8 +2781,12 @@ pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     let ws = WORKSPACE.with(|slot| *slot.borrow());
     div()
-        .child(modal(ui.recognize_open, "Recognize Text", move || recognize_dialog_body(ui, ws)))
-        .child(modal(ui.enhance_open, "Enhance Scanned File", move || enhance_dialog_body(ui, ws)))
+        .child(crate::view::dialog(ui.recognize_open, "Recognize Text", move || {
+            recognize_dialog_body(ui, ws)
+        }))
+        .child(crate::view::dialog(ui.enhance_open, "Enhance Scanned File", move || {
+            enhance_dialog_body(ui, ws)
+        }))
         .child(wide_modal(ui.verify_open, "Correct Recognized Text", 1160., move || verify_view(ui)))
         .into_any_element()
 }

@@ -105,8 +105,8 @@ fn workspace() -> Option<Workspace> {
 pub fn dialogs() -> AnyElement {
     let Some(ui) = ui() else { return div().into_any_element() };
     div()
-        .child(modal(ui.blank_open, "New Blank PDF", move || blank_body(ui)))
-        .child(modal(ui.images_open, "Create PDF from Images", move || images_body(ui)))
+        .child(crate::view::dialog(ui.blank_open, "New Blank PDF", move || blank_body(ui)))
+        .child(crate::view::dialog(ui.images_open, "Create PDF from Images", move || images_body(ui)))
         .into_any_element()
 }
 

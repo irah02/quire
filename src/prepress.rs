@@ -724,9 +724,9 @@ pub fn dialogs() -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.marks_open, "Add printer marks", move || marks_body(ui)))
-        .child(modal(ui.convert_open, "Convert colours", move || convert_body(ui)))
-        .child(modal(ui.hair_open, "Fix hairlines", move || hair_body(ui)))
+        .child(crate::view::dialog(ui.marks_open, "Add printer marks", move || marks_body(ui)))
+        .child(crate::view::dialog(ui.convert_open, "Convert colours", move || convert_body(ui)))
+        .child(crate::view::dialog(ui.hair_open, "Fix hairlines", move || hair_body(ui)))
         .into_any_element()
 }
 

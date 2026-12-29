@@ -547,13 +547,13 @@ pub fn dialog(ws: Workspace) -> AnyElement {
     if let Some(dialog) = split_dialog() {
         root = div()
             .child(root)
-            .child(modal(dialog.open, "Split Document", move || split_dialog_body(ws, dialog)))
+            .child(crate::view::dialog(dialog.open, "Split Document", move || split_dialog_body(ws, dialog)))
             .into_any_element();
     }
     if let Some(revert) = revert_dialog() {
         root = div()
             .child(root)
-            .child(modal(revert.open, "Revert Document", move || revert_dialog_body(revert)))
+            .child(crate::view::dialog(revert.open, "Revert Document", move || revert_dialog_body(revert)))
             .into_any_element();
     }
     root

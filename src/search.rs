@@ -801,8 +801,8 @@ pub fn dialogs(ws: Workspace) -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.rep_open, "Replace", move || replace_body(ui)))
-        .child(modal(ui.adv_open, "Advanced Search", move || adv_body(ui, ws)))
+        .child(crate::view::dialog(ui.rep_open, "Replace", move || replace_body(ui)))
+        .child(crate::view::dialog(ui.adv_open, "Advanced Search", move || adv_body(ui, ws)))
         .into_any_element()
 }
 

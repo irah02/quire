@@ -1586,3 +1586,21 @@ fn the_accent_colour_applies_at_once_and_is_remembered(cx: &mut TestAppContext) 
     let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
     assert!(saved.contains("view_accent"), "{saved}");
 }
+
+#[gpui::test]
+fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs");
+    q.open("field-guide.pdf");
+    for (id, button) in [
+        ("doc.compare", "compare-picker-go"),
+        ("ocr.recognize", "ocr-recognize-go"),
+        ("app.preferences", "prefs-accent-more"),
+    ] {
+        q.choose(id, Args::new()).unwrap();
+        let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
+        let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
+        assert!(button.right() + px(12.) <= card.right(), "{id}: {button:?} in {card:?}");
+        press(q.cx, "escape");
+        assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
+    }
+}

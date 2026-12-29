@@ -150,5 +150,8 @@ The PDF engine is the `pdfcraft-engine` and `pdfcraft-render` crates from
 [PdfCraft](https://github.com/storytold/pdfcraft), used under MIT OR Apache-2.0. Quire is an
 independent app with its own interface, and the PdfCraft project does not maintain or endorse it.
 
+The interface is set in [Instrument Sans](https://github.com/Instrument/instrument-sans), under the
+[SIL Open Font License](assets/fonts/OFL.txt).
+
 Quire is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT License](LICENSE-MIT), at your option.

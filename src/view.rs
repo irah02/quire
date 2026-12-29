@@ -690,6 +690,17 @@ fn close_preferences() {
 }
 
 /// The accent colours as swatches, then any other colour.
+/// A dialog. Its contents may be 600 pixels wide, which a plain [`modal`]
+/// has no room for beside its padding.
+#[track_caller]
+pub fn dialog<E: IntoElement>(
+    open: Signal<bool>,
+    title: impl Into<SharedString>,
+    body: impl Fn() -> E + 'static,
+) -> Component {
+    wide_modal(open, title, 644., body)
+}
+
 /// The ready colours, and a picker for any other.
 #[track_caller]
 fn accent_row() -> Component {
@@ -806,8 +817,8 @@ pub fn dialogs() -> AnyElement {
     let Some(go) = GO_DIALOG.with(|d| *d.borrow()) else { return div().into_any_element() };
     let prefs_open = PREFS_DIALOG.with(|d| d.borrow().map_or(signal(false), |p| p.open));
     div()
-        .child(modal(go.open, "Go to Page", move || go_body(go)))
-        .child(modal(prefs_open, "Preferences", preferences_body))
+        .child(crate::view::dialog(go.open, "Go to Page", move || go_body(go)))
+        .child(crate::view::dialog(prefs_open, "Preferences", preferences_body))
         .into_any_element()
 }
 

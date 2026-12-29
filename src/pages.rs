@@ -287,6 +287,19 @@ fn best_whole(key: &Key) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// The first page as it is on the screen or in the side panel, unturned and at
+/// least `width` pixels wide, if there is such an image.
+pub fn first_page_shown(doc: DocId, look: usize, width: u32) -> Option<Arc<RenderImage>> {
+    CACHE.with(|c| {
+        // Never drawn itself: only what is there is looked through.
+        let none = Key { doc: doc.0, page: 0, look, rotation: 0, engine: (0, 0), scale: 0, tile: None };
+        c.borrow_mut().images.get_or_nearest(&none, |k| {
+            let same = k.doc == doc.0 && k.page == 0 && k.look == look && k.rotation == 0;
+            (same && k.tile.is_none() && k.engine.0 >= width).then_some(u64::from(k.engine.0))
+        })
+    })
+}
+
 /// Ends a frame: queues the missing images and frees stale ones. Paint it
 /// once, after every view that paints pages.
 pub fn finish() -> impl IntoElement {

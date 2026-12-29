@@ -519,7 +519,7 @@ fn confirm_move(dialog: MoveDialog) {
 /// The app-wide "Move to page" modal, shown while it is open.
 pub fn dialog() -> AnyElement {
     let Some(dialog) = move_dialog() else { return div().into_any_element() };
-    modal(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
+    crate::view::dialog(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
 }
 
 fn move_dialog_body(dialog: MoveDialog) -> impl IntoElement {

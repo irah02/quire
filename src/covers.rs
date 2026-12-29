@@ -131,11 +131,17 @@ pub fn remember(doc: Doc, path: &Path) {
         sleep(Duration::from_millis(if cfg!(test) { 0 } else { 1200 })).await;
         // Read now, not before: it may have been closed again.
         let Some((bytes, config)) = doc::render_source(doc.id) else { return };
+        // Usually the page is on the screen. Drawing it again takes reading
+        // the whole file once more.
+        let shown = crate::pages::first_page_shown(doc.id, doc.look.get_untracked(), WIDTH as u32);
         let Some(width) = doc.pages.with_untracked(|p| p.first().map(|p| p.width)) else { return };
         let to = path.clone();
         let made = spawn_background(async move {
-            let rgba = draw(bytes, config, width)?;
-            write(&dir, &to, &rgba).ok()?;
+            let page = match shown {
+                Some(image) => shrink(&image)?,
+                None => draw(bytes, config, width)?,
+            };
+            write(&dir, &to, &page).ok()?;
             read(&dir, &to)
         })
         .await;
@@ -163,6 +169,43 @@ struct Picture {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
+}
+
+/// A page image at a picture's width: each pixel averages those it covers.
+fn shrink(image: &ripplet::gpui::RenderImage) -> Option<Picture> {
+    let size = image.size(0);
+    let (from_w, from_h) = (size.width.0 as usize, size.height.0 as usize);
+    let bgra = image.as_bytes(0)?;
+    if from_w == 0 || from_h == 0 || bgra.len() != from_w * from_h * 4 {
+        return None;
+    }
+    let width = (WIDTH as usize).min(from_w);
+    let step = from_w as f32 / width as f32;
+    let height = ((from_h as f32 / step) as usize).min((width as f32 * TALLEST) as usize).max(1);
+    let span = |i: usize, end: usize| {
+        let from = ((i as f32 * step) as usize).min(end - 1);
+        from..(((i + 1) as f32 * step) as usize).clamp(from + 1, end)
+    };
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let (mut sum, mut count) = ([0u32; 3], 0);
+            for row in span(y, from_h) {
+                for column in span(x, from_w) {
+                    let i = (row * from_w + column) * 4;
+                    // Laid on white, as the page is shown.
+                    let clear = 255 - u32::from(bgra[i + 3]);
+                    for (s, c) in sum.iter_mut().zip([2, 1, 0]) {
+                        *s += (u32::from(bgra[i + c]) + clear).min(255);
+                    }
+                    count += 1;
+                }
+            }
+            rgba.extend(sum.map(|s| (s / count) as u8));
+            rgba.push(255);
+        }
+    }
+    Some(Picture { width, height, rgba })
 }
 
 fn draw(bytes: Arc<Vec<u8>>, config: pdfcraft_render::RenderConfig, width: f32) -> Option<Picture> {
@@ -267,6 +310,20 @@ mod tests {
         for p in turned.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 40) {
             assert!(p[0].abs_diff(200) <= 4, "{p:?}");
         }
+    }
+
+    #[test]
+    fn a_page_on_the_screen_shrinks_to_a_picture() {
+        // Blue left half, red right half, twice a picture's width.
+        let (w, h) = (WIDTH as u32 * 2, WIDTH as u32 * 2);
+        let row: Vec<u8> =
+            (0..w).flat_map(|x| if x < w / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }).collect();
+        let image =
+            ripplet::paint::PixelBuffer::from_bgra(w, h, row.repeat(h as usize)).unwrap().into_image();
+        let page = shrink(&image).unwrap();
+        assert_eq!((page.width, page.height), (WIDTH as usize, WIDTH as usize));
+        assert_eq!(page.rgba[..4], [0, 0, 255, 255]);
+        assert_eq!(page.rgba[page.rgba.len() - 4..], [255, 0, 0, 255]);
     }
 
     #[test]

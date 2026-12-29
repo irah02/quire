@@ -1484,9 +1484,9 @@ pub fn dialogs() -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.text_open, "Add Text", move || text_body(ui)))
-        .child(modal(ui.image_open, "Add Image", move || image_body(ui)))
-        .child(modal(ui.link_open, "Link Properties", move || link_body(ui)))
+        .child(crate::view::dialog(ui.text_open, "Add Text", move || text_body(ui)))
+        .child(crate::view::dialog(ui.image_open, "Add Image", move || image_body(ui)))
+        .child(crate::view::dialog(ui.link_open, "Link Properties", move || link_body(ui)))
         .into_any_element()
 }
 

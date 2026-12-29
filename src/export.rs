@@ -152,9 +152,9 @@ pub fn init() {
 pub fn dialogs(ws: Workspace) -> AnyElement {
     let Some(ui) = ui() else { return div().into_any_element() };
     div()
-        .child(modal(ui.image_open, "Export to Image", move || image_body(ws, ui)))
-        .child(modal(ui.text_open, "Export to Text", move || text_body(ws, ui)))
-        .child(modal(ui.all_open, "Export All Images", move || all_images_body(ws, ui)))
+        .child(crate::view::dialog(ui.image_open, "Export to Image", move || image_body(ws, ui)))
+        .child(crate::view::dialog(ui.text_open, "Export to Text", move || text_body(ws, ui)))
+        .child(crate::view::dialog(ui.all_open, "Export All Images", move || all_images_body(ws, ui)))
         .into_any_element()
 }
 

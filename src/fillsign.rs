@@ -849,7 +849,7 @@ pub fn dialog() -> AnyElement {
         (true, false) => "Add Initials",
         (true, true) => "Change Initials",
     };
-    modal(ui.dialog_open, title, move || signature_dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.dialog_open, title, move || signature_dialog_body(ui)).into_any_element()
 }
 
 fn signature_dialog_body(ui: Ui) -> impl IntoElement {

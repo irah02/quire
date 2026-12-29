@@ -1486,7 +1486,7 @@ pub fn overlay() -> AnyElement {
     let Some(b) = board() else { return div().into_any_element() };
     let t = use_theme();
     let title = if b.named.get() == 0 { "New Board" } else { "Rename Board" };
-    let naming = modal(b.naming, title, move || {
+    let naming = crate::view::dialog(b.naming, title, move || {
         div()
             .w(px(360.))
             .flex()

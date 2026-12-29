@@ -1067,8 +1067,8 @@ pub fn dialog() -> AnyElement {
     };
     let title = ui.composer_title.get();
     div()
-        .child(modal(ui.composer_open, title, move || composer_body(ui)))
-        .child(modal(ui.stamp_open, "Add a stamp", move || stamp_body(ui)))
+        .child(crate::view::dialog(ui.composer_open, title, move || composer_body(ui)))
+        .child(crate::view::dialog(ui.stamp_open, "Add a stamp", move || stamp_body(ui)))
         .into_any_element()
 }
 

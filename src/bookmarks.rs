@@ -444,7 +444,7 @@ fn styles_body(ui: Ui) -> impl IntoElement {
 /// The app-wide New bookmarks from text styles modal.
 pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
-    modal(ui.open, "New bookmarks from text styles", move || styles_body(ui)).into_any_element()
+    crate::view::dialog(ui.open, "New bookmarks from text styles", move || styles_body(ui)).into_any_element()
 }
 
 /// Registers the bookmark commands.

@@ -1568,7 +1568,8 @@ fn open_scale_dialog(_doc: Doc) {
 /// The app-wide measurement scale modal.
 pub fn dialog() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
-    modal(ui.scale_open, "Set Measurement Scale", move || scale_dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.scale_open, "Set Measurement Scale", move || scale_dialog_body(ui))
+        .into_any_element()
 }
 
 fn scale_dialog_body(ui: Ui) -> impl IntoElement {
@@ -1593,17 +1594,17 @@ fn scale_dialog_body(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .child(
-                    div().w(px(100.)).child(
+                    div().w(px(56.)).child(
                         text_input(ui.scale_page_distance)
                             .key("measure-scale-page-distance")
                             .text_size(t.scaled(13.))
                             .placeholder("1"),
                     ),
                 )
-                .child(div().w(px(90.)).child(select("measure-scale-page-unit", ui.scale_page_unit, options)))
+                .child(div().w(px(160.)).flex_none().child(select("measure-scale-page-unit", ui.scale_page_unit, options)))
                 .child(div().text_size(t.scaled(13.)).text_color(t.muted).child("on the page ="))
                 .child(
-                    div().w(px(100.)).child(
+                    div().w(px(64.)).child(
                         text_input(ui.scale_real_distance)
                             .key("measure-scale-real-distance")
                             .text_size(t.scaled(13.))
@@ -1611,7 +1612,7 @@ fn scale_dialog_body(ui: Ui) -> impl IntoElement {
                     ),
                 )
                 .child(
-                    div().w(px(110.)).child(
+                    div().w(px(64.)).child(
                         text_input(ui.scale_unit)
                             .key("measure-scale-unit")
                             .text_size(t.scaled(13.))

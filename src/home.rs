@@ -84,6 +84,10 @@ pub fn init() {
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
     covers::init(recent_paths());
+    // Search finds a command by what its card says.
+    for &(id, _, name, _) in TOOL_GROUPS.iter().flat_map(|(_, tools)| *tools).chain(EVERYDAY) {
+        command::also_called(id, name);
+    }
 }
 
 /// The persisted recent files, newest first (tracked).
@@ -1210,7 +1214,7 @@ fn run_tool(ws: Workspace, id: SharedString, label: SharedString, enabled: bool,
 /// Tools catalogue shown over a document.
 pub fn dialogs(ws: Workspace) -> Vec<AnyElement> {
     let state = state();
-    let ask = modal(state.ask_open, "Open a Document First", ask_body).into_any_element();
+    let ask = crate::view::dialog(state.ask_open, "Open a Document First", ask_body).into_any_element();
     let catalogue_modal = wide_modal(state.catalogue_open, "All Tools", 920., move || catalogue_dialog(ws));
     vec![ask, catalogue_modal.into_any_element()]
 }

@@ -98,7 +98,7 @@ pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     div()
         .child(wide_modal(ui.shortcuts_open, "Keyboard Shortcuts", 760., move || shortcuts_body(ui)))
-        .child(modal(ui.about_open, "About Quire", about_body))
+        .child(crate::view::dialog(ui.about_open, "About Quire", about_body))
         .into_any_element()
 }
 
@@ -190,7 +190,7 @@ fn shortcuts_body(ui: Ui) -> impl IntoElement {
 /// The text of Help ▸ About.
 fn about_text() -> String {
     format!(
-        "Quire {}\n\nA native PDF reader and workbench built with Ripplet on the PDF engine crates pdfcraft-engine, pdfcraft-render and friends (engine {}).\n\nLicenses\nQuire: MIT OR Apache-2.0\nRipplet: MIT OR Apache-2.0\nPDF engine crates (pdfcraft-engine, pdfcraft-render and friends): MIT OR Apache-2.0\n\nThe PDF engine is used under the MIT OR Apache-2.0 licenses; its credits and license texts are in the README and LICENSE files.",
+        "Quire {}\n\nA native PDF reader and workbench built with Ripplet on the PDF engine crates pdfcraft-engine, pdfcraft-render and friends (engine {}).\n\nLicenses\nQuire: MIT OR Apache-2.0\nRipplet: MIT OR Apache-2.0\nPDF engine crates (pdfcraft-engine, pdfcraft-render and friends): MIT OR Apache-2.0\nInstrument Sans: SIL Open Font License 1.1\n\nThe PDF engine is used under the MIT OR Apache-2.0 licenses; its credits and license texts are in the README and LICENSE files.",
         version(),
         engine_version()
     )
@@ -226,7 +226,7 @@ fn about_body() -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_color(t.accent).child(icon(Icon::Book).size(px(22.))))
+                .child(ripplet::gpui::img(crate::home::logo()).size(px(30.)))
                 .child(
                     div()
                         .text_size(t.scaled(20.))

@@ -415,7 +415,7 @@ pub fn watch_active(ws: Workspace) {
 /// The app-wide Document Properties modal, shown while it is open.
 pub fn dialog() -> AnyElement {
     let Some(dialog) = state() else { return div().into_any_element() };
-    modal(dialog.open, "Document Properties", move || dialog_body(dialog)).into_any_element()
+    crate::view::dialog(dialog.open, "Document Properties", move || dialog_body(dialog)).into_any_element()
 }
 
 fn dialog_body(dialog: PropertiesDialog) -> impl IntoElement {

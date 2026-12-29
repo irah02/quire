@@ -18,8 +18,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   zoom around the pointer, and Ctrl with + and − (main or keypad) steps the zoom. While the zoom
   changes, pages show their nearest rendered size and sharpen once it holds still. Fit width,
   fit page, actual size and zoom steps keep the page you were reading in view.
-* **Fast, measured.** On a ~1280-page text PDF and a 144 Hz laptop panel: 140 fps while scrolling
-  or zooming continuously with no blank pages, about 30 ms to show a page far away, under 1 ms of
+* **Fast, measured.** On a ~1280-page text PDF: no blank pages while scrolling
+  or zooming continuously, about 30 ms to show a page far away, under 1 ms of
   CPU per frame. See [Performance](#performance) for how this compares and how to reproduce it.
 * **Tools at hand.** A floating tool strip beside the page switches between select, hand,
   comment, fill & sign, edit text and redact, with undo and redo below. Select text and a bar
@@ -82,7 +82,7 @@ Quire is young; more of the engine's capabilities are still to come.
 
 ## Performance
 
-Measured on one machine (Linux, Hyprland, 144 Hz laptop panel) with the same ~1280-page text
+Measured on one Linux machine with the same ~1280-page text
 PDF, window size and input for each app. Numbers will differ on yours; `bench/` has the scripts
 and `bench/README.md` the steps.
 

@@ -1472,15 +1472,35 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
 /// neither would have room.
 const BESIDE: f32 = 1000.;
 
+fn is_below() -> bool {
+    let (width, height) = ripplet::window_size();
+    width < BESIDE && height > width * 0.75
+}
+
+/// Whether the board is open.
+pub fn is_open() -> bool {
+    board().is_some_and(|b| b.open.get())
+}
+
+/// The board's width, while it is open beside the page.
+pub fn width_beside() -> Option<f32> {
+    board().filter(|b| b.open.get() && !is_below()).map(|b| b.width.get())
+}
+
+/// The signal holding that width.
+pub fn width() -> Option<Signal<f32>> {
+    board().map(|b| b.width)
+}
+
 /// `main` with the board beside or below it, if that is open.
-pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
+pub fn beside(ws: Workspace, side: crate::sidebar::Sidebar, main: AnyElement) -> AnyElement {
     let Some(b) = board().filter(|b| b.open.get()) else {
         FOCUSED.set(false);
         return main;
     };
     let card = div().size_full().pt(px(2.)).pb(px(12.)).pr(px(12.)).child(pane(ws, b));
-    let (width, height) = ripplet::window_size();
-    if width < BESIDE && height > width * 0.75 {
+    let height = ripplet::window_size().1;
+    if is_below() {
         return split("board-below", b.height, div().size_full().child(main), card.pl(px(12.)))
             .vertical()
             .quiet()
@@ -1493,8 +1513,8 @@ pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
     split("board-split", b.width, div().size_full().child(main), card)
         .quiet()
         .size_second()
-        .min(300.)
-        .max(1200.)
+        .min(crate::panes::BOARD.0)
+        .max(crate::panes::board_most(ws.doc().is_some() && side.panel.get().is_some()))
         .reset_to(420.)
         .into_any_element()
 }

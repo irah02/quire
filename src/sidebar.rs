@@ -30,6 +30,8 @@ pub const SIGNATURES: &str = "signatures";
 
 /// How wide a thumbnail is drawn, in logical pixels.
 const THUMB_W: f32 = 150.;
+/// The panel's width at first, for which that is meant.
+const PANEL_W: f32 = 240.;
 /// Tallest a thumbnail may be; very tall pages shrink their width to fit.
 const THUMB_MAX_H: f32 = 210.;
 /// Space reserved for the page label under each thumbnail.
@@ -144,8 +146,8 @@ pub fn sidebar(doc: Doc, side: Sidebar, page_view: impl IntoElement) -> impl Int
             viewer,
         )
         .quiet()
-        .min(160.)
-        .max(420.)
+        .min(crate::panes::SIDE.0)
+        .max(crate::panes::side_most())
         .reset_to(240.)
         .into_any_element(),
         None => viewer,
@@ -277,12 +279,15 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
             let selected = doc.selected.get();
             let count = pages_info.len();
             let percent = side.thumb_size.get().clamp(50., 150.);
-            if (*last_size.borrow() - percent).abs() > 0.01 {
+            // The pictures grow and shrink with the panel too, and never past it.
+            let width = side.width.get();
+            let scale = (percent / 100. * width / PANEL_W).min((width - 26.) / THUMB_W);
+            if (*last_size.borrow() - scale).abs() > 0.001 {
                 if *last_size.borrow() > 0. {
                     list_state.remeasure();
                     *shown_current.borrow_mut() = None;
                 }
-                *last_size.borrow_mut() = percent;
+                *last_size.borrow_mut() = scale;
             }
             if count == 0 {
                 return panel_frame(
@@ -305,7 +310,6 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                         ),
                 );
             }
-            let scale = percent / 100.;
             let thumb_w = THUMB_W * scale;
             let thumb_max_h = THUMB_MAX_H * scale;
 
@@ -416,17 +420,25 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
             let header = div()
                 .flex()
                 .items_center()
-                .gap_1()
-                .child(
-                    div().w(px(78.)).child(slider("thumbnail-size", side.thumb_size, 50.0..=150.0).step(1.)),
-                )
+                // The slider's knob reaches past its end at 150%.
+                .gap(px(13.))
                 .child(
                     div()
-                        .w(px(32.))
-                        .text_size(t.scaled(10.))
-                        .text_color(t.muted)
-                        .child(format!("{percent:.0}%")),
-                );
+                        .w(px(if width < 200. { 56. } else { 74. }))
+                        .debug_selector(|| "thumbnail-slider".into())
+                        .child(slider("thumbnail-size", side.thumb_size, 50.0..=150.0).step(1.)),
+                )
+                .when(width >= 215., |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .w(px(32.))
+                            .text_right()
+                            .text_size(t.scaled(11.))
+                            .text_color(t.muted)
+                            .child(format!("{percent:.0}%")),
+                    )
+                });
             panel_frame(
                 THUMBNAILS,
                 Some(header.into_any_element()),

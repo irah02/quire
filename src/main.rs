@@ -51,6 +51,7 @@ mod optimize;
 mod organize;
 mod pageops;
 mod pages;
+mod panes;
 mod prepress;
 mod print;
 mod properties;
@@ -237,6 +238,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         find::bind_keys(cx);
         commands::register(ws, side);
         board::init(cx);
+        panes::init(ws, side);
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
         commands::open_paths(ws, files.iter().cloned());
@@ -260,7 +262,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 }
                 None => home::screen(ws).into_any_element(),
             };
-            let center = if read_mode { center } else { board::beside(ws, center) };
+            let center = if read_mode { center } else { board::beside(ws, side, center) };
             let mut root = div()
                 .relative()
                 .size_full()
@@ -421,7 +423,46 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
         .child(menubar::bar(ws))
         .child(document_tabs(ws))
         .child(update::updater().badge())
+        .child(board_button(narrow))
         .child(search)
+}
+
+/// Shows or hides the research board, from every screen.
+fn board_button(narrow: bool) -> impl IntoElement {
+    let t = use_theme();
+    let open = board::is_open();
+    div()
+        .id("board-toggle")
+        .debug_selector(|| "board-toggle".into())
+        .role(Role::Button)
+        .aria_label("Research board")
+        .aria_selected(open)
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .h(px(34.))
+        .map(|d| if narrow { d.w(px(34.)) } else { d.px(px(13.)) })
+        .rounded_full()
+        .border_1()
+        .text_size(t.scaled(14.))
+        .cursor_pointer()
+        .map(|d| {
+            if open {
+                d.bg(t.accent.opacity(0.18)).border_color(t.accent.opacity(0.5)).text_color(t.text)
+            } else {
+                d.bg(t.surface).border_color(t.border).text_color(t.muted)
+            }
+        })
+        .hover(move |s| s.border_color(t.accent.opacity(0.7)).text_color(t.text))
+        .tooltip(tooltip(format!("Research board ({})", command::format_keys("mod-shift-b"))))
+        .on_click(|_, _, _| command::trigger("view.board", Args::new()))
+        .child(icon(Icon::Grid2x2).size(px(15.)))
+        .when(!narrow, |d| d.child("Board"))
 }
 
 /// Document tabs, each with a close button and a context menu (Close,

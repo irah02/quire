@@ -15,6 +15,9 @@ window show.
   files with a password never get one, and Clear deletes them.
 - The light and dark themes, panels, tool bars and dialogs are redrawn to match.
 - In a narrow window the research board is below the page instead of squeezing it.
+- The research board has a button in the top bar.
+- Dragging the side panel or the board makes the others give way, and the page always keeps room to
+  be read. Page pictures in the side panel grow with it.
 - Submenus open beside their item instead of over the menu, and a click no longer closes them.
 
 ### Privacy

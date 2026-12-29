@@ -1527,7 +1527,7 @@ fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppConte
         assert_eq!(crate::view::state().tool.get_untracked(), tool);
     }
     // The dock and the pills never overlap, however narrow the window is.
-    for width in [1600., 1100., 800., 640.] {
+    for width in [1600., 1310., 1290., 1100., 1070., 1000., 960., 900., 800., 640.] {
         q.cx.simulate_resize(gpui::size(px(width), px(800.)));
         settle(q.cx);
         let [page, dock, zoom] = ["page-pill", "tool-strip", "zoom-pill"]
@@ -1558,6 +1558,33 @@ fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppConte
     settle(q.cx);
     assert_eq!(shown(&mut q), 1.);
     assert_eq!(q.cx.debug_bounds("tool-strip").unwrap(), place);
+}
+
+#[gpui::test]
+fn dragging_a_pane_makes_the_others_give_way(cx: &mut TestAppContext) {
+    let mut q = start(cx, "panes");
+    q.open("field-guide.pdf");
+    q.cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    settle(q.cx);
+    click(q.cx, "board-toggle");
+    let width = |q: &mut Quire, name: &'static str| {
+        settle(q.cx);
+        settle(q.cx);
+        f32::from(q.cx.debug_bounds(name).unwrap().size.width)
+    };
+    let (panel, board) = (width(&mut q, "panel-thumbnails"), width(&mut q, "board"));
+    let set = |q: &mut Quire, to: f32| q.cx.update(|_, _| crate::board::width().unwrap().set(to));
+    set(&mut q, 1200.);
+    assert!(width(&mut q, "board") > board + 100.);
+    assert!(width(&mut q, "panel-thumbnails") < panel - 50.);
+    assert!(width(&mut q, "page-view") >= 355.);
+    // Given back, the panel is as wide as before.
+    set(&mut q, 420.);
+    assert_eq!(width(&mut q, "panel-thumbnails"), panel);
+    click(q.cx, "board-toggle");
+    assert!(q.cx.debug_bounds("board").is_none());
+    click(q.cx, "status-fit-page");
+    click(q.cx, "status-fit-width");
 }
 
 /// The page and the home screen keep room to be used, whatever else is open.

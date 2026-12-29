@@ -47,7 +47,7 @@ const TOOLS: &[(&str, Icon, &str, &str, Tool, &str)] = &[
 ];
 
 /// Wide enough a page view for every tool's name, and for the chosen one's.
-const ALL_NAMES: f32 = 960.;
+const ALL_NAMES: f32 = 1000.;
 const ONE_NAME: f32 = 760.;
 /// Narrower than this, the pills leave out their buttons.
 const PILL_BUTTONS: f32 = 680.;
@@ -282,6 +282,20 @@ fn dock() -> Component {
     })
 }
 
+/// Whether there is room for the two fits beside the zoom as well.
+fn fit_buttons(state: State) -> bool {
+    // Half of what the dock leaves, for a dock with all, one or no names.
+    let room = state.room.get();
+    let dock = if room >= ALL_NAMES {
+        560.
+    } else if room >= ONE_NAME {
+        356.
+    } else {
+        296.
+    };
+    state.two_rows() || (pill_buttons(state) && (room - 44. - dock) / 2. >= 196.)
+}
+
 /// Whether there is room for a pill's buttons beside its number.
 fn pill_buttons(state: State) -> bool {
     !state.slim() && !(ONE_ROW..PILL_BUTTONS).contains(&state.room.get())
@@ -380,7 +394,25 @@ fn zoom_pill(doc: Doc) -> Component {
                         )
                         .children(
                             buttons.then(|| tool("status-zoom-in", Icon::Plus, "Zoom in", "view.zoom-in")),
-                        ),
+                        )
+                        .when(fit_buttons(state), |d| {
+                            let fit = doc.fit.get();
+                            d.child(divider(&t))
+                                .child(fit_tool(
+                                    "status-fit-width",
+                                    Icon::ArrowLeftRight,
+                                    "Fit width",
+                                    fit == Fit::Width,
+                                    "view.fit-width",
+                                ))
+                                .child(fit_tool(
+                                    "status-fit-page",
+                                    Icon::Maximize,
+                                    "Fit page",
+                                    fit == Fit::Page,
+                                    "view.fit-page",
+                                ))
+                        }),
                 )
                 .children(panel)
         }
@@ -430,13 +462,13 @@ fn zoom_panel(doc: Doc, open: Signal<bool>, t: &Theme) -> impl IntoElement + use
         .on_mouse_down_out(move |_, _, _| open.set(false))
         .child(div().px_2().pt_1().pb_2().child(zoom_slider(doc)))
         .child(choice(
-            "status-fit-width",
+            "zoom-fit-width",
             Icon::ArrowLeftRight,
             "Fit width",
             fit == Fit::Width,
             "view.fit-width",
         ))
-        .child(choice("status-fit-page", Icon::Maximize, "Fit page", fit == Fit::Page, "view.fit-page"))
+        .child(choice("zoom-fit-page", Icon::Maximize, "Fit page", fit == Fit::Page, "view.fit-page"))
         .child(choice("status-actual-size", Icon::Search, "Actual size", false, "view.actual-size"))
 }
 
@@ -465,6 +497,12 @@ fn zoom_slider(doc: Doc) -> Component {
             )
         }
     })
+}
+
+fn fit_tool(id: &'static str, ic: Icon, name: &'static str, on: bool, cmd: &'static str) -> Stateful<Div> {
+    let keys = command::format_keys(if cmd == "view.fit-width" { "mod-2" } else { "mod-1" });
+    let tip = format!("{name} ({keys})");
+    icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
 }
 
 fn tool(id: &'static str, ic: Icon, tip: &'static str, cmd: &'static str) -> Stateful<Div> {

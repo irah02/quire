@@ -7231,9 +7231,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet"
-version = "2.4.0"
+version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4dbbbe266e41d59520a4781f9d8bd54c86ae6acaef68b2cc53f982a3b9650e6"
+checksum = "b2b1d0fdc5c425d250a000660ebbf069f8622564f61ff35216d229878a47a1b8"
 dependencies = [
  "ashpd 0.13.13",
  "futures",
@@ -7252,9 +7252,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet-macros"
-version = "2.4.0"
+version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11463e2d834ec838d1a9896accd10ed5b216b7b876c848b9233a15323b9df16b"
+checksum = "2be66a2d9a9b7816227d250fef292ac9fb9eddee85a551f17a1167b5adf3c9b8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7263,15 +7263,15 @@ dependencies = [
 
 [[package]]
 name = "ripplet-reactive"
-version = "2.4.0"
+version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb3850a96f452c87a5a4a5588e8f25d6766b389d742759d5469cfd9a1db7bb78"
+checksum = "bea0feac097d88b06dd48994be9a05a774e4ec73eb08af8675e0b65d7d971dca"
 
 [[package]]
 name = "ripplet-update"
-version = "2.4.0"
+version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b81b19d72896de420c1274737abd172f7cf36635ab9d2baf154f5aa74f434392"
+checksum = "a08a48ddd06c3976bcb95e91fda4840e932be172a9bf158d61c022808794a0d0"
 dependencies = [
  "ed25519-dalek",
  "ripplet",

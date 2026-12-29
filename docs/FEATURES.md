@@ -75,7 +75,7 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `view.next_view` | Next view | `view.next_view` | partial | Forward counterpart of view.previous_view. |
 | `view.focus_page_input` | Go to page… | `view.focus_page_input` | done | Opens the Go to Page prompt (or takes a page argument under automation). |
 | `view.rulers` | Rulers | `view.rulers` | partial | Simple tick-mark rulers along the top and left edges; no numeric labels. |
-| `ui.dock.reset` | Reset side panels | `ui.dock.reset` | done | Resets the sidebar panel, width and thumbnail size; there is no floating dock layout. |
+| `ui.dock.reset` | Reset side panels | `ui.dock.reset` | done | Resets the sidebar panel and its width; there is no floating dock layout. |
 | `view.theme` | Switch light / dark theme | `view.toggle-theme` | done | Toggles light/dark theme. |
 | `view.theme.system` | Use system setting | `view.theme.system` | done | Follows the window appearance captured at startup. |
 | `view.theme.light` | Light gray | `view.theme.light` | done | Light interface theme. |

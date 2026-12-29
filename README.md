@@ -14,15 +14,14 @@ A fast, native PDF reader and workbench for the desktop, built with
   screen and placed on the pixel grid, so text stays as sharp as the PDF allows at any zoom and
   display scale. Pages render on the engine's thread pool. Pages you have scrolled past are
   never rendered, and a page at the previous zoom fills in while the sharp one renders.
-* **Smooth zoom and scroll.** Ctrl+scroll, a touchpad pinch or the status bar's zoom slider
-  zoom around the pointer, and Ctrl with + and − (main or keypad) steps the zoom. While the zoom
+* **Smooth zoom and scroll.** Ctrl+scroll or a touchpad pinch zooms around the pointer, and Ctrl with + and − (main or keypad) steps the zoom. While the zoom
   changes, pages show their nearest rendered size and sharpen once it holds still. Fit width,
   fit page, actual size and zoom steps keep the page you were reading in view.
 * **Fast, measured.** On a 1276-page text PDF: no blank pages while scrolling
   or zooming continuously, about 50 ms to show a page far away, under 1 ms of
   CPU per frame. See [Performance](#performance) for how this compares and how to reproduce it.
-* **Tools at hand.** A floating tool strip beside the page switches between select, hand,
-  comment, fill & sign, edit text and redact, with undo and redo below. Select text and a bar
+* **Tools at hand.** A dock below the page switches between select, hand, comment, fill &
+  sign, edit text and redact, with undo and redo beside them. It slides away while you scroll. Select text and a bar
   offers highlight, underline, strike-out, squiggle, comment, copy, redact and find
   (Ctrl+Alt+H / U / S / M); select a comment and it offers colours, edit, reply and delete.
   Comments, signatures and shapes move by dragging and resize by their handles.
@@ -37,15 +36,15 @@ A fast, native PDF reader and workbench for the desktop, built with
   thread, every match is highlighted and the current one is scrolled into view. Match case and
   whole words are options.
 * **Sidebar.** Page thumbnails in a virtualized list (each row as tall as its page, with
-  multi-select), the bookmark outline, and document properties. Its width and the open
-  panel are remembered.
+  multi-select), the bookmark outline, and document properties. The
+  pictures are as big as the panel is wide. Its width and the open panel are remembered.
 * **Links that peek.** Rest on a link to see the page it leads to; click to go there, and
   Previous View brings you back. Each file reopens where you left off,
   in the layout you read it in.
 * **Carry comments over.** Got a new version of a document? Tools → Carry Over Comments moves
   the old version's comments to the same words. It shows you the unsure ones one by one, with
   a picture of the likely spot.
-* **Research board.** Ctrl+Shift+B opens a canvas beside the document. Drag passages onto it from
+* **Research board.** The Board button (Ctrl+Shift+B) opens a canvas beside the document. Drag passages onto it from
   any PDF, add areas of pages as pictures, and write notes of your own; arrange, colour and tidy
   them up. Each card's source leads back to where you read it. Keep as many boards as you like.
 * **Updates itself.** Quire looks for a new version once a day, says what's new, and installs it when
@@ -55,9 +54,11 @@ A fast, native PDF reader and workbench for the desktop, built with
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
   every edit is undoable and Undo/Redo in the Edit menu name the step.
+* **Your colour.** Dark and light themes, eight accent colours in View ▸ Accent Colour, and any
+  other in Preferences.
 * **Tabs.** Open several documents at once, each with its own zoom, position and undo history.
-* **Home screen.** With no document open, Quire shows its mark, a big Open button, recent files
-  (with their last-opened times and missing files greyed out) and an All Tools catalogue of every
+* **Home screen.** With no document open, Quire shows an Open button, the first page of your
+  recent files (missing ones greyed out) and an All Tools catalogue of every
   command grouped by category. Drop PDFs onto the window or page view to open them.
 * **Fill & Sign.** Type text onto a page, place checkmarks, crosses, dots, lines and today's
   date, and sign or initial with a drawn or typed signature saved in the app's data folder and
@@ -126,10 +127,10 @@ seconds. `samples/` holds small PDFs made for trying Quire and for its tests (co
 layers, attachments, bookmarks, encryption, a scan, two versions to compare, pages of mixed
 sizes), most with the HTML they were printed from.
 
-To build against a local checkout of Ripplet instead of GitHub, create `.cargo/config.toml`:
+To build against a local checkout of Ripplet instead of the released one, create `.cargo/config.toml`:
 
 ```toml
-[patch."https://github.com/irah02/ripplet"]
+[patch.crates-io]
 ripplet = { path = "../ripplet/crates/ripplet" }
 ```
 

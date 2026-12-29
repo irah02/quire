@@ -3,7 +3,7 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
-## Unreleased
+## 0.5.0
 
 ### A new look
 

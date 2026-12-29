@@ -738,7 +738,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex_col()
                 .px_2()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()

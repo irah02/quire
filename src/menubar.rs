@@ -219,6 +219,21 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                         Cmd("view.theme.dark"),
                     ],
                 ),
+                Submenu(
+                    "Accent Colour",
+                    &[
+                        Cmd("view.accent.red"),
+                        Cmd("view.accent.orange"),
+                        Cmd("view.accent.yellow"),
+                        Cmd("view.accent.green"),
+                        Cmd("view.accent.teal"),
+                        Cmd("view.accent.blue"),
+                        Cmd("view.accent.violet"),
+                        Cmd("view.accent.grey"),
+                        Sep,
+                        Cmd("app.preferences"),
+                    ],
+                ),
             ],
         ),
         (
@@ -674,6 +689,17 @@ fn render(
     let mut row =
         div().id("quire-menubar").debug_selector(|| "quire-menubar".into()).flex().items_center().gap_1();
 
+    // A narrow window shows one button; the menus replace it while one is open.
+    if active_now.is_none() && ripplet::window_size().0 < crate::NARROW {
+        return row
+            .child(
+                ripplet::ui::icon_button("menubar-menus", Icon::Menu, "Menus", false)
+                    .size(px(34.))
+                    .on_click(move |_, _, _| active.set(Some(0))),
+            )
+            .into_any_element();
+    }
+
     for (menu_index, (name, entries)) in defs.iter().enumerate() {
         let is_open = active_now == Some(menu_index);
         let menu_name = *name;
@@ -683,15 +709,15 @@ fn render(
             .role(Role::Button)
             .aria_label(menu_name)
             .px_2()
-            .h(t.scaled(24.))
+            .h(px(32.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(t.corner(5.))
             .cursor_pointer()
-            .text_color(t.text)
+            .text_color(if is_open { t.text } else { t.muted })
             .text_size(t.scaled(14.))
             .when(is_open, |d| d.bg(t.border))
-            .hover(move |s| s.bg(t.border.opacity(0.7)))
+            .hover(move |s| s.bg(t.border.opacity(0.7)).text_color(t.text))
             .on_click(move |_, _, _| {
                 if active.get_untracked() == Some(menu_index) {
                     active.set(None);
@@ -702,7 +728,7 @@ fn render(
                 sub_open.set(None);
             })
             .child(menu_name);
-        let mut wrapper = div().flex().flex_col().child(trigger);
+        let mut wrapper = div().relative().child(trigger);
         if is_open {
             let ctx = MenuContext {
                 all: &all,
@@ -719,10 +745,10 @@ fn render(
                 .id(("quire-menubar-menu", menu_index))
                 .occlude()
                 .min_w(px(240.))
-                .p_1()
+                .p(px(6.))
                 .flex()
                 .flex_col()
-                .rounded_md()
+                .rounded(t.corner(7.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.surface)
@@ -730,8 +756,9 @@ fn render(
                 .text_size(t.scaled(14.))
                 .shadow_lg()
                 .children(build_rows(&ctx, entries, "quire-menu"));
-            wrapper = wrapper
-                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel)).with_priority(1));
+            wrapper = wrapper.child(div().absolute().left_0().top(px(38.)).child(
+                deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel)).with_priority(1),
+            ));
         }
         row = row.child(wrapper);
     }
@@ -741,14 +768,16 @@ fn render(
             .id("quire-menubar-backdrop")
             .occlude()
             .w(viewport.width)
-            .h(viewport.height - px(36.))
+            .h(viewport.height - px(crate::BAR_HEIGHT))
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 active.set(None);
                 recent_open.set(false);
                 sub_open.set(None);
             });
-        row =
-            row.child(deferred(anchored().position(point(px(0.), px(36.))).child(backdrop)).with_priority(0));
+        row = row.child(
+            deferred(anchored().position(point(px(0.), px(crate::BAR_HEIGHT))).child(backdrop))
+                .with_priority(0),
+        );
     }
     row.into_any_element()
 }
@@ -859,7 +888,7 @@ fn submenu_row(
         .gap_6()
         .px_2()
         .h(t.scaled(28.))
-        .rounded(px(4.))
+        .rounded(t.corner(5.))
         .text_color(fg)
         .when(enabled, |d| d.cursor_pointer())
         .when(open, |d| d.bg(t.border.opacity(0.7)))
@@ -886,10 +915,10 @@ fn submenu_row(
             .id(format!("{sub_prefix}-panel"))
             .occlude()
             .min_w(px(240.))
-            .p_1()
+            .p(px(6.))
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded(t.corner(7.))
             .border_1()
             .border_color(t.border)
             .bg(t.surface)
@@ -921,7 +950,7 @@ fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
         .gap_6()
         .px_2()
         .h(t.scaled(28.))
-        .rounded(px(4.))
+        .rounded(t.corner(5.))
         .cursor_pointer()
         .text_color(t.text)
         .when(ctx.recent_now, |d| d.bg(t.border.opacity(0.7)))
@@ -940,10 +969,10 @@ fn recent_submenu(ctx: &MenuContext<'_>, row_index: usize) -> AnyElement {
             .id("quire-recent-submenu")
             .occlude()
             .min_w(px(240.))
-            .p_1()
+            .p(px(6.))
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded(t.corner(7.))
             .border_1()
             .border_color(t.border)
             .bg(t.surface)
@@ -1042,7 +1071,7 @@ fn menu_item_row(
         .items_center()
         .justify_between()
         .gap_6()
-        .rounded(px(4.))
+        .rounded(t.corner(5.))
         .text_color(fg)
         .child(label);
     if enabled {

@@ -1334,7 +1334,9 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     let doc = q.open("compare-old.pdf");
     let path = doc.path.get_untracked().unwrap();
     assert!(!ripplet::testing::exists(q.cx, "update-badge"));
-    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n"));
+    q.cx.update(|_, _| {
+        crate::update::updater().pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n")
+    });
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
@@ -1461,4 +1463,126 @@ fn a_change_to_a_document_is_seen_whole(cx: &mut TestAppContext) {
     });
     doc.apply(pdfcraft_engine::Edit::DeletePages { pages: (1..count).collect() }).unwrap();
     assert_eq!(*seen.borrow(), [(count - 1, count), (0, 1)]);
+}
+
+// ---- The window's look ----------------------------------------------------
+
+#[gpui::test]
+fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestAppContext) {
+    let mut q = start(cx, "covers");
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    let cover = q.cx.update(|_, _| crate::covers::of(&path)).expect("a picture of the first page");
+    assert!(crate::covers::png_ratio(cover.straight.bytes()) > 1.2);
+    let folder = q.dir.join("data/covers");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+    #[cfg(unix)]
+    for private in [q.dir.join("data"), folder.clone()] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o700, "{private:?}");
+    }
+
+    // One that asked for a password gets a plain card.
+    let locked = q.dir.join("form.pdf");
+    q.open("form.pdf");
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 6);
+    q.run("document.protect", json!({ "open_password": "open sesame" }));
+    q.run("file.save", json!({}));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3, "it has a password now");
+    q.run("file.close", json!({}));
+    q.run("file.open", json!({ "path": locked, "password": "open sesame" }));
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    let locked = locked.canonicalize().unwrap().display().to_string();
+    assert!(q.cx.update(|_, _| crate::home::is_recent(&locked)));
+    assert!(q.cx.update(|_, _| crate::covers::of(&locked)).is_none());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+
+    // The home screen opens them; clearing the list deletes the pictures.
+    for doc in q.ws.docs.get_untracked() {
+        q.ws.close(doc.id);
+    }
+    settle(q.cx);
+    click(q.cx, "recent-1");
+    assert_eq!(q.ws.doc().unwrap().name.get_untracked(), "field-guide.pdf");
+    q.cx.update(|_, _| crate::home::clear_recent()).unwrap();
+    assert!(!folder.exists());
+    assert!(q.cx.update(|_, _| crate::covers::of(&path)).is_none());
+}
+
+#[gpui::test]
+fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dock");
+    let doc = q.open("field-guide.pdf");
+    for (button, tool) in [
+        ("strip-hand", crate::view::Tool::Hand),
+        ("strip-redact", crate::view::Tool::Redact),
+        ("strip-select", crate::view::Tool::Select),
+    ] {
+        click(q.cx, button);
+        assert_eq!(crate::view::state().tool.get_untracked(), tool);
+    }
+    // The dock and the pills never overlap, however narrow the window is.
+    for width in [1600., 1100., 800., 640.] {
+        q.cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle(q.cx);
+        let [page, dock, zoom] = ["page-pill", "tool-strip", "zoom-pill"]
+            .map(|s| q.cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s} at {width}")));
+        for (a, b) in [(page, dock), (dock, zoom), (page, zoom)] {
+            assert!(!a.intersects(&b), "{width}: {a:?} {b:?}");
+        }
+        assert!(zoom.right() <= px(width), "{width}: {zoom:?}");
+    }
+    q.cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    settle(q.cx);
+    click(q.cx, "status-next");
+    assert_eq!(doc.current.get_untracked(), 1);
+    click(q.cx, "status-zoom");
+    click(q.cx, "status-actual-size");
+    assert_eq!(doc.zoom.get_untracked(), 1.);
+    assert!(q.cx.debug_bounds("zoom-panel").is_none());
+
+    let shown = |q: &mut Quire| q.cx.update(|_, _| crate::toolstrip::shown());
+    assert_eq!(shown(&mut q), 1.);
+    q.cx.update(|_, _| crate::toolstrip::hush());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    settle(q.cx);
+    assert!(shown(&mut q) < 0.2);
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    assert_eq!(shown(&mut q), 1.);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn menus_fold_into_one_button_in_a_narrow_window(cx: &mut TestAppContext) {
+    let q = start(cx, "folded");
+    q.cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("menubar-File").is_some() && q.cx.debug_bounds("menubar-menus").is_none());
+    q.cx.simulate_resize(gpui::size(px(800.), px(800.)));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("menubar-File").is_none());
+    click(q.cx, "menubar-menus");
+    click(q.cx, "menubar-View");
+    press(q.cx, "escape");
+    assert!(q.cx.debug_bounds("menubar-menus").is_some());
+}
+
+#[gpui::test]
+fn the_accent_colour_applies_at_once_and_is_remembered(cx: &mut TestAppContext) {
+    let mut q = start(cx, "accent");
+    let accent = |q: &mut Quire| q.cx.update(|_, _| crate::view::state().accent.get_untracked());
+    let red = accent(&mut q);
+    q.run("view.accent.blue", json!({}));
+    let blue = accent(&mut q);
+    assert_ne!(red, blue);
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    settle(q.cx);
+    let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
+    assert!(saved.contains("view_accent"), "{saved}");
 }

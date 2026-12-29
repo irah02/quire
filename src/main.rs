@@ -27,6 +27,7 @@ mod carry_dialog;
 mod commands;
 mod compare;
 mod content;
+mod covers;
 mod create;
 mod doc;
 mod edit_text;
@@ -41,6 +42,7 @@ mod home;
 mod jobs;
 mod layers;
 mod links;
+mod look;
 mod marks;
 mod measure;
 mod menubar;
@@ -78,10 +80,12 @@ mod wordcount;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use doc::{Fit, Workspace};
-use ripplet::gpui::{ExternalPaths, FontWeight, MouseButton, NavigationDirection, Role};
+use doc::Workspace;
+use ripplet::gpui::{
+    ExternalPaths, FontWeight, MouseButton, NavigationDirection, Role, linear_color_stop, linear_gradient,
+};
 use ripplet::prelude::*;
-use ripplet::ui::{Theme, icon_button};
+use ripplet::ui::icon_button;
 
 use crate::view::use_theme;
 
@@ -94,7 +98,12 @@ fn main() {
     App::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
-        .theme(Theme::studio())
+        .theme(look::theme(false, look::default_accent()))
+        .font(include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf"))
+        .font(include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf"))
+        .font(include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf"))
+        .font(include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf"))
+        .font_family("Instrument Sans")
         .automation(true)
         .remember_window()
         .run(move || {
@@ -145,6 +154,11 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
 
 fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
     component_with(move |window, cx| {
+        if let Some(dir) = data_dir()
+            && let Err(error) = files::create_private_dir(&dir)
+        {
+            eprintln!("{error}");
+        }
         view::init(window, cx);
         if two_paged {
             view::apply_two_paged();
@@ -191,6 +205,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         properties::watch_active(ws);
         annot::init();
         quickbar::init();
+        toolstrip::init();
         bookmarks::init();
         annot::watch_active(ws);
         fillsign::init();
@@ -247,6 +262,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             };
             let center = if read_mode { center } else { board::beside(ws, center) };
             let mut root = div()
+                .relative()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -263,9 +279,17 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 })
                 .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()));
             if !read_mode {
+                // A little of the accent colour falls on the top of the window.
+                let glow = |strength: f32| {
+                    t.accent.opacity(if t.background.l < 0.5 { strength } else { strength * 0.5 })
+                };
                 root = root
-                    .child(cached_bar(36., move || title_bar(ws)))
-                    .child(document_tabs(ws))
+                    .child(div().absolute().top_0().left_0().right_0().h(px(420.)).bg(linear_gradient(
+                        180.,
+                        linear_color_stop(glow(0.17), 0.),
+                        linear_color_stop(glow(0.), 1.),
+                    )))
+                    .child(cached_bar(BAR_HEIGHT, move || title_bar(ws)))
                     .child(security::notice_bar(ws));
             }
             root = root.child(
@@ -275,9 +299,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                     .on_drop(move |paths: &ExternalPaths, _, _| home::open_dropped(paths.paths()))
                     .child(center),
             );
-            if !read_mode {
-                root = root.child(cached_bar(32., move || status_bar(ws)));
-            }
             root.child(organize::dialog())
                 .child(pageops::dialogs())
                 .child(view::dialogs())
@@ -325,6 +346,11 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
 // Chrome
 // ===========================================================================
 
+/// The top bar's height.
+pub const BAR_HEIGHT: f32 = 52.;
+/// Windows narrower than this fold the menus into one button.
+pub const NARROW: f32 = 1040.;
+
 /// Runs a command bound to a mouse side button, if it can run now.
 fn side_button(id: &str) {
     if command::is_enabled(id) {
@@ -348,68 +374,54 @@ fn cached_bar<E: IntoElement>(height: f32, bar: impl Fn() -> E + 'static) -> Com
     .cached(StyleRefinement::default().w_full().h(px(height)).flex_none())
 }
 
+/// The one bar at the top: the menus, the open documents and command search.
+/// In a narrow window the menus fold into one button and the search box into
+/// its icon.
 fn title_bar(ws: Workspace) -> impl IntoElement {
     let t = use_theme();
-    let title = ws.doc().map(|d| (d.name.get(), d.dirty.get()));
-    let centered =
-        div().absolute().inset_0().flex().items_center().justify_center().text_color(t.muted).children(
-            title.map(|(name, dirty)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(name)
-                    .when(dirty, |d| d.child(div().size(px(6.)).rounded_full().bg(t.accent)))
-            }),
-        );
-    div()
-        .relative()
-        .h(px(36.))
+    let narrow = window_size().0 < NARROW;
+    let search_tip = format!("Search commands ({})", command::format_keys("mod-shift-p"));
+    let search = div()
+        .id("search")
+        .debug_selector(|| "search".into())
+        .role(Role::Button)
+        .aria_label("Search commands")
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
         .flex_none()
         .flex()
         .items_center()
-        .px_2()
         .gap_2()
+        .h(px(34.))
+        .map(|d| if narrow { d.w(px(34.)).justify_center() } else { d.w(px(230.)).px(px(13.)) })
+        .rounded_full()
         .bg(t.surface)
-        .border_b_1()
+        .border_1()
         .border_color(t.border)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .pr_2()
-                .child(ripplet::gpui::img(home::logo()).size(px(18.)))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Quire")),
-        )
+        .text_color(t.muted)
+        .text_size(t.scaled(14.))
+        .cursor_pointer()
+        .hover(move |s| s.border_color(t.accent.opacity(0.7)).text_color(t.text))
+        .tooltip(tooltip(search_tip))
+        .on_click(|_, _, _| command::trigger("palette.open", Args::new()))
+        .child(icon(Icon::Search).size(px(15.)))
+        .when(!narrow, |d| {
+            d.child(div().flex_1().child("Find a command"))
+                .child(div().text_size(t.scaled(12.)).child(command::format_keys("mod-shift-p")))
+        });
+    div()
+        .h(px(BAR_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px(px(12.))
+        .gap_2()
+        .child(ripplet::gpui::img(home::logo()).size(px(24.)).flex_none())
         .child(menubar::bar(ws))
-        .child(centered)
-        .child(div().flex_1())
+        .child(document_tabs(ws))
         .child(update::updater().badge())
-        .child(
-            div()
-                .id("search")
-                .relative()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w(px(240.))
-                .h(px(26.))
-                .px_2()
-                .rounded_md()
-                .bg(t.background)
-                .border_1()
-                .border_color(t.border)
-                .text_color(t.muted)
-                .text_xs()
-                .cursor_pointer()
-                .hover(|s| s.border_color(t.accent.opacity(0.6)))
-                .tooltip(tooltip(format!("Search commands ({})", command::format_keys("mod-shift-p"))))
-                .on_click(|_, _, _| command::trigger("palette.open", Args::new()))
-                .child(icon(Icon::Search).size(px(13.)))
-                .child(div().flex_1().child("Search commands"))
-                .child(command::format_keys("mod-shift-p")),
-        )
+        .child(search)
 }
 
 /// Document tabs, each with a close button and a context menu (Close,
@@ -420,7 +432,7 @@ fn document_tabs(ws: Workspace) -> impl IntoElement {
     let docs = ws.docs.get();
     let active = ws.active.get();
     let ids: Vec<pdfcraft_engine::DocId> = docs.iter().map(|d| d.id).collect();
-    div().flex_none().bg(t.surface).when(!docs.is_empty(), |d| {
+    div().flex_1().min_w_0().h_full().flex().items_center().justify_center().when(!docs.is_empty(), |d| {
         d.child(
             div()
                 .id("docs")
@@ -445,18 +457,15 @@ fn document_tabs(ws: Workspace) -> impl IntoElement {
                     cx.stop_propagation();
                 })
                 .flex()
-                .items_end()
-                .flex_none()
-                .h(t.scaled(34.))
-                .bg(t.background)
-                .border_b_1()
-                .border_color(t.border)
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .overflow_x_scroll()
                 .children(
                     docs.iter().enumerate().map(|(i, doc)| document_tab(ws, *doc, i, active == Some(doc.id))),
                 )
-                .child(div().flex_1())
                 .child(
-                    div().h_full().flex().items_center().px_2().child(
+                    div().flex_none().child(
                         icon_button(
                             "docs-open",
                             Icon::Plus,
@@ -487,15 +496,22 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
         .flex()
         .items_center()
         .gap_2()
-        .h(t.scaled(34.))
-        .px_3()
+        .flex_none()
+        .h(px(34.))
+        .pl(px(14.))
+        .pr(px(8.))
+        .rounded_full()
+        .border_1()
         .cursor_pointer()
-        .text_sm()
-        .when(on, |d| d.text_color(t.text).font_weight(FontWeight::MEDIUM))
-        .when(!on, |d| d.text_color(t.muted).hover(move |s| s.text_color(t.text)))
-        .border_r_1()
-        .border_color(t.border)
-        .when(on, |d| d.bg(t.surface).border_t_2().border_color(t.accent))
+        .text_size(t.scaled(14.))
+        .when(on, |d| {
+            d.text_color(t.text).font_weight(FontWeight::MEDIUM).bg(t.surface).border_color(t.border)
+        })
+        .when(!on, |d| {
+            d.text_color(t.muted)
+                .border_color(ripplet::gpui::transparent_black())
+                .hover(move |s| s.text_color(t.text).bg(t.border.opacity(0.4)))
+        })
         .on_click(move |_, _, _| ws.active.set(Some(id)))
         .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
             cx.stop_propagation();
@@ -516,7 +532,7 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
                 .items_center()
                 .justify_center()
                 .size(px(18.))
-                .rounded_sm()
+                .rounded_full()
                 .text_color(t.muted)
                 .hover(move |s| s.bg(t.border).text_color(t.text))
                 .on_click(move |_, _, cx| {
@@ -546,133 +562,4 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
             reveal,
         ]
     })
-}
-
-/// The status bar's zoom slider. It moves on a log scale (each doubling
-/// is the same distance), and is its own component, so dragging re-renders
-/// only it and the pages.
-#[track_caller]
-fn zoom_slider(ws: Workspace) -> Component {
-    component(move || {
-        // `pos` is log2 of the zoom; it follows the document's zoom, and
-        // dragging it zooms the document about the view's centre.
-        let pos = signal(0f32);
-        watch(
-            move || ws.doc().map(|d| d.zoom.get()),
-            move |zoom, _| {
-                if let Some(z) = zoom {
-                    pos.set(z.max(viewer::MIN_ZOOM).log2());
-                }
-            },
-            true,
-        );
-        watch(
-            move || pos.get(),
-            move |&p, _| {
-                if let Some(doc) = ws.doc()
-                    && (doc.zoom.get_untracked().max(viewer::MIN_ZOOM).log2() - p).abs() > 0.005
-                {
-                    viewer::zoom_to(doc, p.exp2(), None);
-                }
-            },
-            false,
-        );
-        move |_, _| {
-            div()
-                .id("status-zoom-slider")
-                .debug_selector(|| "status-zoom-slider".into())
-                .w(px(120.))
-                .tooltip(tooltip("Zoom"))
-                .child(
-                    slider("zoom-slider", pos, viewer::MIN_ZOOM.log2()..=viewer::MAX_ZOOM.log2()).step(0.01),
-                )
-        }
-    })
-}
-
-fn status_bar(ws: Workspace) -> impl IntoElement {
-    let t = use_theme();
-    let bar = div()
-        .h(px(32.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .bg(t.surface)
-        .border_t_1()
-        .border_color(t.border)
-        .text_xs()
-        .text_color(t.muted);
-    let Some(doc) = ws.doc() else { return bar.child("No document") };
-    let pages = doc.pages.get();
-    let current = doc.current.get();
-    let label = pages.get(current).map(|p| p.label.clone()).unwrap_or_default();
-    let number = (current + 1).to_string();
-    let page_text = if label.is_empty() || label == number {
-        format!("Page {number} of {}", pages.len())
-    } else {
-        format!("{label} ({number} of {})", pages.len())
-    };
-    let size = pages.get(current).map(|p| format!("{:.0} × {:.0} pt", p.width, p.height)).unwrap_or_default();
-    let fit = doc.fit.get();
-    let zoom = doc.zoom.get();
-    let tool = |id: &'static str, ic: Icon, tip: &'static str, on: bool, cmd: &'static str| {
-        icon_button(id, ic, tip, on).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
-    };
-    let divider = || div().w(px(1.)).h(px(16.)).mx_1().bg(t.border);
-    // Left: where you are. Right: how big. The tools float over the page
-    // (toolstrip); page layout, view rotation and the theme are in the View
-    // menu.
-    let left = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap_1()
-        .child(tool("status-prev", Icon::ChevronUp, "Previous page", false, "go.previous-page"))
-        .child(tool("status-next", Icon::ChevronDown, "Next page", false, "go.next-page"))
-        .child(
-            div()
-                .id("status-page")
-                .debug_selector(|| "status-page".into())
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(t.text)
-                .hover(move |s| s.bg(t.border.opacity(0.5)))
-                .tooltip(tooltip(format!("Go to page… · {size}")))
-                .on_click(|_, _, _| command::trigger("go.page", Args::new()))
-                .child(page_text),
-        )
-        .child(divider())
-        .child(zoom_slider(ws));
-    let right = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap_1()
-        .child(tool(
-            "status-fit-width",
-            Icon::ArrowLeftRight,
-            "Fit width",
-            fit == Fit::Width,
-            "view.fit-width",
-        ))
-        .child(tool("status-fit-page", Icon::Maximize, "Fit page", fit == Fit::Page, "view.fit-page"))
-        .child(divider())
-        .child(tool("status-zoom-out", Icon::ZoomOut, "Zoom out", false, "view.zoom-out"))
-        .child(
-            div()
-                .id("status-zoom")
-                .debug_selector(|| "status-zoom".into())
-                .w(px(48.))
-                .text_center()
-                .text_color(t.text)
-                .child(format!("{:.0}%", zoom * 100.)),
-        )
-        .child(tool("status-zoom-in", Icon::ZoomIn, "Zoom in", false, "view.zoom-in"));
-    bar.child(left).child(right)
 }

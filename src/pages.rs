@@ -541,9 +541,14 @@ pub fn paint_page_rotated(
         size(px(g.output.0 as f32 / device), px(g.output.1 as f32 / device)),
     );
     if shadow {
-        for (spread, alpha) in [(6., 0.04), (3., 0.06), (1., 0.10)] {
-            window.paint_quad(fill(rect.dilate(px(spread)), Hsla { a: alpha, ..black() }));
-        }
+        let soft = |down: f32, blur: f32, alpha: f32| ripplet::gpui::BoxShadow {
+            color: Hsla { a: alpha, ..black() },
+            offset: point(px(0.), px(down)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+            inset: false,
+        };
+        window.paint_drop_shadows(rect, Corners::default(), &[soft(1., 3., 0.12), soft(8., 28., 0.14)]);
     }
     window.paint_quad(fill(rect, white()));
     // What to render: the shown size, or twice it for a small page.

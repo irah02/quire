@@ -81,6 +81,19 @@ fn forget_last_closed() {
     bump_closed();
 }
 
+/// Makes `dir` if it is missing, and readable only by this user: Quire keeps
+/// signatures, recovered documents and pictures of pages there.
+pub fn create_private_dir(dir: &Path) -> Result<(), String> {
+    let failed = |e| format!("Couldn't create {}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// A new folder under the system's temporary one that only this user can
 /// read, for document contents handed to another program.
 pub fn private_temp_dir(tag: &str) -> Result<PathBuf, String> {

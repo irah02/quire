@@ -25,8 +25,8 @@ use pdfcraft_render::RenderedPage;
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{
-    Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window,
-    fill, hsla, point, px, size,
+    Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window, fill,
+    hsla, point, px, size,
 };
 use ripplet::paint::PixelBuffer;
 use ripplet::prelude::*;
@@ -2255,7 +2255,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+.mb_1()
+.rounded(px(16.))
+.border_1()
                 .border_color(t.border)
                 .child(row)
                 .children(panel)

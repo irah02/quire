@@ -18,6 +18,7 @@ use crate::forms;
 use crate::forms_author;
 use crate::home;
 use crate::layers;
+use crate::look;
 use crate::measure;
 use crate::ocr;
 use crate::optimize;
@@ -919,7 +920,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("view.theme.light", "Light gray")
+        Command::new("view.theme.light", "Light")
             .category("View")
             .description("Use the light interface theme")
             .run_with(move |_| {
@@ -928,14 +929,25 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("view.theme.dark", "Dark gray")
+        Command::new("view.theme.dark", "Dark")
             .category("View")
-            .description("Use the dark studio interface theme")
+            .description("Use the dark interface theme")
             .run_with(move |_| {
                 view::set_theme_mode(view::ThemeMode::Dark);
                 Ok(view::json(ws.doc()))
             }),
     );
+    for &(id, name, color) in look::ACCENTS {
+        command::register(
+            Command::new(format!("view.accent.{id}"), name)
+                .category("View")
+                .description("Use this accent colour in Quire's interface")
+                .run_with(move |_| {
+                    view::set_accent(ripplet::gpui::rgb(color).into());
+                    Ok(view::json(ws.doc()))
+                }),
+        );
+    }
     command::register(
         Command::new("view.next_tab", "Next tab")
             .category("View")
@@ -1037,7 +1049,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("app.preferences", "Preferences…")
             .category("View")
             .description(
-                "Open Quire's preferences: theme, page gaps, rulers, form-field highlighting and read mode",
+                "Open Quire's preferences: theme, accent colour, page gaps, rulers, form-field highlighting and read mode",
             )
             .run_with(move |_| {
                 if command::from_automation() {
@@ -1054,7 +1066,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.toggle-theme", "Toggle Light/Dark Theme")
             .category("View")
-            .description("Switch between Quire's dark studio theme and its light theme")
+            .description("Switch between the dark and the light theme")
             .keys("mod-shift-l")
             .run_with(move |_| {
                 view::toggle_theme();

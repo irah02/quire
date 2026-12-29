@@ -1531,7 +1531,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .h(px(crate::view::TOOL_ROW_HEIGHT))
                 .flex_none()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()

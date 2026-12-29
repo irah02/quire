@@ -664,12 +664,12 @@ fn render_bar(doc: Doc) -> impl IntoElement {
         .flex()
         .items_center()
         .gap_1()
-        .p_1()
-        .rounded_md()
+        .p(px(6.))
+        .rounded(px(16.))
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
-        .shadow_sm()
+        .shadow_lg()
         .on_action(move |_: &FindPreviousKey, _, _| previous(prev_doc))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if event.keystroke.key.eq_ignore_ascii_case("f3") {

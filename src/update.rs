@@ -15,8 +15,7 @@ use crate::{help, safety};
 /// Where releases are.
 const RELEASES: &str = "https://github.com/irah02/quire/releases";
 /// The public half of the key that signs releases.
-const KEY: [u8; 32] =
-    ripplet_update::key("cb8837cd6902cad1e51da596a8f987514cb21ae6c906282045b26cba34c94a20");
+const KEY: [u8; 32] = ripplet_update::key("cb8837cd6902cad1e51da596a8f987514cb21ae6c906282045b26cba34c94a20");
 
 thread_local! {
     static UPDATER: Cell<Option<Updater>> = const { Cell::new(None) };

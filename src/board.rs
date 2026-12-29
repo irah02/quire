@@ -1413,8 +1413,10 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
         .size_full()
         .flex()
         .flex_col()
+        .overflow_hidden()
+        .rounded(px(18.))
         .bg(t.background)
-        .border_l_1()
+        .border_1()
         .border_color(t.border)
         .child(header(b))
         .child(
@@ -1469,7 +1471,9 @@ pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
         FOCUSED.set(false);
         return main;
     };
-    split("board-split", b.width, div().size_full().child(main), pane(ws, b))
+    let card = div().size_full().pt(px(2.)).pb(px(12.)).pr(px(12.)).child(pane(ws, b));
+    split("board-split", b.width, div().size_full().child(main), card)
+        .quiet()
         .size_second()
         .min(300.)
         .max(1200.)

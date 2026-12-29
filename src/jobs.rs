@@ -284,7 +284,7 @@ pub fn finish(ws: Workspace, result: Result<Outcome, String>) -> Result<Value, S
 /// The app-wide progress modal, shown while a job runs.
 pub fn dialog() -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return div().into_any_element() };
-    modal(ui.active, "Working", move || job_body(ui)).into_any_element()
+    crate::view::dialog(ui.active, "Working", move || job_body(ui)).into_any_element()
 }
 
 fn job_body(ui: Ui) -> impl IntoElement {

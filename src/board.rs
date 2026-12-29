@@ -189,6 +189,8 @@ struct Board {
     current: Signal<u64>,
     open: Signal<bool>,
     width: Signal<f32>,
+    /// Its height where it is below the page.
+    height: Signal<f32>,
     view: Viewport,
     history: UndoHistory,
     selected: Signal<Vec<u64>>,
@@ -253,6 +255,7 @@ pub fn init(cx: &mut gpui::App) {
         current: persisted("board_current", 1u64),
         open: persisted("board_open", false),
         width: persisted("board_width", 420f32),
+        height: persisted("board_height", 340f32),
         view: Viewport::new(SPACE, SPACE).zoom_limits(0.1, 4.),
         history,
         selected: signal(Vec::new()),
@@ -1413,8 +1416,10 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
         .size_full()
         .flex()
         .flex_col()
+        .overflow_hidden()
+        .rounded(px(18.))
         .bg(t.background)
-        .border_l_1()
+        .border_1()
         .border_color(t.border)
         .child(header(b))
         .child(
@@ -1463,16 +1468,53 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
         )
 }
 
-/// `main` with the board beside it, if that is open.
+/// In windows narrower than this the board is below the page: beside it,
+/// neither would have room.
+const BESIDE: f32 = 1000.;
+
+fn is_below() -> bool {
+    let (width, height) = ripplet::window_size();
+    width < BESIDE && height > width * 0.75
+}
+
+/// Whether the board is open.
+pub fn is_open() -> bool {
+    board().is_some_and(|b| b.open.get())
+}
+
+/// Whether it is open beside the page, not below it.
+pub fn is_beside() -> bool {
+    is_open() && !is_below()
+}
+
+/// Its width there.
+pub fn width() -> Option<Signal<f32>> {
+    board().map(|b| b.width)
+}
+
+/// `main` with the board beside or below it, if that is open.
 pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
     let Some(b) = board().filter(|b| b.open.get()) else {
         FOCUSED.set(false);
         return main;
     };
-    split("board-split", b.width, div().size_full().child(main), pane(ws, b))
+    let card = div().size_full().pt(px(2.)).pb(px(12.)).pr(px(12.)).child(pane(ws, b));
+    let height = ripplet::window_size().1;
+    if is_below() {
+        return split("board-below", b.height, div().size_full().child(main), card.pl(px(12.)))
+            .vertical()
+            .quiet()
+            .size_second()
+            .min(180.)
+            .max((height - 360.).max(180.))
+            .reset_to(340.)
+            .into_any_element();
+    }
+    split("board-split", b.width, div().size_full().child(main), card)
+        .quiet()
         .size_second()
-        .min(300.)
-        .max(1200.)
+        .min(crate::panes::BOARD.0)
+        .max(crate::panes::board_most())
         .reset_to(420.)
         .into_any_element()
 }
@@ -1482,7 +1524,7 @@ pub fn overlay() -> AnyElement {
     let Some(b) = board() else { return div().into_any_element() };
     let t = use_theme();
     let title = if b.named.get() == 0 { "New Board" } else { "Rename Board" };
-    let naming = modal(b.naming, title, move || {
+    let naming = crate::view::dialog(b.naming, title, move || {
         div()
             .w(px(360.))
             .flex()

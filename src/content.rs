@@ -178,7 +178,10 @@ pub fn toolbar(doc: Doc) -> impl IntoElement {
         .h(px(crate::view::TOOL_ROW_HEIGHT))
         .flex_none()
         .bg(t.surface)
-        .border_b_1()
+        .mx(px(12.))
+        .mb_1()
+        .rounded(px(16.))
+        .border_1()
         .border_color(t.border)
         .child(icon(icon_kind).size(px(14.)))
         .child(div().text_size(t.scaled(12.)).text_color(t.muted).child(label))
@@ -1481,9 +1484,9 @@ pub fn dialogs() -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.text_open, "Add Text", move || text_body(ui)))
-        .child(modal(ui.image_open, "Add Image", move || image_body(ui)))
-        .child(modal(ui.link_open, "Link Properties", move || link_body(ui)))
+        .child(crate::view::dialog(ui.text_open, "Add Text", move || text_body(ui)))
+        .child(crate::view::dialog(ui.image_open, "Add Image", move || image_body(ui)))
+        .child(crate::view::dialog(ui.link_open, "Link Properties", move || link_body(ui)))
         .into_any_element()
 }
 

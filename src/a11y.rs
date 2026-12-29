@@ -1357,9 +1357,9 @@ pub fn dialogs() -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.opt_open, "Accessibility Checker Options", move || options_body(ui)))
-        .child(modal(ui.read_open, "Reading Options", move || reading_body(ui)))
-        .child(modal(ui.alt_open, "Set Alternate Text", move || alt_body(ui)))
+        .child(crate::view::dialog(ui.opt_open, "Accessibility Checker Options", move || options_body(ui)))
+        .child(crate::view::dialog(ui.read_open, "Reading Options", move || reading_body(ui)))
+        .child(crate::view::dialog(ui.alt_open, "Set Alternate Text", move || alt_body(ui)))
         .into_any_element()
 }
 

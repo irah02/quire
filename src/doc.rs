@@ -507,6 +507,7 @@ impl Doc {
         }
         self.sync();
         crate::recovery::forget(self.id);
+        crate::covers::remember(*self, &path);
         Ok(path)
     }
 
@@ -965,6 +966,7 @@ impl Workspace {
             doc.pages.with_untracked(|p| p.len()),
             std::fs::metadata(path).map_or(0, |m| m.len()),
         );
+        crate::covers::remember(doc, path);
         Ok(doc)
     }
 

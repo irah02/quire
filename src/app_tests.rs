@@ -221,7 +221,7 @@ fn quitting_asks_about_each_unsaved_document(cx: &mut TestAppContext) {
     q.run("pages.rotate-right", json!({}));
     q.open("form.pdf");
 
-    assert!(!crate::safety::allow_window_close(q.ws), "the window waits too");
+    assert!(!q.cx.update(|window, _| crate::safety::may_close(window)), "the window waits too");
     settle(q.cx);
     click(q.cx, "unsaved-cancel");
     assert_eq!(q.ws.docs.get_untracked().len(), 3, "cancel stops the quit");
@@ -229,13 +229,12 @@ fn quitting_asks_about_each_unsaved_document(cx: &mut TestAppContext) {
     q.choose("file.quit", Args::new()).unwrap();
     click(q.cx, "unsaved-discard");
     assert!(crate::safety::prompt_open(), "the second one asks as well");
-    assert_eq!(q.ws.docs.get_untracked().len(), 2);
+    assert_eq!(q.ws.docs.get_untracked().len(), 3, "a Cancel would still keep the first");
     let second = q.dir.join("mixed-sizes.pdf");
     let before = std::fs::read(&second).unwrap();
     click(q.cx, "unsaved-save");
     assert!(!crate::safety::prompt_open());
     assert!(std::fs::read(&second).unwrap() != before, "saved on the way out");
-    assert!(crate::safety::allow_window_close(q.ws), "nothing unsaved is left");
 }
 
 #[gpui::test]
@@ -1335,7 +1334,9 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     let doc = q.open("compare-old.pdf");
     let path = doc.path.get_untracked().unwrap();
     assert!(!ripplet::testing::exists(q.cx, "update-badge"));
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n"));
+    q.cx.update(|_, _| {
+        crate::update::updater().pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n")
+    });
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
@@ -1344,7 +1345,7 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     assert!(
         ripplet::testing::exists(q.cx, "update-page") && !ripplet::testing::exists(q.cx, "update-install")
     );
-    q.cx.update(|_, _| crate::update::pretend_installed());
+    q.cx.update(|_, _| crate::update::updater().pretend_installed());
     settle(q.cx);
     q.run("pages.rotate-right", json!({}));
     click(q.cx, "update-restart");
@@ -1355,21 +1356,21 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     settle(q.cx);
 
     // Skipped, it isn't mentioned again, but a later one is.
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "- x"));
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
     click(q.cx, "update-skip");
     settle(q.cx);
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "- x"));
     settle(q.cx);
     assert!(!ripplet::testing::exists(q.cx, "update-badge"));
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.1", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.1", "- x"));
     settle(q.cx);
     assert!(ripplet::testing::exists(q.cx, "update-badge"));
 
     // Not saving is an answer: the same files open again.
-    q.cx.update(|_, _| crate::update::pretend_installed());
+    q.cx.update(|_, _| crate::update::updater().pretend_installed());
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
@@ -1462,4 +1463,268 @@ fn a_change_to_a_document_is_seen_whole(cx: &mut TestAppContext) {
     });
     doc.apply(pdfcraft_engine::Edit::DeletePages { pages: (1..count).collect() }).unwrap();
     assert_eq!(*seen.borrow(), [(count - 1, count), (0, 1)]);
+}
+
+// ---- The window's look ----------------------------------------------------
+
+#[gpui::test]
+fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestAppContext) {
+    let mut q = start(cx, "covers");
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    let cover = q.cx.update(|_, _| crate::covers::of(&path)).expect("a picture of the first page");
+    assert!(crate::covers::png_ratio(cover.straight.bytes()) > 1.2);
+    let folder = q.dir.join("data/covers");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+    #[cfg(unix)]
+    for private in [q.dir.join("data"), folder.clone()] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o700, "{private:?}");
+    }
+
+    // One that asked for a password gets a plain card.
+    let locked = q.dir.join("form.pdf");
+    q.open("form.pdf");
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 6);
+    q.run("document.protect", json!({ "open_password": "open sesame" }));
+    q.run("file.save", json!({}));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3, "it has a password now");
+    q.run("file.close", json!({}));
+    q.run("file.open", json!({ "path": locked, "password": "open sesame" }));
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    let locked = locked.canonicalize().unwrap().display().to_string();
+    assert!(q.cx.update(|_, _| crate::home::is_recent(&locked)));
+    assert!(q.cx.update(|_, _| crate::covers::of(&locked)).is_none());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
+
+    // The home screen opens them; clearing the list deletes the pictures.
+    for doc in q.ws.docs.get_untracked() {
+        q.ws.close(doc.id);
+    }
+    settle(q.cx);
+    click(q.cx, "recent-1");
+    assert_eq!(q.ws.doc().unwrap().name.get_untracked(), "field-guide.pdf");
+    q.cx.update(|_, _| crate::home::clear_recent()).unwrap();
+    assert!(!folder.exists());
+    assert!(q.cx.update(|_, _| crate::covers::of(&path)).is_none());
+}
+
+#[gpui::test]
+fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dock");
+    let doc = q.open("field-guide.pdf");
+    for (button, tool) in [
+        ("strip-hand", crate::view::Tool::Hand),
+        ("strip-redact", crate::view::Tool::Redact),
+        ("strip-select", crate::view::Tool::Select),
+    ] {
+        click(q.cx, button);
+        assert_eq!(crate::view::state().tool.get_untracked(), tool);
+    }
+    // The dock and the pills never overlap, however narrow the window is.
+    for width in [1600., 1310., 1290., 1100., 1070., 1000., 960., 900., 800., 640.] {
+        q.cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle(q.cx);
+        let [page, dock, zoom] = ["page-pill", "tool-strip", "zoom-pill"]
+            .map(|s| q.cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s} at {width}")));
+        for (a, b) in [(page, dock), (dock, zoom), (page, zoom)] {
+            assert!(!a.intersects(&b), "{width}: {a:?} {b:?}");
+        }
+        assert!(zoom.right() <= px(width), "{width}: {zoom:?}");
+    }
+    q.cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    settle(q.cx);
+    click(q.cx, "status-next");
+    assert_eq!(doc.current.get_untracked(), 1);
+    click(q.cx, "status-zoom");
+    click(q.cx, "status-actual-size");
+    assert_eq!(doc.zoom.get_untracked(), 1.);
+    assert!(q.cx.debug_bounds("zoom-panel").is_none());
+
+    let shown = |q: &mut Quire| q.cx.update(|_, _| crate::toolstrip::shown());
+    assert_eq!(shown(&mut q), 1.);
+    let place = q.cx.debug_bounds("tool-strip").unwrap();
+    q.cx.update(|_, _| crate::toolstrip::hush());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    settle(q.cx);
+    assert_eq!(shown(&mut q), 0.);
+    assert!(q.cx.debug_bounds("tool-strip").unwrap().top() >= px(800.), "out of sight");
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    assert_eq!(shown(&mut q), 1.);
+    assert_eq!(q.cx.debug_bounds("tool-strip").unwrap(), place);
+    // It stays where it is for those who asked for less motion.
+    q.cx.update(|_, cx| ripplet::set_reduced_motion(cx, true));
+    q.cx.update(|_, _| crate::toolstrip::hush());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    settle(q.cx);
+    assert_eq!(shown(&mut q), 1.);
+    q.cx.update(|_, cx| ripplet::set_reduced_motion(cx, false));
+}
+
+#[gpui::test]
+fn dragging_a_pane_makes_the_others_give_way(cx: &mut TestAppContext) {
+    let mut q = start(cx, "panes");
+    q.open("field-guide.pdf");
+    q.cx.simulate_resize(gpui::size(px(1300.), px(900.)));
+    settle(q.cx);
+    click(q.cx, "board-toggle");
+    let width = |q: &mut Quire, name: &'static str| {
+        settle(q.cx);
+        settle(q.cx);
+        f32::from(q.cx.debug_bounds(name).unwrap().size.width)
+    };
+    let (panel, board) = (width(&mut q, "panel-thumbnails"), width(&mut q, "board"));
+    let set = |q: &mut Quire, to: f32| q.cx.update(|_, _| crate::board::width().unwrap().set(to));
+    set(&mut q, 1200.);
+    assert!(width(&mut q, "board") > board + 100.);
+    assert!(width(&mut q, "panel-thumbnails") < panel - 50.);
+    assert!(width(&mut q, "page-view") >= 355.);
+    // Given back, the panel is as wide as before.
+    set(&mut q, 420.);
+    assert_eq!(width(&mut q, "panel-thumbnails"), panel);
+    click(q.cx, "board-toggle");
+    assert!(q.cx.debug_bounds("board").is_none());
+    click(q.cx, "status-fit-page");
+    click(q.cx, "status-fit-width");
+}
+
+/// The page and the home screen keep room to be used, whatever else is open.
+#[gpui::test]
+fn the_board_never_squeezes_the_page_or_the_home_screen(cx: &mut TestAppContext) {
+    let mut q = start(cx, "squeezed");
+    q.run("view.board", json!({}));
+    for (width, height) in [(1500., 900.), (1100., 700.), (760., 808.), (620., 900.), (900., 600.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        settle(q.cx);
+        settle(q.cx);
+        let title = q.cx.debug_bounds("home-title").unwrap();
+        assert!(title.size.height < px(75.), "{width}: the title is on one line: {title:?}");
+        let board = q.cx.debug_bounds("board").unwrap();
+        assert!(board.size.width >= px(280.) && board.size.height >= px(160.), "{width}: {board:?}");
+    }
+    q.open("field-guide.pdf");
+    for (width, height) in [(1500., 900.), (1100., 700.), (760., 808.), (620., 900.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        settle(q.cx);
+        settle(q.cx);
+        let page = q.cx.debug_bounds("page-view").unwrap().size;
+        assert!(page.width >= px(280.) && page.height >= px(300.), "{width}: {page:?}");
+        let [left, dock, right] =
+            ["page-pill", "tool-strip", "zoom-pill"].map(|id| q.cx.debug_bounds(id).unwrap());
+        assert!(!left.intersects(&dock) && !dock.intersects(&right), "{width}: {left:?} {dock:?} {right:?}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_submenu_opens_beside_its_item_and_waits_for_the_pointer(cx: &mut TestAppContext) {
+    let mut q = start(cx, "submenus");
+    q.open("field-guide.pdf");
+    let size = |q: &mut Quire, w: f32, h: f32| {
+        q.cx.simulate_resize(gpui::size(px(w), px(h)));
+        settle(q.cx);
+    };
+    size(&mut q, 1300., 800.);
+    let place = |q: &mut Quire, name: &'static str| q.cx.debug_bounds(name);
+    let point = |q: &mut Quire, name: &'static str| {
+        let to = q.cx.debug_bounds(name).unwrap().center();
+        q.cx.simulate_mouse_move(to, None, gpui::Modifiers::default());
+        settle(q.cx);
+    };
+    let wait = |q: &mut Quire| {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        settle(q.cx);
+    };
+    click(q.cx, "menubar-View");
+    point(&mut q, "menu-item-Page Layout");
+    let (item, sub) = (place(&mut q, "menu-item-Page Layout").unwrap(), place(&mut q, "submenu-1").unwrap());
+    assert!(sub.left() >= item.right() && sub.top() <= item.top(), "{item:?} {sub:?}");
+    // The click that often follows the hover keeps it open.
+    click(q.cx, "menu-item-Page Layout");
+    assert!(place(&mut q, "submenu-1").is_some());
+    // Crossing another item on the way to the submenu doesn't change it.
+    point(&mut q, "menu-item-Rotate View");
+    assert_eq!(place(&mut q, "submenu-1"), Some(sub));
+    q.cx.simulate_mouse_move(sub.center(), None, gpui::Modifiers::default());
+    wait(&mut q);
+    assert_eq!(place(&mut q, "submenu-1"), Some(sub));
+    // Resting on it does, and an item without a submenu closes it.
+    point(&mut q, "menu-item-Rotate View");
+    wait(&mut q);
+    assert!(place(&mut q, "submenu-1").unwrap().top() > sub.top());
+    point(&mut q, "menu-item-Zoom In");
+    wait(&mut q);
+    assert!(place(&mut q, "submenu-1").is_none());
+    // With a menu open, pointing at another's name goes to that one.
+    point(&mut q, "menubar-Edit");
+    assert!(place(&mut q, "menu-item-Zoom In").is_none());
+    press(q.cx, "escape");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    settle(q.cx);
+    // At the right edge it opens to the left of its item, and in a low
+    // window the menu stays below the bar.
+    size(&mut q, 420., 420.);
+    click(q.cx, "menubar-menus");
+    click(q.cx, "menubar-View");
+    let bar = place(&mut q, "menubar-View").unwrap();
+    assert!(place(&mut q, "menu-item-Select Tool").unwrap().top() >= bar.bottom());
+    point(&mut q, "menu-item-Page Layout");
+    let sub = place(&mut q, "submenu-1").unwrap();
+    assert!(sub.left() >= px(0.) && sub.right() <= px(420.), "{sub:?}");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn menus_fold_into_one_button_in_a_narrow_window(cx: &mut TestAppContext) {
+    let q = start(cx, "folded");
+    q.cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("menubar-File").is_some() && q.cx.debug_bounds("menubar-menus").is_none());
+    q.cx.simulate_resize(gpui::size(px(800.), px(800.)));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("menubar-File").is_none());
+    click(q.cx, "menubar-menus");
+    click(q.cx, "menubar-View");
+    press(q.cx, "escape");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("menubar-menus").is_some());
+}
+
+#[gpui::test]
+fn the_accent_colour_applies_at_once_and_is_remembered(cx: &mut TestAppContext) {
+    let mut q = start(cx, "accent");
+    let accent = |q: &mut Quire| q.cx.update(|_, _| crate::view::state().accent.get_untracked());
+    let first = accent(&mut q);
+    q.run("view.accent.teal", json!({}));
+    let teal = accent(&mut q);
+    assert_ne!(first, teal);
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    settle(q.cx);
+    let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
+    assert!(saved.contains("view_accent"), "{saved}");
+}
+
+#[gpui::test]
+fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs");
+    q.open("field-guide.pdf");
+    for (id, button) in [
+        ("doc.compare", "compare-picker-go"),
+        ("ocr.recognize", "ocr-recognize-go"),
+        ("app.preferences", "prefs-accent-more"),
+    ] {
+        q.choose(id, Args::new()).unwrap();
+        let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
+        let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
+        assert!(button.right() + px(12.) <= card.right(), "{id}: {button:?} in {card:?}");
+        press(q.cx, "escape");
+        assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
+    }
 }

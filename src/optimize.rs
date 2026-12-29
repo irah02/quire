@@ -782,8 +782,8 @@ fn audit_body(ui: Ui) -> impl IntoElement {
 pub fn dialogs(ws: Workspace) -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     div()
-        .child(modal(ui.advanced_open, "Optimize PDF", move || advanced_body(ui, ws)))
-        .child(modal(ui.audit_open, "Space Audit", move || audit_body(ui)))
+        .child(crate::view::dialog(ui.advanced_open, "Optimize PDF", move || advanced_body(ui, ws)))
+        .child(crate::view::dialog(ui.audit_open, "Space Audit", move || audit_body(ui)))
         .into_any_element()
 }
 

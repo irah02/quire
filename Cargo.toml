@@ -1,14 +1,13 @@
 [package]
 name = "quire"
 description = "Quire: a PDF workbench built with Ripplet (GPUI) on the PdfCraft engine"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-# AsyncImages, variable_list, persisted_with and the rest need 1.3.
-ripplet = "2.2"
+ripplet = "2.4"
 # The PdfCraft engine (MIT OR Apache-2.0), pinned to a reviewed commit.
 pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
 pdfcraft-cos = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
@@ -20,12 +19,8 @@ pdfcraft-compare = { git = "https://github.com/storytold/pdfcraft", rev = "5843c
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Updates: fetching, checking and unpacking releases.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-ed25519-dalek = "3"
-sha2 = "0.11"
-zip = { version = "9.9", default-features = false, features = ["deflate"] }
+# Updates: looking for releases, checking and installing them.
+ripplet-update = "2.4"
 
 # GPUI and the PDF engine are slow unoptimised; keep debug builds smooth.
 [profile.dev.package."*"]
@@ -55,7 +50,8 @@ gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 
 [dev-dependencies]
 # Headless windows, for the tests that run the whole app.
-ripplet = { version = "2.2", features = ["test-support"] }
+ripplet = { version = "2.4", features = ["test-support"] }
+ripplet-update = { version = "2.4", features = ["test-support"] }
 gpui = { version = "0.3", features = ["test-support"] }
 
 [build-dependencies]

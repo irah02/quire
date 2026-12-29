@@ -30,6 +30,8 @@ pub const SIGNATURES: &str = "signatures";
 
 /// How wide a thumbnail is drawn, in logical pixels.
 const THUMB_W: f32 = 150.;
+/// The panel's width at first, for which that is meant.
+const PANEL_W: f32 = 240.;
 /// Tallest a thumbnail may be; very tall pages shrink their width to fit.
 const THUMB_MAX_H: f32 = 210.;
 /// Space reserved for the page label under each thumbnail.
@@ -41,8 +43,6 @@ const LABEL_H: f32 = 18.;
 pub struct Sidebar {
     pub panel: Signal<Option<&'static str>>,
     pub width: Signal<f32>,
-    /// Thumbnail size as a percentage, 50 to 150.
-    pub thumb_size: Signal<f32>,
     /// The last panel shown, so `view.sidebar` reopens it.
     last: Signal<Option<&'static str>>,
 }
@@ -51,13 +51,7 @@ impl Sidebar {
     /// Creates the persisted sidebar state. Call once in the app's setup.
     pub fn new() -> Self {
         let panel = persisted_panel();
-        let width = persisted("sidebar_width", 240.0f32);
-        let thumb_size = persisted_with(
-            "thumbnail_size",
-            100.0f32,
-            |percent| *percent,
-            |percent: f32| Some(percent.clamp(50., 150.)),
-        );
+        let width = persisted("sidebar_width", PANEL_W);
         let last = signal(panel.get_untracked().or(Some(THUMBNAILS)));
         effect(move || {
             if let Some(name) = panel.get() {
@@ -68,7 +62,7 @@ impl Sidebar {
                 });
             }
         });
-        Sidebar { panel, width, thumb_size, last }
+        Sidebar { panel, width, last }
     }
 
     /// Shows `name`, or hides the panel when it is already the open one.
@@ -90,12 +84,24 @@ impl Sidebar {
     }
 
     /// Resets the side panels to their defaults: thumbnails open at the
-    /// default width and thumbnail size.
+    /// default width.
     pub fn reset(&self) {
         self.panel.set(Some(THUMBNAILS));
         self.last.set(Some(THUMBNAILS));
-        self.width.set(240.0);
-        self.thumb_size.set(100.0);
+        self.width.set(PANEL_W);
+    }
+}
+
+impl Sidebar {
+    /// How big the page pictures are, in percent of their first size. They
+    /// follow the panel's width.
+    pub fn picture_percent(&self) -> f32 {
+        self.width.get_untracked() / PANEL_W * 100.
+    }
+
+    /// Makes the panel as wide as pictures of this size need.
+    pub fn set_picture_percent(&self, percent: f32) {
+        self.width.set((percent / 100. * PANEL_W).clamp(crate::panes::SIDE.0, crate::panes::side_most()));
     }
 }
 
@@ -134,14 +140,20 @@ fn panel_from_name(name: Option<&str>) -> Option<&'static str> {
 
 /// The rail, the open panel and the page view laid out side by side.
 pub fn sidebar(doc: Doc, side: Sidebar, page_view: impl IntoElement) -> impl IntoElement {
-    let t = use_theme();
     let viewer: AnyElement = div().size_full().child(page_view).into_any_element();
     let main: AnyElement = match side.panel.get() {
-        Some(name) => split("sidebar", side.width, panel(doc, side, name), viewer)
-            .min(160.)
-            .max(420.)
-            .reset_to(240.)
-            .into_any_element(),
+        // The panel floats as a card, clear of the rail and the window's edge.
+        Some(name) => split(
+            "sidebar",
+            side.width,
+            div().size_full().pt(px(2.)).pb(px(12.)).child(panel(doc, side, name)),
+            viewer,
+        )
+        .quiet()
+        .min(crate::panes::SIDE.0)
+        .max(crate::panes::side_most())
+        .reset_to(240.)
+        .into_any_element(),
         None => viewer,
     };
     div()
@@ -150,34 +162,31 @@ pub fn sidebar(doc: Doc, side: Sidebar, page_view: impl IntoElement) -> impl Int
         .size_full()
         .flex()
         .min_h_0()
-        .bg(t.background)
         .child(rail(side))
         .child(div().flex().flex_1().min_w_0().min_h_0().child(main))
 }
 
 /// The narrow strip of panel buttons on the far left.
 fn rail(side: Sidebar) -> impl IntoElement {
-    let t = use_theme();
     let current = side.panel.get();
     let button = |name: &'static str, label: &'static str, ic: Icon| {
         let on = current == Some(name);
         icon_button(SharedString::from(format!("rail-{name}")), ic, label, on)
+            .size(px(36.))
             .on_click(move |_, _, _| side.toggle(name))
     };
     div()
         .id("sidebar-rail")
         .debug_selector(|| "sidebar-rail".into())
-        .w(px(36.))
+        .w(px(56.))
         .h_full()
         .flex_none()
         .flex()
         .flex_col()
         .items_center()
         .gap_1()
-        .py_2()
-        .bg(t.surface)
-        .border_r_1()
-        .border_color(t.border)
+        .pt(px(2.))
+        .overflow_y_scroll()
         .child(button(THUMBNAILS, "Thumbnails", Icon::Images))
         .child(button(OUTLINE, "Outline", Icon::Bookmark))
         .child(button(COMMENTS, "Comments", Icon::MessageSquare))
@@ -205,7 +214,7 @@ fn panel(doc: Doc, side: Sidebar, name: &'static str) -> AnyElement {
     }
 }
 
-/// A panel's frame: a compact caps-like header over its content, with an
+/// A panel's frame: a rounded card with its name over its content, and an
 /// optional control at the right of the header.
 pub(crate) fn panel_frame(
     name: &'static str,
@@ -214,16 +223,16 @@ pub(crate) fn panel_frame(
 ) -> Stateful<Div> {
     let t = use_theme();
     let title = match name {
-        OUTLINE => "OUTLINE",
-        COMMENTS => "COMMENTS",
-        LAYERS => "LAYERS",
-        ATTACHMENTS => "ATTACHMENTS",
-        FIELDS => "FIELDS",
-        A11Y => "ACCESSIBILITY",
-        TAGS => "TAGS",
-        SIGNATURES => "SIGNATURES",
-        PROPERTIES => "PROPERTIES",
-        _ => "THUMBNAILS",
+        OUTLINE => "Outline",
+        COMMENTS => "Comments",
+        LAYERS => "Layers",
+        ATTACHMENTS => "Attachments",
+        FIELDS => "Form fields",
+        A11Y => "Accessibility",
+        TAGS => "Tags",
+        SIGNATURES => "Signatures",
+        PROPERTIES => "Properties",
+        _ => "Pages",
     };
     let panel_id = SharedString::from(format!("panel-{name}"));
     let selector = panel_id.clone();
@@ -235,26 +244,21 @@ pub(crate) fn panel_frame(
         .flex_col()
         .min_h_0()
         .overflow_hidden()
+        .rounded(px(18.))
+        .border_1()
+        .border_color(t.border)
         .bg(t.surface)
         .text_color(t.text)
         .child(
             div()
-                .h(t.scaled(30.))
+                .h(px(46.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_3()
-                .border_b_1()
-                .border_color(t.border)
-                .child(
-                    div()
-                        .text_size(t.scaled(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child(title),
-                )
+                .px_4()
+                .child(div().text_size(t.scaled(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .children(extra),
         )
         .child(div().flex_1().min_h_0().child(body))
@@ -278,13 +282,14 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
             let current = doc.current.get();
             let selected = doc.selected.get();
             let count = pages_info.len();
-            let percent = side.thumb_size.get().clamp(50., 150.);
-            if (*last_size.borrow() - percent).abs() > 0.01 {
+            // The pictures are as big as the panel lets them.
+            let scale = side.width.get() / PANEL_W;
+            if (*last_size.borrow() - scale).abs() > 0.001 {
                 if *last_size.borrow() > 0. {
                     list_state.remeasure();
                     *shown_current.borrow_mut() = None;
                 }
-                *last_size.borrow_mut() = percent;
+                *last_size.borrow_mut() = scale;
             }
             if count == 0 {
                 return panel_frame(
@@ -307,7 +312,6 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                         ),
                 );
             }
-            let scale = percent / 100.;
             let thumb_w = THUMB_W * scale;
             let thumb_max_h = THUMB_MAX_H * scale;
 
@@ -340,11 +344,13 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                     .debug_selector(move || selector.clone())
                     .w_full()
                     .px_1()
-                    .py_1()
+                    .pt(px(8.))
+                    .pb_1()
+                    .gap(px(7.))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(12.))
                     .cursor_pointer()
                     .when(is_selected, |d| d.bg(t.accent.opacity(0.18)))
                     .when(!is_selected, |d| d.hover(move |s| s.bg(t.border.opacity(0.35))))
@@ -383,12 +389,12 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                                         edge,
                                         false,
                                     );
-                                    if is_selected {
-                                        window.paint_quad(fill(bounds, accent.opacity(0.14)));
-                                    }
                                     if is_current {
+                                        // A ring just outside the page.
+                                        let ring = bounds.extend(ripplet::gpui::Edges::all(px(4.)));
                                         window.paint_quad(
-                                            fill(bounds, ripplet::gpui::transparent_black())
+                                            fill(ring, ripplet::gpui::transparent_black())
+                                                .corner_radii(px(6.))
                                                 .border_widths(px(2.))
                                                 .border_color(accent),
                                         );
@@ -410,25 +416,7 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                             .child(label),
                     )
             });
-            let header = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div().w(px(78.)).child(slider("thumbnail-size", side.thumb_size, 50.0..=150.0).step(1.)),
-                )
-                .child(
-                    div()
-                        .w(px(32.))
-                        .text_size(t.scaled(10.))
-                        .text_color(t.muted)
-                        .child(format!("{percent:.0}%")),
-                );
-            panel_frame(
-                THUMBNAILS,
-                Some(header.into_any_element()),
-                div().size_full().child(list.size_full()),
-            )
+            panel_frame(THUMBNAILS, None, div().size_full().child(list.size_full()))
         }
     })
     .key(("thumbnails", doc.id.0 as usize))

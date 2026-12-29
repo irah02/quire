@@ -1782,11 +1782,11 @@ fn replace_body(ui: Ui) -> impl IntoElement {
 pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     div()
-        .child(modal(ui.boxes_open, "Set Page Boxes", move || boxes_body(ui)))
-        .child(modal(ui.number_open, "Number Pages", move || number_body(ui)))
-        .child(modal(ui.rotate_open, "Rotate Pages", move || rotate_body(ui)))
-        .child(modal(ui.props_open, "Page Properties", move || properties_body(ui)))
-        .child(modal(ui.replace_open, "Replace Pages", move || replace_body(ui)))
+        .child(crate::view::dialog(ui.boxes_open, "Set Page Boxes", move || boxes_body(ui)))
+        .child(crate::view::dialog(ui.number_open, "Number Pages", move || number_body(ui)))
+        .child(crate::view::dialog(ui.rotate_open, "Rotate Pages", move || rotate_body(ui)))
+        .child(crate::view::dialog(ui.props_open, "Page Properties", move || properties_body(ui)))
+        .child(crate::view::dialog(ui.replace_open, "Replace Pages", move || replace_body(ui)))
         .into_any_element()
 }
 

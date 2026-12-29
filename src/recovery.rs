@@ -464,7 +464,8 @@ pub fn discard() -> Result<Value, String> {
 /// The app-wide Restore Recovered Documents modal.
 pub fn dialog() -> AnyElement {
     let Some(state) = state() else { return div().into_any_element() };
-    modal(state.open, "Restore Unsaved Documents", move || restore_body(state)).into_any_element()
+    crate::view::dialog(state.open, "Restore Unsaved Documents", move || restore_body(state))
+        .into_any_element()
 }
 
 fn restore_body(state: State) -> impl IntoElement {

@@ -1463,10 +1463,10 @@ pub fn dialog(ws: Workspace) -> AnyElement {
         return div().into_any_element();
     };
     div()
-        .child(modal(ui.confirm_open, "Apply Redactions", move || confirm_body(ui)))
-        .child(modal(ui.props_open, "Redaction Tool Properties", move || props_body(ui)))
-        .child(modal(ui.search_open, "Find text and redact", move || search_body(ui, ws)))
-        .child(modal(ui.pages_open, "Mark Page Range", move || pages_body(ui, ws)))
+        .child(crate::view::dialog(ui.confirm_open, "Apply Redactions", move || confirm_body(ui)))
+        .child(crate::view::dialog(ui.props_open, "Redaction Tool Properties", move || props_body(ui)))
+        .child(crate::view::dialog(ui.search_open, "Find text and redact", move || search_body(ui, ws)))
+        .child(crate::view::dialog(ui.pages_open, "Mark Page Range", move || pages_body(ui, ws)))
         .into_any_element()
 }
 
@@ -1531,7 +1531,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .h(px(crate::view::TOOL_ROW_HEIGHT))
                 .flex_none()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()

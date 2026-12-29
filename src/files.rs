@@ -81,6 +81,19 @@ fn forget_last_closed() {
     bump_closed();
 }
 
+/// Makes `dir` if it is missing, and readable only by this user: Quire keeps
+/// signatures, recovered documents and pictures of pages there.
+pub fn create_private_dir(dir: &Path) -> Result<(), String> {
+    let failed = |e| format!("Couldn't create {}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// A new folder under the system's temporary one that only this user can
 /// read, for document contents handed to another program.
 pub fn private_temp_dir(tag: &str) -> Result<PathBuf, String> {
@@ -534,13 +547,13 @@ pub fn dialog(ws: Workspace) -> AnyElement {
     if let Some(dialog) = split_dialog() {
         root = div()
             .child(root)
-            .child(modal(dialog.open, "Split Document", move || split_dialog_body(ws, dialog)))
+            .child(crate::view::dialog(dialog.open, "Split Document", move || split_dialog_body(ws, dialog)))
             .into_any_element();
     }
     if let Some(revert) = revert_dialog() {
         root = div()
             .child(root)
-            .child(modal(revert.open, "Revert Document", move || revert_dialog_body(revert)))
+            .child(crate::view::dialog(revert.open, "Revert Document", move || revert_dialog_body(revert)))
             .into_any_element();
     }
     root

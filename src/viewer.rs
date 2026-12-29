@@ -27,8 +27,6 @@ use crate::view::{self, Tool, ViewLayout, ViewMode, use_theme};
 /// Space around the pages, and between pages and rows.
 const PAD: f32 = 28.;
 const GAP: f32 = 18.;
-/// Extra room on the left for the floating tool strip, beyond `PAD`.
-pub const STRIP_INSET: f32 = 36.;
 pub const MIN_ZOOM: f32 = 0.1;
 pub const MAX_ZOOM: f32 = 16.;
 /// Zoom steps for zoom in/out.
@@ -92,8 +90,14 @@ pub struct Layout {
     pub rotation: u16,
     /// Whether pages show gaps between them.
     pub page_gaps: bool,
-    /// Whether pages keep clear of the floating tool strip.
+    /// Whether the last page keeps clear of the floating dock.
     pub tool_strip: bool,
+}
+
+/// What the dock takes of a view this high; nothing of a very low one.
+fn dock_room(shown: bool, width: f32, height: f32) -> f32 {
+    let room = crate::toolstrip::dock_room(width, height);
+    if shown && height > 4. * room { room } else { 0. }
 }
 
 impl Layout {
@@ -105,10 +109,11 @@ impl Layout {
 
     /// Lays out `pages` for the chosen view mode, cover option and rotation.
     pub fn new_with(pages: &[PageInfo], zoom: f32, viewport: (f32, f32), view: ViewLayout) -> Layout {
-        // Lay pages out in the room right of the tool strip, then shift them
-        // over by its width.
-        let inset = if view.tool_strip { STRIP_INSET.min(viewport.0.max(0.)) } else { 0. };
-        let (vw, vh) = ((viewport.0 - inset).max(0.), viewport.1.max(0.));
+        let (vw, vh) = (viewport.0.max(0.), viewport.1.max(0.));
+        // The dock floats over the bottom of the view: pages shown one at a
+        // time stay above it, and scrolling ends with the last page above it.
+        let dock = dock_room(view.tool_strip, vw, vh);
+        let room = vh - dock;
         let rotation = view::normalize_rotation(view.rotation);
         let mode = view.mode;
         let vgap = if view.page_gaps { GAP } else { 0. };
@@ -151,16 +156,16 @@ impl Layout {
                     row_scroll.push(y - PAD / 2.);
                     y += h + vgap;
                 }
-                content_h = if pages.is_empty() { vh } else { (y - vgap + PAD).max(vh) };
+                content_h = if pages.is_empty() { vh } else { (y - vgap + PAD + dock).max(vh) };
             }
             ViewMode::SinglePage => {
                 let mut slot_top = 0f32;
                 for &(start, _end) in &rows {
                     let i = start;
                     let (w, h) = dims[i];
-                    let fits = h + 2. * PAD <= vh;
-                    let slot_h = if fits { vh } else { h + 2. * PAD };
-                    let base_y = if fits { slot_top + (vh - h) / 2. } else { slot_top + PAD };
+                    let fits = h + 2. * PAD <= room;
+                    let slot_h = if fits { vh } else { h + 2. * PAD + dock };
+                    let base_y = if fits { slot_top + (room - h) / 2. } else { slot_top + PAD };
                     rects[i] = [(content_w - w) / 2., base_y, w, h];
                     row_bounds.push((slot_top, slot_top + slot_h));
                     row_scroll.push(slot_top);
@@ -177,9 +182,9 @@ impl Layout {
                         let row_w = row.iter().map(|&i| dims[i].0).sum::<f32>()
                             + GAP * row.len().saturating_sub(1) as f32;
                         let row_h = row.iter().map(|&i| dims[i].1).fold(0f32, f32::max);
-                        let fits = row_h + 2. * PAD <= vh;
-                        let slot_h = if fits { vh } else { row_h + 2. * PAD };
-                        let base_y = if fits { slot_top + (vh - row_h) / 2. } else { slot_top + PAD };
+                        let fits = row_h + 2. * PAD <= room;
+                        let slot_h = if fits { vh } else { row_h + 2. * PAD + dock };
+                        let base_y = if fits { slot_top + (room - row_h) / 2. } else { slot_top + PAD };
                         let start_x = if view.cover && row_idx == 0 && rows.len() > 1 {
                             (content_w - PAD - row_w).max(PAD)
                         } else {
@@ -218,17 +223,14 @@ impl Layout {
                         row_scroll.push(y - PAD / 2.);
                         y += row_h + vgap;
                     }
-                    content_h = if pages.is_empty() { vh } else { (y - vgap + PAD).max(vh) };
+                    content_h = if pages.is_empty() { vh } else { (y - vgap + PAD + dock).max(vh) };
                 }
             }
         }
-        for r in &mut rects {
-            r[0] += inset;
-        }
         let mut layout = Layout {
             zoom,
-            viewport: (vw + inset, vh),
-            content: (content_w + inset, content_h),
+            viewport: (vw, vh),
+            content: (content_w, content_h),
             rects,
             rows,
             row_bounds,
@@ -275,8 +277,7 @@ impl Layout {
         view: &ViewLayout,
     ) -> f32 {
         let rotation = view::normalize_rotation(view.rotation);
-        let inset = if view.tool_strip { STRIP_INSET } else { 0. };
-        let viewport = ((viewport.0 - inset).max(1.), viewport.1);
+        let room = (viewport.1 - dock_room(view.tool_strip, viewport.0, viewport.1)).max(1.);
         let dims: Vec<(f32, f32)> = pages.iter().map(|p| displayed_size(p, rotation)).collect();
         let rows = page_rows(pages.len(), view);
         let zoom = match fit {
@@ -315,7 +316,7 @@ impl Layout {
                             let max_h: f32 =
                                 dims[start..end].iter().map(|d| d.1).fold(0f32, f32::max).max(1.);
                             let by_w = (viewport.0 - 2. * PAD - GAP * (n - 1.)).max(1.) / sum_w;
-                            let by_h = (viewport.1 - 2. * PAD).max(1.) / max_h;
+                            let by_h = (room - 2. * PAD).max(1.) / max_h;
                             by_w.min(by_h)
                         }
                         _ => 1.,
@@ -324,7 +325,7 @@ impl Layout {
                 _ => {
                     let page = pages.get(current).or(pages.first());
                     let (w, h) = page.map_or((612., 792.), |p| displayed_size(p, rotation));
-                    ((viewport.0 - 2. * PAD) / w).min((viewport.1 - 2. * PAD) / h)
+                    ((viewport.0 - 2. * PAD) / w).min((room - 2. * PAD) / h)
                 }
             },
         };
@@ -1044,7 +1045,6 @@ fn render(
     }
     let id = doc.id;
     let content = layout.content;
-    let backdrop = t.background;
     let paper_edge: Hsla = t.border;
     let selection_color = t.accent.opacity(0.32);
     let accent = t.accent;
@@ -1536,6 +1536,7 @@ fn render(
 
     let on_scroll = move |e: &ScrollEvent, window: &mut Window, _: &mut ripplet::gpui::App| {
         let Some(l) = layout_of(id) else { return };
+        crate::toolstrip::hush();
         crate::links::pointer_moved(doc, &l, None);
         let delta = e.delta.pixel_delta(px(16.));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
@@ -1561,7 +1562,6 @@ fn render(
         .key_context("PageView")
         .track_focus(&focus)
         .size_full()
-        .bg(backdrop)
         .on_scroll(on_scroll)
         // Touchpad pinch zooms about the pinch's centre, like Ctrl+scroll.
         .on_pinch(move |e: &ripplet::gpui::PinchEvent, _, _| {
@@ -1724,9 +1724,10 @@ fn render(
                         .with(|o| *o.borrow_mut() = (f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                     if viewport.get_untracked() != size {
                         viewport.set(size);
+                        crate::toolstrip::set_room(size.0, size.1);
                     }
                     // The page cursor applies only where the pages are the
-                    // topmost thing: the tool strip and popups over them keep
+                    // topmost thing: the dock and popups over them keep
                     // their own.
                     window.insert_hitbox(bounds, ripplet::gpui::HitboxBehavior::Normal)
                 },
@@ -1797,9 +1798,13 @@ fn render(
     .fill();
     let shell = div()
         .id("page-view-shell")
+        .capture_key_down(|_, _, _| {
+            if crate::edit_text::is_editing() {
+                crate::toolstrip::hush();
+            }
+        })
         .relative()
         .size_full()
-        .bg(backdrop)
         .child(menu)
         .child(crate::forms::overlay(doc, &layout, (sx, sy)))
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
@@ -1807,7 +1812,7 @@ fn render(
         .child(crate::find::bar(doc))
         .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
         .child(crate::links::overlay(doc, &layout, (sx, sy)))
-        .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::strip()));
+        .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::overlay(doc)));
     let mut root = div().size_full().flex().flex_col().min_h_0();
     if tool == view::Tool::Comment {
         root = root.child(annot::toolbar(doc));
@@ -2334,23 +2339,29 @@ mod tests {
     }
 
     #[test]
-    fn pages_keep_clear_of_the_tool_strip() {
+    fn the_last_page_ends_above_the_dock() {
         let pages = vec![page(300., 400.); 3];
-        let view = ViewLayout { tool_strip: true, ..ViewLayout::default() };
-        let clear = PAD + STRIP_INSET;
-        for fit in [Fit::Width, Fit::Page, Fit::Zoom(4.)] {
-            let zoom = Layout::zoom_for_view(fit, &pages, 0, VIEW, &view);
-            let laid = Layout::new_with(&pages, zoom, VIEW, view);
-            for r in &laid.rects {
-                assert!(r[0] >= clear - 0.01, "{fit:?}: page at x {} under the strip", r[0]);
-            }
-            if fit == Fit::Width {
-                let right = laid.rects[0][0] + laid.rects[0][2];
-                assert!((VIEW.0 - right - PAD).abs() < 0.5, "fit width fills the room right of the strip");
+        let dock = crate::toolstrip::dock_room(VIEW.0, VIEW.1);
+        for mode in [ViewMode::Continuous, ViewMode::SinglePage, ViewMode::TwoUp] {
+            for two_up_continuous in [false, true] {
+                let view = ViewLayout { tool_strip: true, mode, two_up_continuous, ..ViewLayout::default() };
+                for fit in [Fit::Width, Fit::Page, Fit::Zoom(4.)] {
+                    let zoom = Layout::zoom_for_view(fit, &pages, 0, VIEW, &view);
+                    let laid = Layout::new_with(&pages, zoom, VIEW, view);
+                    let r = laid.rects[2];
+                    let below = laid.content.1 - (r[1] + r[3]);
+                    assert!(below >= dock, "{mode:?} {fit:?}: only {below} below the last page");
+                    if fit == Fit::Page {
+                        let tall = laid.rects[0][3];
+                        assert!(tall <= VIEW.1 - dock - 2. * PAD + 0.5, "a fitted page is above the dock");
+                    }
+                }
             }
         }
+        // Without the dock (read mode), pages get the room back.
         let plain = Layout::new_with(&pages, 1., VIEW, ViewLayout::default());
-        assert!(plain.rects[0][0] < Layout::new_with(&pages, 1., VIEW, view).rects[0][0]);
+        let docked = ViewLayout { tool_strip: true, ..ViewLayout::default() };
+        assert_eq!(plain.content.1 + dock, Layout::new_with(&pages, 1., VIEW, docked).content.1);
     }
 
     #[test]

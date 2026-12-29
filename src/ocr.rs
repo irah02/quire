@@ -1761,7 +1761,10 @@ pub fn camera_toolbar(doc: Doc) -> Component {
                 .h(px(crate::view::TOOL_ROW_HEIGHT))
                 .flex_none()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()
@@ -2778,8 +2781,12 @@ pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     let ws = WORKSPACE.with(|slot| *slot.borrow());
     div()
-        .child(modal(ui.recognize_open, "Recognize Text", move || recognize_dialog_body(ui, ws)))
-        .child(modal(ui.enhance_open, "Enhance Scanned File", move || enhance_dialog_body(ui, ws)))
+        .child(crate::view::dialog(ui.recognize_open, "Recognize Text", move || {
+            recognize_dialog_body(ui, ws)
+        }))
+        .child(crate::view::dialog(ui.enhance_open, "Enhance Scanned File", move || {
+            enhance_dialog_body(ui, ws)
+        }))
         .child(wide_modal(ui.verify_open, "Correct Recognized Text", 1160., move || verify_view(ui)))
         .into_any_element()
 }

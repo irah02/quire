@@ -583,8 +583,8 @@ pub fn dialog() -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return div().into_any_element() };
     div()
         .child(wide_modal(ui.open, "Where Does This Comment Belong?", PICTURE.0 + 40., move || body(ui)))
-        .child(modal(ui.choose, "Carry Over Comments", move || choose_body(ui)))
-        .child(modal(ui.ask.open, "Password Required", move || password_body(ui.ask)))
+        .child(crate::view::dialog(ui.choose, "Carry Over Comments", move || choose_body(ui)))
+        .child(crate::view::dialog(ui.ask.open, "Password Required", move || password_body(ui.ask)))
         .into_any_element()
 }
 

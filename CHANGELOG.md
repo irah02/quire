@@ -3,6 +3,32 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## 0.5.0
+
+### A new look
+
+- **One bar at the top** holds the menus, your open files and command search. The page gets the rest.
+- **The tools float in a dock** at the bottom, with the page number and zoom beside it. They slide
+  away while you scroll. The page number and zoom used to be in a bar below the page.
+- **Quire is green now**, icon included, so that red is left to mean delete or error.
+- **Pick your colour.** Eight are ready in View, Accent Colour, and any other is in Preferences.
+- **The home screen shows the first page of your recent files.** The pictures stay on your computer,
+  files with a password never get one, and Clear deletes them.
+- The light and dark themes, panels, tool bars and dialogs are redrawn to match.
+- In a narrow window the research board is below the page instead of squeezing it.
+- The research board has a button in the top bar.
+- Dragging the side panel or the board makes the others give way, and the page always keeps room to
+  be read. Page pictures in the side panel grow with it.
+- The slider for the size of the page pictures is gone: they are as big as the panel lets them.
+- The arrow keys work in the menus, and into their submenus.
+- Nothing slides if your system asks for less motion.
+- Submenus open beside their item instead of over the menu, and a click no longer closes them.
+
+### Privacy
+
+- Quire's own folder, with your saved signature, recovered files and trusted certificates, can only
+  be read by you. Other accounts on the same computer could read it before.
+
 ## 0.4.0
 
 ### Updates from within Quire

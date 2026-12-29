@@ -519,7 +519,7 @@ fn confirm_move(dialog: MoveDialog) {
 /// The app-wide "Move to page" modal, shown while it is open.
 pub fn dialog() -> AnyElement {
     let Some(dialog) = move_dialog() else { return div().into_any_element() };
-    modal(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
+    crate::view::dialog(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
 }
 
 fn move_dialog_body(dialog: MoveDialog) -> impl IntoElement {
@@ -848,7 +848,6 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
     let doc_id = doc.id;
     let edge = t.border;
     let accent = t.accent;
-    let background = t.background;
 
     // Pointer events for the whole grid: selection, double-click to open,
     // and dragging selected pages to a new gap.
@@ -961,7 +960,6 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
         .debug_selector(|| "organize-grid".into())
         .size_full()
         .overflow_hidden()
-        .bg(background)
         .cursor_pointer()
         .on_scroll(on_scroll)
         .on_drop(move |paths: &ripplet::gpui::ExternalPaths, _, _| {
@@ -1119,7 +1117,6 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
         .flex()
         .flex_col()
         .min_h_0()
-        .bg(background)
         .text_color(t.text)
         .child(toolbar(doc))
         .child(div().flex_1().min_h_0().relative().child(grid))
@@ -1147,7 +1144,10 @@ fn toolbar(doc: Doc) -> impl IntoElement {
         .flex()
         .flex_col()
         .bg(t.surface)
-        .border_b_1()
+        .mx(px(12.))
+        .mb_1()
+        .rounded(px(16.))
+        .border_1()
         .border_color(t.border)
         .child(
             div()

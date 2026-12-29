@@ -298,7 +298,7 @@ pub fn dialog(ws: Workspace) -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else {
         return div().into_any_element();
     };
-    modal(ui.open, "Print", move || dialog_body(ws, ui)).into_any_element()
+    crate::view::dialog(ui.open, "Print", move || dialog_body(ws, ui)).into_any_element()
 }
 
 fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
@@ -356,12 +356,7 @@ fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {
                 [(PrintSize::Fit, PrintSize::Fit.label()), (PrintSize::Actual, PrintSize::Actual.label())],
             ),
         ))
-        .child(
-            div()
-                .text_size(t.scaled(11.))
-                .text_color(t.muted)
-                .child("Pages are imposed by the engine's print support and sent to the default printer."),
-        )
+        .child(div().text_size(t.scaled(11.)).text_color(t.muted).child("Prints to your default printer."))
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })

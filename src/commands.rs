@@ -18,6 +18,7 @@ use crate::forms;
 use crate::forms_author;
 use crate::home;
 use crate::layers;
+use crate::look;
 use crate::measure;
 use crate::ocr;
 use crate::optimize;
@@ -919,7 +920,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("view.theme.light", "Light gray")
+        Command::new("view.theme.light", "Light")
             .category("View")
             .description("Use the light interface theme")
             .run_with(move |_| {
@@ -928,14 +929,25 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }),
     );
     command::register(
-        Command::new("view.theme.dark", "Dark gray")
+        Command::new("view.theme.dark", "Dark")
             .category("View")
-            .description("Use the dark studio interface theme")
+            .description("Use the dark interface theme")
             .run_with(move |_| {
                 view::set_theme_mode(view::ThemeMode::Dark);
                 Ok(view::json(ws.doc()))
             }),
     );
+    for &(id, name, color) in look::ACCENTS {
+        command::register(
+            Command::new(format!("view.accent.{id}"), name)
+                .category("View")
+                .description("Use this accent colour in Quire's interface")
+                .run_with(move |_| {
+                    view::set_accent(ripplet::gpui::rgb(color).into());
+                    Ok(view::json(ws.doc()))
+                }),
+        );
+    }
     command::register(
         Command::new("view.next_tab", "Next tab")
             .category("View")
@@ -1023,13 +1035,13 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("ui.dock.reset", "Reset side panels")
             .category("View")
-            .description("Reset the sidebar panel, width and thumbnail size to their defaults")
+            .description("Reset the sidebar panel and its width to their defaults")
             .run_with(move |_| {
                 side.reset();
                 Ok(json!({
                     "panel": sidebar::THUMBNAILS,
                     "width": side.width.get_untracked(),
-                    "thumbnail_percent": side.thumb_size.get_untracked(),
+                    "thumbnail_percent": side.picture_percent(),
                 }))
             }),
     );
@@ -1037,7 +1049,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("app.preferences", "Preferences…")
             .category("View")
             .description(
-                "Open Quire's preferences: theme, page gaps, rulers, form-field highlighting and read mode",
+                "Open Quire's preferences: theme, accent colour, page gaps, rulers, form-field highlighting and read mode",
             )
             .run_with(move |_| {
                 if command::from_automation() {
@@ -1054,7 +1066,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.toggle-theme", "Toggle Light/Dark Theme")
             .category("View")
-            .description("Switch between Quire's dark studio theme and its light theme")
+            .description("Switch between the dark and the light theme")
             .keys("mod-shift-l")
             .run_with(move |_| {
                 view::toggle_theme();
@@ -1159,7 +1171,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.thumbnail-size", "Thumbnail Size")
             .category("View")
-            .description("Set the sidebar thumbnail size, 50 to 150 percent")
+            .description("Set the size of the page pictures in the side panel, and its width with them")
             .param(
                 Param::json("percent", "Thumbnail size, 50 to 150 percent (omit to read the current size)")
                     .optional(),
@@ -1171,7 +1183,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 } else {
                     args.opt::<serde_json::Value>("size")?
                 };
-                let current = side.thumb_size.get_untracked().clamp(50., 150.);
+                let current = side.picture_percent();
                 let percent = match raw {
                     None => current,
                     Some(value) => {
@@ -1191,8 +1203,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         if !(50. ..=150.).contains(&number) {
                             return Err("Thumbnail size must be between 50 and 150 percent".to_string());
                         }
-                        side.thumb_size.set(number);
-                        number
+                        side.set_picture_percent(number);
+                        side.picture_percent()
                     }
                 };
                 Ok(json!({ "percent": percent, "scale": percent as f64 / 100.0 }))
@@ -1754,7 +1766,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::actions::register_commands(ws);
     crate::scripts::register_commands(ws);
     crate::help::register_commands();
-    crate::update::register_commands();
+    crate::update::updater().register_commands();
     crate::wordcount::register_commands(ws);
     crate::pageops::register_commands(ws);
     crate::bookmarks::register_commands(ws, side);

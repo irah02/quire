@@ -81,11 +81,7 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
 fn place(bar: Div, x: f32, y: f32, layout: &Layout) -> Div {
     let (vw, vh) = layout.viewport;
     let top = if y - BAR_H - 8. >= 4. { y - BAR_H - 8. } else { (y + 12.).min(vh - BAR_H - 4.) };
-    div()
-        .absolute()
-        .left(px(x.clamp(viewer::STRIP_INSET + 24., (vw - 380.).max(60.))))
-        .top(px(top.max(4.)))
-        .child(bar)
+    div().absolute().left(px(x.clamp(12., (vw - 380.).max(60.)))).top(px(top.max(4.))).child(bar)
 }
 
 /// Where the text selection starts on screen: its first line's top-left.

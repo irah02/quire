@@ -197,7 +197,7 @@ pub fn dialog() -> AnyElement {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else {
         return div().into_any_element();
     };
-    modal(ui.open, "Sanitize Document", move || dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.open, "Sanitize Document", move || dialog_body(ui)).into_any_element()
 }
 
 fn dialog_body(ui: Ui) -> impl IntoElement {

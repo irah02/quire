@@ -25,8 +25,8 @@ use pdfcraft_render::RenderedPage;
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{
-    self, Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window,
-    fill, hsla, point, px, size,
+    Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window, fill,
+    hsla, point, px, size,
 };
 use ripplet::paint::PixelBuffer;
 use ripplet::prelude::*;
@@ -1136,15 +1136,9 @@ fn in_place(
     }
     // GPUI sets lines a whole number of pixels apart.
     let lead = (fit.lead * points / (origin.size as f32).max(1.0) * zoom).round().max(1.0);
-    // From the shaped line, as it is painted: the font's own numbers differ in sign between systems.
-    let line = text_system.shape_line("x".into(), px(font_px), &[run(1)], None);
-    let (ascent, descent) = (f32::from(line.ascent), f32::from(line.descent));
-    let to_baseline = (lead - ascent - descent) / 2.0 + ascent;
+    let to_baseline = f32::from(ripplet::first_baseline(&font, px(font_px), px(lead), window));
     // Half an em over, so that lines the page has whole don't wrap here.
     let width = fit.width * zoom + if fit.rows.len() > 1 { font_px * 0.5 } else { 1.0 };
-    let rows = text_system
-        .shape_text(draft.clone().into(), px(font_px), &[run(draft.len())], Some(px(width)), None)
-        .map_or(1, |lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum());
     let (left, top) = (page_x + fit.left * zoom, page_y + fit.baseline * zoom - to_baseline);
 
     let beneath = ui.beneath.get().filter(|b| b.serial == serial).and_then(|b| b.image);
@@ -1176,26 +1170,23 @@ fn in_place(
         .left(px(left))
         .top(px(top))
         .w(px(width))
-        .font(font)
-        .text_size(px(font_px))
-        .line_height(px(lead))
-        .when(shown, |d| {
-            // An empty last line keeps its height.
-            let draft = if draft.ends_with('\n') { format!("{draft} ") } else { draft };
-            d.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .text_color(color)
-                    .map(|d| match align {
-                        2 => d.text_center(),
-                        3 => d.text_right(),
-                        _ => d,
-                    })
-                    .child(draft),
-            )
-        })
-        .child(clear_field(ui, serial, font_px, rows as f32 * lead));
+        .child(
+            text_area(ui.draft)
+                .key(SharedString::from(format!("edit-text-input-{serial}")))
+                .autofocus()
+                .in_place()
+                .font(font)
+                .text_size(px(font_px))
+                .line_height(px(lead))
+                // Until something changes, the page's own text is what is seen.
+                .text_color(if shown { color } else { Hsla { a: 0.0, ..color } })
+                .text_align(match align {
+                    2 => ripplet::gpui::TextAlign::Center,
+                    3 => ripplet::gpui::TextAlign::Right,
+                    _ => ripplet::gpui::TextAlign::Left,
+                })
+                .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new())),
+        );
     div()
         .absolute()
         .inset_0()
@@ -1213,91 +1204,6 @@ fn in_place(
         )
         .child(text)
         .into_any_element()
-}
-
-/// The field that takes the typing, with only its cursor and selection to be
-/// seen: the text is the page's own, or drawn beneath in the page's colours.
-fn clear_field(ui: Ui, serial: u64, font_px: f32, height: f32) -> Component {
-    component_props((font_px, height), move |sizes| {
-        let mut theme = use_theme();
-        theme.text = Hsla { a: 0.0, ..theme.text };
-        theme.muted = theme.text;
-        provide_context(theme);
-        move |_, _| {
-            let (font_px, height) = sizes.get();
-            // A field keeps the text size it was made with, so its size is
-            // one rem, and the rem follows the zoom.
-            // It pads itself by half a rem, which would push the text
-            // down. It is given its height, as Ripplet 2.2 measures it with
-            // another line height and would scroll the cursor away.
-            let height = px(height + font_px);
-            let field = div().mt(rems(-0.5)).h(height).flex().items_stretch().child(
-                text_area(ui.draft)
-                    .key(SharedString::from(format!("edit-text-input-{serial}")))
-                    .autofocus()
-                    .bare()
-                    .rows(1, 2000)
-                    .text_size(rems(1.0))
-                    .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new())),
-            );
-            InRem { rem: px(font_px), child: field.into_any_element() }
-        }
-    })
-    .key(("edit-text-field", serial as usize))
-}
-
-/// Lays out and paints `child` with a rem of its own.
-struct InRem {
-    rem: Pixels,
-    child: AnyElement,
-}
-
-impl gpui::Element for InRem {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) -> (gpui::LayoutId, ()) {
-        (window.with_rem_size(Some(self.rem), |window| self.child.request_layout(window, cx)), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) {
-        window.with_rem_size(Some(self.rem), |window| self.child.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) {
-        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
-    }
 }
 
 /// The editor for text that is turned, as a plain box over it.
@@ -2349,7 +2255,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+.mb_1()
+.rounded(px(16.))
+.border_1()
                 .border_color(t.border)
                 .child(row)
                 .children(panel)

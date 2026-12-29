@@ -319,8 +319,8 @@ fn delete_docjs_ui(ui: Ui) {
 pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     div()
-        .child(modal(ui.console_open, "JavaScript Console", move || console_body(ui)))
-        .child(modal(ui.docjs_open, "Document JavaScripts", move || docjs_body(ui)))
+        .child(crate::view::dialog(ui.console_open, "JavaScript Console", move || console_body(ui)))
+        .child(crate::view::dialog(ui.docjs_open, "Document JavaScripts", move || docjs_body(ui)))
         .into_any_element()
 }
 

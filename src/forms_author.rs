@@ -1097,7 +1097,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()
@@ -2527,9 +2530,9 @@ pub fn dialogs(ws: Workspace) -> AnyElement {
     DOC_FOR_DIALOG.with(|d| *d.borrow_mut() = doc);
     let ui = ui();
     div()
-        .child(modal(ui.props_open, "Field Properties", move || props_body(ui)))
-        .child(modal(ui.table_open, "Text Field Table", move || table_body(ui)))
-        .child(modal(ui.calc_open, "Calculation Order", move || calc_body(ui)))
+        .child(crate::view::dialog(ui.props_open, "Field Properties", move || props_body(ui)))
+        .child(crate::view::dialog(ui.table_open, "Text Field Table", move || table_body(ui)))
+        .child(crate::view::dialog(ui.calc_open, "Calculation Order", move || calc_body(ui)))
         .into_any_element()
 }
 

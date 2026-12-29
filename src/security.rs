@@ -526,7 +526,7 @@ pub fn dialog() -> AnyElement {
         Some(PromptKind::Unlock(..)) => "Owner Password",
         _ => "Password Required",
     };
-    modal(prompt.open, title, move || password_body(prompt)).into_any_element()
+    crate::view::dialog(prompt.open, title, move || password_body(prompt)).into_any_element()
 }
 
 fn password_body(prompt: PasswordPrompt) -> impl IntoElement {
@@ -746,7 +746,8 @@ pub fn protect_dialog_ui() -> AnyElement {
     let Some(dialog) = protect_dialog() else {
         return div().into_any_element();
     };
-    modal(dialog.open, "Protect Using Password", move || protect_body(dialog)).into_any_element()
+    crate::view::dialog(dialog.open, "Protect Using Password", move || protect_body(dialog))
+        .into_any_element()
 }
 
 fn protect_field_label(label: &'static str) -> impl IntoElement {

@@ -849,7 +849,7 @@ pub fn dialog() -> AnyElement {
         (true, false) => "Add Initials",
         (true, true) => "Change Initials",
     };
-    modal(ui.dialog_open, title, move || signature_dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.dialog_open, title, move || signature_dialog_body(ui)).into_any_element()
 }
 
 fn signature_dialog_body(ui: Ui) -> impl IntoElement {
@@ -1187,7 +1187,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(row);
             if color_open && matches!(active, FillTool::Text | FillTool::Date) {

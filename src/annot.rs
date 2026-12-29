@@ -1067,8 +1067,8 @@ pub fn dialog() -> AnyElement {
     };
     let title = ui.composer_title.get();
     div()
-        .child(modal(ui.composer_open, title, move || composer_body(ui)))
-        .child(modal(ui.stamp_open, "Add a stamp", move || stamp_body(ui)))
+        .child(crate::view::dialog(ui.composer_open, title, move || composer_body(ui)))
+        .child(crate::view::dialog(ui.stamp_open, "Add a stamp", move || stamp_body(ui)))
         .into_any_element()
 }
 
@@ -3319,7 +3319,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .flex()
                 .flex_col()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()

@@ -1483,7 +1483,7 @@ pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
     let ws = WORKSPACE.with(|slot| *slot.borrow());
     div()
-        .child(modal(ui.picker_open, "Compare Files", move || picker_body(ui, ws)))
+        .child(crate::view::dialog(ui.picker_open, "Compare Files", move || picker_body(ui, ws)))
         .child(wide_modal(ui.open, "Compare Files", 1180., move || compare_view(ui)))
         .into_any_element()
 }

@@ -1738,11 +1738,11 @@ pub fn dialogs() -> AnyElement {
     }
     let ui = ui();
     div()
-        .child(modal(ui.hf_open, "Header and Footer", move || hf_body(ui)))
-        .child(modal(ui.wm_open, "Watermark", move || wm_body(ui)))
-        .child(modal(ui.bg_open, "Background", move || bg_body(ui)))
-        .child(modal(ui.bates_open, "Bates Numbering", move || bates_body(ui)))
-        .child(modal(ui.bf_open, "Bates Numbering to Files", move || bf_body(ui)))
+        .child(crate::view::dialog(ui.hf_open, "Header and Footer", move || hf_body(ui)))
+        .child(crate::view::dialog(ui.wm_open, "Watermark", move || wm_body(ui)))
+        .child(crate::view::dialog(ui.bg_open, "Background", move || bg_body(ui)))
+        .child(crate::view::dialog(ui.bates_open, "Bates Numbering", move || bates_body(ui)))
+        .child(crate::view::dialog(ui.bf_open, "Bates Numbering to Files", move || bf_body(ui)))
         .into_any_element()
 }
 

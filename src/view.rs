@@ -8,9 +8,10 @@
 
 use std::cell::RefCell;
 
-use ripplet::gpui::{AnyWindowHandle, AsyncApp, Window};
+use ripplet::gpui::{AnyWindowHandle, AsyncApp, Hsla, Window};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, Variant, button};
+use ripplet::widgets::{parse_hex, to_hex};
 use serde_json::{Value, json};
 
 use crate::doc::{self, Doc};
@@ -162,7 +163,7 @@ pub enum ThemeMode {
     System,
     /// Always use the light theme.
     Light,
-    /// Always use the dark studio theme.
+    /// Always use the dark theme.
     #[default]
     Dark,
 }
@@ -193,10 +194,12 @@ pub struct ViewState {
     pub two_up_continuous: Signal<bool>,
     pub two_up_cover: Signal<bool>,
     pub rotation: Signal<u16>,
-    /// Light theme on (the default is `Theme::studio()` dark).
+    /// Light theme on (the default is dark).
     pub light: Signal<bool>,
     /// The chosen theme mode (system, light or dark).
     pub theme_mode: Signal<ThemeMode>,
+    /// The accent colour as picked; the theme adjusts its shade to stay readable.
+    pub accent: Signal<Hsla>,
     /// Whether the system currently reports a light appearance.
     pub system_light: Signal<bool>,
     /// Gap between pages in the continuous and two-up views.
@@ -240,7 +243,7 @@ impl ViewState {
 
     /// The theme currently chosen.
     pub fn theme(&self) -> Theme {
-        if self.light.get() { light_theme() } else { Theme::studio() }
+        crate::look::theme(self.light.get(), self.accent.get())
     }
 }
 
@@ -286,6 +289,12 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         |m| m.as_str().to_string(),
         |name: String| ThemeMode::parse(&name),
     );
+    let accent = persisted_with(
+        "view_accent",
+        crate::look::default_accent(),
+        |c| to_hex(*c),
+        |hex: String| parse_hex(&hex),
+    );
     let system_light = signal(matches!(
         window.appearance(),
         ripplet::gpui::WindowAppearance::Light | ripplet::gpui::WindowAppearance::VibrantLight
@@ -323,6 +332,7 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         rotation,
         light,
         theme_mode,
+        accent,
         system_light,
         page_gaps,
         rulers,
@@ -370,21 +380,9 @@ pub fn use_theme() -> Theme {
     state().theme()
 }
 
-/// A neutral light counterpart to [`Theme::studio`], keeping its density and
-/// blue accent.
-fn light_theme() -> Theme {
-    let mut t = Theme::light();
-    t.background = hsla(0., 0., 0.94, 1.);
-    t.surface = hsla(0., 0., 1., 1.);
-    t.border = hsla(0., 0., 0.85, 1.);
-    t.text = hsla(0., 0., 0.12, 1.);
-    t.muted = hsla(0., 0., 0.42, 1.);
-    t.accent = hsla(217. / 360., 0.91, 0.5, 1.);
-    t.accent_text = hsla(0., 0., 1., 1.);
-    t.danger = hsla(4. / 360., 0.75, 0.48, 1.);
-    t.focus = hsla(217. / 360., 0.91, 0.5, 1.);
-    t.density = Theme::studio().density;
-    t
+/// Changes the accent colour (kept between launches).
+pub fn set_accent(color: Hsla) {
+    state().accent.set(Hsla { a: 1., ..color });
 }
 
 /// The active page tool.
@@ -691,6 +689,73 @@ fn close_preferences() {
     }
 }
 
+/// The accent colours as swatches, then any other colour.
+/// A dialog. Its contents may be 600 pixels wide, which a plain [`modal`]
+/// has no room for beside its padding.
+#[track_caller]
+pub fn dialog<E: IntoElement>(
+    open: Signal<bool>,
+    title: impl Into<SharedString>,
+    body: impl Fn() -> E + 'static,
+) -> Component {
+    wide_modal(open, title, 644., body)
+}
+
+/// The ready colours, and a picker for any other.
+#[track_caller]
+fn accent_row() -> Component {
+    component(|| {
+        let custom = signal(false);
+        move |_, _| accent_choices(custom)
+    })
+}
+
+fn accent_choices(custom: Signal<bool>) -> Div {
+    let t = use_theme();
+    let accent = state().accent;
+    let now = to_hex(accent.get());
+    let swatches = crate::look::ACCENTS.iter().map(|&(id, name, color)| {
+        let color: Hsla = ripplet::gpui::rgb(color).into();
+        let on = to_hex(color) == now;
+        div()
+            .id(SharedString::from(format!("prefs-accent-{id}")))
+            .debug_selector(move || format!("prefs-accent-{id}"))
+            .role(ripplet::gpui::Role::RadioButton)
+            .aria_label(name)
+            .aria_selected(on)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+            .tooltip(tooltip(name))
+            .size(px(28.))
+            .p(px(3.))
+            .rounded_full()
+            .border_2()
+            .border_color(if on { t.text } else { ripplet::gpui::transparent_black() })
+            .cursor_pointer()
+            .on_click(move |_, _, _| set_accent(color))
+            .child(div().size_full().rounded_full().bg(color))
+    });
+    let row = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(div().w(px(120.)).text_size(t.scaled(12.)).text_color(t.muted).child("Accent colour"))
+        .child(div().flex().items_center().gap_1().children(swatches))
+        .child(
+            button("prefs-accent-more", "Custom…", ripplet::ui::Variant::Ghost)
+                .on_click(move |_, _, _| custom.update(|c| *c = !*c)),
+        );
+    div().flex().flex_col().gap_3().child(row).when(custom.get(), |d| {
+        d.child(
+            div()
+                .pl(px(132.))
+                .debug_selector(|| "prefs-accent-custom".into())
+                .child(color_picker("prefs-accent-custom", accent).no_alpha()),
+        )
+    })
+}
+
 fn preferences_body() -> impl IntoElement {
     let t = use_theme();
     let s = state();
@@ -721,6 +786,7 @@ fn preferences_body() -> impl IntoElement {
                     [(ThemeMode::System, "System"), (ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")],
                 )),
         )
+        .child(accent_row())
         .child(
             div()
                 .text_size(t.scaled(13.))
@@ -751,8 +817,8 @@ pub fn dialogs() -> AnyElement {
     let Some(go) = GO_DIALOG.with(|d| *d.borrow()) else { return div().into_any_element() };
     let prefs_open = PREFS_DIALOG.with(|d| d.borrow().map_or(signal(false), |p| p.open));
     div()
-        .child(modal(go.open, "Go to Page", move || go_body(go)))
-        .child(modal(prefs_open, "Preferences", preferences_body))
+        .child(crate::view::dialog(go.open, "Go to Page", move || go_body(go)))
+        .child(crate::view::dialog(prefs_open, "Preferences", preferences_body))
         .into_any_element()
 }
 

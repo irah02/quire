@@ -593,7 +593,10 @@ pub fn toolbar(doc: Doc) -> Component {
                 .h(px(crate::view::TOOL_ROW_HEIGHT))
                 .flex_none()
                 .bg(t.surface)
-                .border_b_1()
+                .mx(px(12.))
+                .mb_1()
+                .rounded(px(16.))
+                .border_1()
                 .border_color(t.border)
                 .child(
                     div()
@@ -655,7 +658,7 @@ fn open_dialog(doc: Doc, target: Target, prefill: Prefill) -> Result<(), String>
 /// The app-wide signing modal, shown while it is open.
 pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
-    modal(ui.dialog_open, "Digital Signature", move || dialog_body(ui)).into_any_element()
+    crate::view::dialog(ui.dialog_open, "Digital Signature", move || dialog_body(ui)).into_any_element()
 }
 
 fn dialog_label(text: impl Into<SharedString>) -> Div {

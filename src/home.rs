@@ -13,12 +13,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ripplet::command::{self, Args, CommandInfo, CommandResult};
 use ripplet::dialogs::{self, OpenDialog};
-use ripplet::gpui::{FontWeight, Role, Stateful};
+use ripplet::gpui::{FontWeight, Role, Stateful, img};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::covers;
 use crate::doc::{OpenFailure, Workspace, file_size};
 use crate::security;
 use crate::view::use_theme;
@@ -51,6 +52,8 @@ struct State {
     /// Folders pinned to the home screen, as absolute paths.
     pinned: Signal<Vec<String>>,
     catalogue_open: Signal<bool>,
+    /// The home screen's size.
+    room: ripplet::Measured,
     query: Signal<String>,
     ask_open: Signal<bool>,
     ask_label: Signal<String>,
@@ -77,11 +80,17 @@ pub fn init() {
         recent,
         pinned,
         catalogue_open: signal(false),
+        room: measure(),
         query: signal(String::new()),
         ask_open: signal(false),
         ask_label: signal(String::new()),
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
+    covers::init(recent_paths());
+    // Search finds a command by what its card says.
+    for &(id, _, name, _) in TOOL_GROUPS.iter().flat_map(|(_, tools)| *tools).chain(EVERYDAY) {
+        command::also_called(id, name);
+    }
 }
 
 /// The persisted recent files, newest first (tracked).
@@ -91,6 +100,16 @@ pub fn recent_entries() -> Vec<RecentEntry> {
 
 fn recent_untracked() -> Vec<RecentEntry> {
     state().recent.get_untracked()
+}
+
+/// The recent files' paths, newest first.
+pub fn recent_paths() -> Vec<String> {
+    recent_untracked().into_iter().map(|e| e.path).collect()
+}
+
+/// Whether the file at `path` is among the recent ones.
+pub fn is_recent(path: &str) -> bool {
+    state().recent.with_untracked(|r| r.iter().any(|e| e.path == path))
 }
 
 /// Whether any recent file is listed (tracked).
@@ -110,6 +129,7 @@ pub fn record_opened(path: &Path, pages: usize, size: u64) {
         list.insert(0, entry);
         list.truncate(MAX_RECENT);
     });
+    covers::keep_only(&recent_paths());
 }
 
 /// Maps a 0-based recent-file index to a valid position.
@@ -163,6 +183,7 @@ pub fn remove_recent(index: i64) -> CommandResult {
         }
     });
     crate::reading::forget(&removed.path);
+    covers::keep_only(&recent_paths());
     Ok(json!({
         "removed": removed.name,
         "path": removed.path,
@@ -175,6 +196,7 @@ pub fn clear_recent() -> CommandResult {
     let cleared = recent_untracked().len();
     state().recent.set(Vec::new());
     crate::reading::clear();
+    covers::keep_only(&[]);
     Ok(json!({ "cleared": cleared }))
 }
 
@@ -362,32 +384,35 @@ pub fn screen(ws: Workspace) -> Component {
     component(move || {
         move |_, _| {
             let t = use_theme();
+            let room = state().room;
             div()
                 .id("home-scroll")
                 .debug_selector(|| "home".into())
                 .size_full()
                 .overflow_y_scroll()
-                .bg(t.background)
+                .text_color(t.text)
+                .child(room.probe())
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(1080.))
+                        .max_w(px(1304.))
                         .mx_auto()
                         .px_8()
-                        .py_8()
+                        .pt(px(28.))
+                        .pb(px(56.))
                         .flex()
                         .flex_col()
-                        .gap(px(28.))
+                        .gap(px(38.))
                         .child(hero())
-                        .when(!pinned_folders().is_empty(), |d| d.child(pinned_section()))
                         .when(has_recent(), |d| d.child(recent_section()))
+                        .child(everyday_section(ws))
+                        .when(!pinned_folders().is_empty(), |d| d.child(pinned_section()))
                         .child(catalogue_section(ws)),
                 )
         }
     })
 }
 
-/// The Quire mark, name, tagline and big Open button.
 /// Quire's app icon, for the title bar and the home screen.
 pub fn logo() -> std::sync::Arc<ripplet::gpui::Image> {
     static LOGO: std::sync::LazyLock<std::sync::Arc<ripplet::gpui::Image>> = std::sync::LazyLock::new(|| {
@@ -399,60 +424,132 @@ pub fn logo() -> std::sync::Arc<ripplet::gpui::Image> {
     LOGO.clone()
 }
 
+/// Room for the fan beside the title and its buttons.
+const WITH_FAN: f32 = 780.;
+
+/// What to do first, beside a fan of the pages read last.
 fn hero() -> impl IntoElement {
     let t = use_theme();
+    let width = content_width();
+    let title = if width < 420. { 40. } else { 56. };
     div()
         .flex()
         .items_center()
-        .gap_4()
-        .pt_2()
-        .child(ripplet::gpui::img(logo()).size(px(56.)).flex_none())
+        .gap_8()
+        .when(width >= WITH_FAN, |d| d.min_h(px(250.)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Quire"))
-                .child(div().text_size(t.scaled(13.)).text_color(t.muted).child(format!(
-                    "Drop PDFs anywhere to open them · {} for every command",
-                    command::format_keys("mod-shift-p")
-                ))),
+                .gap(px(10.))
+                .child(
+                    div()
+                        .debug_selector(|| "home-title".into())
+                        .text_size(t.scaled(title))
+                        .line_height(t.scaled(title + 6.))
+                        .child("Open a PDF"),
+                )
+                .child(
+                    div()
+                        .text_size(t.scaled(17.))
+                        .text_color(t.muted)
+                        .child("Drop files anywhere in this window, or pick one."),
+                )
+                .child(
+                    div()
+                        .pt(px(12.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .child(
+                            button("home-open", "Choose a file", Variant::Primary)
+                                .h(px(46.))
+                                .px(px(22.))
+                                .rounded_full()
+                                .text_size(t.scaled(16.))
+                                .tooltip(tooltip(format!("Open a PDF ({})", command::format_keys("mod-o"))))
+                                .on_click(|_, _, _| command::trigger("file.open", Args::new())),
+                        )
+                        .child(
+                            button("home-pictures", "New from pictures", Variant::Ghost)
+                                .bg(t.surface)
+                                .border_1()
+                                .border_color(t.border)
+                                .h(px(46.))
+                                .px(px(22.))
+                                .rounded_full()
+                                .text_size(t.scaled(16.))
+                                .on_click(|_, _, _| command::trigger("create.images", Args::new())),
+                        ),
+                ),
         )
-        .child(
-            button("home-open", "Open a PDF…", Variant::Primary)
-                .h(px(40.))
-                .px_5()
-                .flex_none()
-                .text_size(t.scaled(14.))
-                .tooltip(tooltip(format!("Open a PDF ({})", command::format_keys("mod-o"))))
-                .on_click(|_, _, _| command::trigger("file.open", Args::new())),
-        )
+        .when(width >= WITH_FAN, |d| d.child(fan()))
 }
 
-fn section_heading(ic: Icon, title: &'static str, subtitle: &'static str, right: Option<AnyElement>) -> Div {
+/// The newest recent files as a fan of pages; Quire's icon before there are any.
+fn fan() -> AnyElement {
+    const W: f32 = 150.;
     let t = use_theme();
-    // One left edge for the icon, the subtitle and the content below; the
-    // icon, title and action share one centred line.
-    let mut line = div()
+    let found: Vec<covers::Cover> =
+        recent_entries().iter().filter_map(|e| covers::of(&e.path)).take(3).collect();
+    let Some(front) = found.first() else {
+        return div()
+            .w(px(420.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(img(logo()).size(px(150.)))
+            .into_any_element();
+    };
+    let ratio = |i: &std::sync::Arc<ripplet::gpui::Image>| covers::png_ratio(i.bytes());
+    let height = W * ratio(&front.straight);
+    let side = |cover: &covers::Cover, left: bool| {
+        let picture = if left { &cover.left } else { &cover.right };
+        let own = W * ratio(&cover.straight);
+        let (w, h) = covers::lean_size(W, own);
+        let middle = 210. + if left { -86. } else { 86. };
+        img(picture.clone())
+            .absolute()
+            .left(px(middle - w / 2.))
+            .top(px(126. - h / 2. + 10.))
+            .w(px(w))
+            .h(px(h))
+    };
+    div()
+        .relative()
+        .w(px(420.))
+        .h(px(252.))
+        .flex_none()
+        .children(found.get(1).map(|c| side(c, true)))
+        .children(found.get(2).map(|c| side(c, false)))
+        .child(
+            div()
+                .absolute()
+                .left(px(210. - W / 2.))
+                .top(px(126. - height / 2.))
+                .rounded(px(6.))
+                .shadow_xl()
+                .child(img(front.straight.clone()).w(px(W)).h(px(height)).rounded(px(6.)))
+                .border_1()
+                .border_color(t.border),
+        )
+        .into_any_element()
+}
+
+fn section_heading(title: &'static str, right: Option<AnyElement>) -> Div {
+    let t = use_theme();
+    div()
         .flex()
         .items_center()
         .gap_2()
         .w_full()
         .h(t.scaled(28.))
-        .child(div().flex().items_center().text_color(t.accent).child(icon(ic).size(t.scaled(18.))))
-        .child(div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).child(title));
-    if let Some(right) = right {
-        line = line.child(right);
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .w_full()
-        .child(line)
-        .child(div().text_size(t.scaled(12.)).text_color(t.muted).child(subtitle))
+        .child(
+            div().flex_1().min_w_0().text_size(t.scaled(18.)).font_weight(FontWeight::SEMIBOLD).child(title),
+        )
+        .children(right)
 }
 
 fn empty_state(
@@ -469,7 +566,7 @@ fn empty_state(
         .justify_center()
         .gap_2()
         .p_8()
-        .rounded_md()
+        .rounded(px(14.))
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
@@ -488,15 +585,13 @@ fn pinned_section() -> impl IntoElement {
         .tooltip(tooltip("Pin a folder to the home screen"))
         .on_click(|_, _, _| command::trigger("file.pin_folder", Args::new()))
         .into_any_element();
-    let mut section =
-        div().id("home-pinned").debug_selector(|| "home-pinned".into()).flex().flex_col().gap_3().child(
-            section_heading(
-                Icon::Folder,
-                "Pinned folders",
-                "Jump straight to folders you use often.",
-                Some(pin),
-            ),
-        );
+    let mut section = div()
+        .id("home-pinned")
+        .debug_selector(|| "home-pinned".into())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_heading("Pinned folders", Some(pin)));
     if folders.is_empty() {
         section = section.child(empty_state(
             Icon::FolderPlus,
@@ -533,7 +628,7 @@ fn pinned_row(path: String, index: usize) -> impl IntoElement {
         .gap_3()
         .px_3()
         .py_2()
-        .rounded_md()
+        .rounded(px(14.))
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
@@ -578,91 +673,96 @@ fn pinned_row(path: String, index: usize) -> impl IntoElement {
         )
 }
 
+/// How wide the home screen's content is. The board can take some of the
+/// window, so this is measured.
+fn content_width() -> f32 {
+    state().room.width().min(1304.) - 64.
+}
+
 fn recent_section() -> impl IntoElement {
     let t = use_theme();
-    let recents = recent_entries();
-    let clear = if recents.is_empty() {
-        None
-    } else {
-        Some(
-            button("home-recent-clear", "Clear", Variant::Ghost)
-                .h(t.scaled(26.))
-                .px_2()
-                .text_size(t.scaled(12.))
-                .tooltip(tooltip("Clear the recent files list"))
-                .on_click(|_, _, _| command::trigger("file.clear-recent", Args::new()))
-                .into_any_element(),
-        )
-    };
-    let mut section = div()
+    let clear = button("home-recent-clear", "Clear", Variant::Ghost)
+        .h(t.scaled(28.))
+        .px_2()
+        .text_size(t.scaled(14.))
+        .text_color(t.muted)
+        .tooltip(tooltip("Clear the recent files and their pictures"))
+        .on_click(|_, _, _| command::trigger("file.clear-recent", Args::new()))
+        .into_any_element();
+    let columns =
+        (content_width() / 196.).floor().clamp(if content_width() < 300. { 1. } else { 2. }, 6.) as u16;
+    div()
         .id("home-recent")
         .debug_selector(|| "home-recent".into())
         .flex()
         .flex_col()
         .gap_3()
-        .child(section_heading(Icon::History, "Recent files", "Pick up where you left off.", clear));
-    if recents.is_empty() {
-        section = section.child(empty_state(
-            Icon::FileText,
-            "No recent files yet",
-            format!(
-                "Files you open appear here. Drop a PDF anywhere or press {} to open one.",
-                command::format_keys("mod-o")
-            ),
-        ));
-    } else {
-        section = section.child(
+        .child(section_heading("Recent", Some(clear)))
+        .child(
             div()
                 .id("home-recent-list")
                 .debug_selector(|| "home-recent-list".into())
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(recents.into_iter().enumerate().map(|(i, entry)| recent_row(entry, i))),
-        );
-    }
-    section
+                .grid()
+                .grid_cols(columns)
+                .gap_x(px(16.))
+                .gap_y(px(20.))
+                .children(recent_entries().into_iter().enumerate().map(|(i, entry)| recent_card(entry, i))),
+        )
 }
 
-fn recent_row(entry: RecentEntry, index: usize) -> impl IntoElement {
+/// A recent file: the top of its first page, its name and when it was read.
+fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
     let t = use_theme();
     let missing = !Path::new(&entry.path).is_file();
-    let folder = folder_label(&entry.path);
-    let meta = if missing {
-        format!("Missing · {folder}")
-    } else {
-        let mut parts = Vec::new();
-        if entry.pages > 0 {
-            parts.push(format!("{} page{}", entry.pages, if entry.pages == 1 { "" } else { "s" }));
+    let mut parts = Vec::new();
+    if missing {
+        parts.push("Missing".to_string());
+    } else if entry.pages > 0 {
+        parts.push(format!("{} page{}", entry.pages, if entry.pages == 1 { "" } else { "s" }));
+    }
+    parts.push(opened_label(entry.opened));
+    let mut tip = format!("{}/{}", folder_label(&entry.path), entry.name);
+    if entry.size > 0 {
+        tip = format!("{tip} · {}", file_size(entry.size as usize));
+    }
+    let (selector, remove_selector) = (format!("recent-{index}"), format!("recent-remove-{index}"));
+    let (name, click_name) = (entry.name.clone(), entry.name.clone());
+    let group = SharedString::from(format!("recent-card-{index}"));
+    let page = match covers::of(&entry.path) {
+        Some(cover) => {
+            let ratio = covers::png_ratio(cover.straight.bytes());
+            img(cover.straight).w(px(140.)).h(px(140. * ratio)).flex_none().rounded(px(4.)).into_any_element()
         }
-        if entry.size > 0 {
-            parts.push(file_size(entry.size as usize));
-        }
-        parts.push(opened_label(entry.opened));
-        parts.push(folder);
-        parts.join(" · ")
+        None => div()
+            .w(px(140.))
+            .h(px(198.))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .pt(px(50.))
+            .rounded(px(4.))
+            .bg(t.border.opacity(0.7))
+            .text_color(t.muted)
+            .child(icon(Icon::FileText).size(px(34.)))
+            .into_any_element(),
     };
-    let selector = format!("recent-{index}");
-    let remove_selector = format!("recent-remove-{index}");
-    let name = entry.name.clone();
-    let click_name = entry.name.clone();
     div()
         .id(("home-recent-row", index))
         .debug_selector(move || selector.clone())
+        .group(group.clone())
+        .relative()
         .role(Role::Button)
         .aria_label(name.clone())
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+        .rounded(px(16.))
+        .min_w_0()
         .flex()
-        .items_center()
-        .gap_3()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(t.border)
-        .bg(if missing { t.background } else { t.surface })
-        .when(missing, |d| d.opacity(0.62))
+        .flex_col()
         .cursor_pointer()
-        .hover(move |s| s.border_color(if missing { t.border } else { t.accent.opacity(0.5) }))
+        .when(missing, |d| d.opacity(0.55))
+        .tooltip(tooltip(tip))
         .on_click(move |_, _, _| {
             if missing {
                 toast::error(format!("Couldn't open {click_name}: the file is missing"));
@@ -672,69 +772,95 @@ fn recent_row(entry: RecentEntry, index: usize) -> impl IntoElement {
         })
         .child(
             div()
-                .w(px(34.))
-                .h(px(42.))
-                .flex_none()
+                .h(px(168.))
+                .w_full()
+                .overflow_hidden()
                 .flex()
-                .items_center()
                 .justify_center()
-                .rounded_sm()
-                .bg(t.background)
+                .items_start()
+                .pt(px(18.))
+                .rounded(px(16.))
+                // White pages must stand out from it in the light theme too.
+                .bg(if t.background.l < 0.5 { t.surface } else { t.border.opacity(0.75) })
                 .border_1()
                 .border_color(t.border)
-                .text_color(if missing { t.muted } else { t.accent })
-                .child(icon(Icon::FileText).size(px(17.))),
+                .group_hover(group.clone(), move |s| s.border_color(t.accent.opacity(0.7)))
+                .child(page),
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(t.scaled(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if missing { t.muted } else { t.text })
-                                .when(missing, |d| d.line_through())
-                                .child(name),
-                        )
-                        .when(missing, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(t.border)
-                                    .text_size(t.scaled(10.))
-                                    .text_color(t.muted)
-                                    .child("Missing"),
-                            )
-                        }),
-                )
-                .child(div().truncate().text_size(t.scaled(11.)).text_color(t.muted).child(meta)),
+                .pt(px(9.))
+                .px_1()
+                .truncate()
+                .text_size(t.scaled(15.))
+                .when(missing, |d| d.line_through())
+                .child(name),
         )
         .child(
-            icon_button(
-                SharedString::from(format!("home-recent-remove-{index}")),
-                Icon::X,
-                "Remove from recent files",
-                false,
-            )
-            .debug_selector(move || remove_selector.clone())
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                command::trigger("file.remove-recent", Args::new().with("index", index as i64));
-            }),
+            div()
+                .px_1()
+                .pb_1()
+                .truncate()
+                .text_size(t.scaled(13.5))
+                .text_color(t.muted)
+                .child(parts.join(", ")),
         )
+        .child(
+            div()
+                .absolute()
+                .top(px(8.))
+                .right(px(8.))
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(1.))
+                .child(
+                    icon_button(
+                        SharedString::from(format!("home-recent-remove-{index}")),
+                        Icon::X,
+                        "Remove from recent files",
+                        false,
+                    )
+                    .debug_selector(move || remove_selector.clone())
+                    .rounded_full()
+                    .bg(t.surface)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        command::trigger("file.remove-recent", Args::new().with("index", index as i64));
+                    }),
+                ),
+        )
+}
+
+/// The tools most people come for.
+const EVERYDAY: &[ToolCard] = &[
+    ("file.combine", Icon::Merge, "Combine files", "PDFs into one"),
+    ("sign.fill.signature", Icon::Signature, "Fill and sign", "Type, tick, add your name"),
+    ("ocr.recognize", Icon::Scan, "Read a scan", "Make its text searchable"),
+    ("protect.password", Icon::Lock, "Protect", "Passwords and permissions"),
+    ("edit.edit_text", Icon::Type, "Edit text", "Fix a word in place"),
+    ("view.board", Icon::Grid2x2, "Research board", "Quotes from many PDFs"),
+    ("tool.redact", Icon::Eraser, "Redact", "Remove it for good"),
+    ("document.optimize", Icon::Gauge, "Compress", "Make a file smaller"),
+];
+
+fn everyday_section(ws: Workspace) -> impl IntoElement {
+    let all = command::commands();
+    let columns = match content_width() {
+        960.0.. => 4,
+        440.0.. => 2,
+        _ => 1,
+    };
+    div()
+        .id("home-everyday")
+        .debug_selector(|| "home-everyday".into())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_heading("Tools", None))
+        .child(div().grid().grid_cols(columns).gap(px(11.)).children(EVERYDAY.iter().filter_map(
+            |&(id, ic, name, blurb)| {
+                all.iter().find(|c| c.id.as_ref() == id).map(|info| tool_card(ws, info, ic, name, blurb))
+            },
+        )))
 }
 
 fn catalogue_section(ws: Workspace) -> impl IntoElement {
@@ -747,7 +873,7 @@ fn catalogue_section(ws: Workspace) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_3()
-        .child(section_heading(Icon::Grid2x2, "Tools", "What do you want to do with a PDF?", None))
+        .child(section_heading("All tools", None))
         .child(
             div()
                 .flex()
@@ -917,13 +1043,15 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
     // Columns follow the room there is: the home screen's column, or the
     // All Tools sheet (at most 920 px wide).
     let width = window_size().0;
-    let room = if max_height.is_some() { width.min(920.) } else { width - 160. };
+    let room = if max_height.is_some() { width.min(920.) } else { content_width() };
     let columns = if room >= 960. {
         4
     } else if room >= 700. {
         3
-    } else {
+    } else if room >= 440. {
         2
+    } else {
+        1
     };
     let mut shown = 0usize;
     for (group, tools) in TOOL_GROUPS {
@@ -947,13 +1075,7 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(
-                    div()
-                        .text_size(t.scaled(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child(group.to_uppercase()),
-                )
+                .child(div().text_size(t.scaled(14.)).text_color(t.muted).child(*group))
                 .child(cards),
         );
     }
@@ -1014,10 +1136,11 @@ fn tool_card(
         .aria_label(label.clone())
         .min_w_0()
         .flex()
-        .items_start()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
+        .items_center()
+        .gap(px(14.))
+        .px(px(16.))
+        .py(px(12.))
+        .rounded(px(16.))
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
@@ -1027,18 +1150,7 @@ fn tool_card(
         .on_click(move |_, _, _| {
             run_tool(ws, click_id.clone(), click_label.clone(), click_enabled, needs_args);
         })
-        .child(
-            div()
-                .flex_none()
-                .size(px(34.))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.accent.opacity(0.14))
-                .text_color(t.accent)
-                .child(icon(ic).size(px(17.))),
-        )
+        .child(div().flex_none().text_color(t.accent).child(icon(ic).size(px(20.))))
         .child(
             div()
                 .flex_1()
@@ -1049,12 +1161,12 @@ fn tool_card(
                 .child(
                     div()
                         .truncate()
-                        .text_size(t.scaled(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(t.scaled(15.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text)
                         .child(name),
                 )
-                .child(div().text_size(t.scaled(11.5)).text_color(t.muted).child(blurb)),
+                .child(div().text_size(t.scaled(13.5)).text_color(t.muted).child(blurb)),
         )
 }
 
@@ -1126,7 +1238,7 @@ fn run_tool(ws: Workspace, id: SharedString, label: SharedString, enabled: bool,
 /// Tools catalogue shown over a document.
 pub fn dialogs(ws: Workspace) -> Vec<AnyElement> {
     let state = state();
-    let ask = modal(state.ask_open, "Open a Document First", ask_body).into_any_element();
+    let ask = crate::view::dialog(state.ask_open, "Open a Document First", ask_body).into_any_element();
     let catalogue_modal = wide_modal(state.catalogue_open, "All Tools", 920., move || catalogue_dialog(ws));
     vec![ask, catalogue_modal.into_any_element()]
 }

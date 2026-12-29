@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0a080a">
+<meta name="theme-color" content="#080a0e">
 <title>Quire: a PDF app for Windows, macOS and Linux</title>
 <meta name="description" content="Quire is a free, open-source PDF app for Windows, macOS and Linux. Read, highlight, sign, edit, organize and compare PDFs on your own computer.">
 <meta property="og:title" content="Quire: a PDF app for Windows, macOS and Linux">
@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#0a080a;--tile:#151215;--card:#262126;--ink:#f7f2f4;--dim:#a99fa5;--line:#2c262b;--rose:#ff6f86;
+:root{color-scheme:dark;--bg:#080a0e;--tile:#12151b;--card:#20242c;--ink:#f1f4f9;--dim:#9aa3b2;--line:#262b35;--hue:#7db2ff;
 --shadow:0 1px 0 #ffffff14 inset,0 12px 32px #0009}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:20px}
@@ -24,15 +24,15 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Instrument Sa
 h1,h2,h3,p,ul{margin:0}h1,h2,h3{font-weight:500}
 h1{font-size:clamp(76px,11vw,136px);letter-spacing:-.055em;line-height:.9;margin-left:-.05em}
 h2{font-size:clamp(27px,2.7vw,35px);letter-spacing:-.025em;line-height:1.15;text-wrap:balance}h3{font-size:17px;line-height:1.4}
-a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--rose)}img{display:block;max-width:100%;height:auto}
-button,input{font:inherit;color:inherit}:focus-visible{outline:2px solid var(--rose);outline-offset:3px;border-radius:6px}
+a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--hue)}img{display:block;max-width:100%;height:auto}
+button,input{font:inherit;color:inherit}:focus-visible{outline:2px solid var(--hue);outline-offset:3px;border-radius:6px}
 .dim{color:var(--dim)}.dim a{color:var(--ink)}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:0 28px;border-radius:25px;text-decoration:none;font-weight:500;font-size:17px;color:#fff;
-background:linear-gradient(#2d282c,#141114);box-shadow:0 0 0 1px #ffffff2e,0 0 0 2.5px #141114 inset,0 2px 5px #ffffff38 inset,0 -5px 10px #ffffff14 inset;transition:filter .2s}
-.btn:hover{filter:brightness(1.18)}.btn.main{background:linear-gradient(#ff7f6b,#d92a5a 62%,#b81d5c);box-shadow:0 0 0 1px #ff9a92,0 0 0 2.5px #c22458 inset,0 3px 6px #ffffff80 inset,0 -6px 12px #ff8f8066 inset,0 6px 34px #e0305a59}
+background:linear-gradient(#262c36,#10131a);box-shadow:0 0 0 1px #ffffff2e,0 0 0 2.5px #10131a inset,0 2px 5px #ffffff38 inset,0 -5px 10px #ffffff14 inset;transition:filter .2s}
+.btn:hover{filter:brightness(1.18)}.btn.main{background:linear-gradient(#5cb4ff,#2f6fff 62%,#2447d8);box-shadow:0 0 0 1px #9cccff,0 0 0 2.5px #2a5ce0 inset,0 3px 6px #ffffff80 inset,0 -6px 12px #7fbaff66 inset,0 6px 34px #2f6fff59}
 
 nav{display:flex;align-items:center;gap:4px 28px;min-height:64px;font-weight:500;font-size:15px}
-nav a{text-decoration:none;padding:10px 0}nav a:hover{color:var(--rose)}nav a:first-child{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:600}
+nav a{text-decoration:none;padding:10px 0}nav a:hover{color:var(--hue)}nav a:first-child{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:600}
 nav a:last-child{margin-left:auto}
 
 .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;padding-top:clamp(28px,5vw,64px)}
@@ -42,7 +42,7 @@ header{position:relative}header>*:not(canvas){position:relative}
 #light{position:absolute;top:0;left:50%;width:100vw;height:calc(100% + 90px);transform:translateX(-50%);pointer-events:none}
 .quire{height:clamp(330px,38vw,500px)}
 .sys{display:flex;flex-wrap:wrap;justify-content:space-between;gap:18px 36px;padding-top:26px}
-.sys a{text-decoration:none;font-size:20px;line-height:1.35}.sys a:hover{color:var(--rose)}.sys small{display:block;font-size:14px;color:var(--dim)}
+.sys a{text-decoration:none;font-size:20px;line-height:1.35}.sys a:hover{color:var(--hue)}.sys small{display:block;font-size:14px;color:var(--dim)}
 .sys p{font-size:14px;color:var(--dim);align-self:center}
 
 section{padding-top:clamp(84px,11vw,150px)}
@@ -80,7 +80,8 @@ ins{background:#c9f2d5;text-decoration:none}del{background:#ffd3d6;text-decorati
 
 .big{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px;align-items:end}.big strong{font-weight:400;letter-spacing:-.04em;font-size:32px;line-height:1.1;display:block;margin-bottom:6px}.big div:first-child strong{font-size:clamp(64px,8.6vw,112px)}
 .bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
-.r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#8d1f61,#e53560 55%,#ff8f6b);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #e5356066}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#2a2fb4,#2f6fff 55%,#6cc8ff);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #2f6fff66}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.under{margin-top:24px;max-width:68ch}
 .fine{font-size:14px;margin-top:26px;max-width:86ch}
 
 dl{margin:0}dl div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:6px 40px;padding:18px 0;border-top:1px solid var(--line)}dt{font-weight:500}dd{margin:0;color:var(--dim);max-width:72ch}dd a{color:var(--ink)}
@@ -117,7 +118,8 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
 </header>
 
 <section>
-  <div class="shot"><img src="highlight.webp" width="1400" height="900" alt="Quire showing a page with a highlighted passage and its colour bar, thumbnails on the left and the tool strip beside the page"></div>
+  <div class="shot"><img src="highlight.webp" width="1400" height="900" alt="Quire showing a page with a highlighted passage and its colour bar, the pages on the left and the tools in a dock below"></div>
+  <p class="under dim">The page gets the room. Your files and commands share one bar at the top, and the tools slide out of the way while you scroll. Like another colour better? Pick your own.</p>
 </section>
 
 <section id="try">
@@ -131,12 +133,12 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
     <div><div class="box"><p class="page" id="redact" style="color:#241f24;font-size:15px;margin:0"></p></div><h3>Redact</h3><p>Click a word to black it out. Quire removes the text from the file, so nobody can copy it from under the bar.</p></div>
     <div><div class="box" id="cmp"><div class="seg" role="group" aria-label="Version"><button aria-pressed="false">Old</button><button aria-pressed="false">New</button><button aria-pressed="true">Both</button></div><p class="page" style="color:#241f24;font-size:15px;margin:44px 0 0"></p></div><h3>Compare versions</h3><p>See exactly which words changed, then move your comments over to the new version.</p></div>
     <div><div class="box" id="link"><p class="page" style="color:#241f24;font-size:15px;margin:0 0 60px">Speed depends on wavelength, as <button class="peek" id="peek">Measurements</button> shows.</p><div class="page pop" aria-hidden="true"><b>4. Measurements</b>Ripple speeds measured across a pond, with the share of the fastest.</div></div><h3>Links that peek</h3><p>Rest the pointer on a link to see where it goes, without losing your place.</p></div>
-    <div><div class="box"><div class="pal"><input id="q" aria-label="Search commands" placeholder="Search commands" autocomplete="off"><ul id="found"></ul></div></div><h3>Find any tool</h3><p>Forgot which menu it’s in? Press Ctrl+Shift+P and type a word of its name.</p></div>
+    <div><div class="box"><div class="pal"><input id="q" aria-label="Search commands" placeholder="Find a command" autocomplete="off"><ul id="found"></ul></div></div><h3>Find any tool</h3><p>Forgot which menu it’s in? Press Ctrl+Shift+P and type a word of its name.</p></div>
   </div>
 </section>
 
 <section>
-  <div class="head"><h2>Keep your reading and your notes together</h2><p class="dim">The research board opens right beside the document. Collect quotes from several PDFs, cut out a figure, write down a question, and keep a separate board for each project.</p></div>
+  <div class="head"><h2>Keep your reading and your notes together</h2><p class="dim">The research board opens beside the document with one click. Collect quotes from several PDFs, cut out a figure, write down a question, and keep a separate board for each project.</p></div>
   <div class="shot"><img src="board.webp" width="1400" height="900" loading="lazy" alt="A PDF beside the research board, which holds two quotes, a picture cut from a page and a note"></div>
 </section>
 
@@ -165,7 +167,7 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
 <section class="last">
   <h2>Your next PDF is waiting</h2><p class="dim">Free for Windows, macOS and Linux</p>
   <div class="go"><a class="btn main" href="#download">Download</a><a class="btn" href="https://github.com/irah02/quire">GitHub</a></div>
-  <svg viewBox="0 0 1200 210" fill="none" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#8d1f61" stop-opacity="0"/><stop offset=".3" stop-color="#c22a60"/><stop offset=".5" stop-color="#ff9a76"/><stop offset=".7" stop-color="#c22a60"/><stop offset="1" stop-color="#8d1f61" stop-opacity="0"/></linearGradient><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
+  <svg viewBox="0 0 1200 210" fill="none" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#2a2fb4" stop-opacity="0"/><stop offset=".3" stop-color="#2f6fff"/><stop offset=".5" stop-color="#7dd3ff"/><stop offset=".7" stop-color="#2f6fff"/><stop offset="1" stop-color="#2a2fb4" stop-opacity="0"/></linearGradient><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
   <g stroke="url(#g)"><path filter="url(#b)" stroke-width="22" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/><g id="leaves" stroke-width="1.6"></g><path stroke-width="4" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/></g></svg>
 </section>
 
@@ -192,16 +194,16 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
   float ease(float a,float b,float x){float t=clamp((x-a)/(b-a),0.,1.);return t*t*(3.-2.*t);}
   mat2 rot(float a){float s=sin(a),c=cos(a);return mat2(c,-s,s,c);}
   float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
-  vec3 ramp(float x){return mix(mix(vec3(.36,.04,.27),vec3(.92,.15,.36),ease(0.,.55,x)),vec3(1.,.58,.40),ease(.5,1.,x));}
+  vec3 ramp(float x){return mix(mix(vec3(.09,.06,.42),vec3(.13,.38,1.),ease(0.,.55,x)),vec3(.40,.80,1.),ease(.5,1.,x));}
   float flow(vec2 p){p+=.35*vec2(sin(p.y*1.7+T*.31),cos(p.x*1.4-T*.23));return .5+.5*sin(p.x*1.5+2.2*sin(p.y*.9+T*.17)+T*.12);}
   void main(){
     vec2 f=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y),p=(f-C)/S;p.y=-p.y;
     float fl=flow(p*.8);
-    vec3 col=vec3(.039,.031,.039);
+    vec3 col=vec3(.031,.039,.055);
     float right=ease(-3.2,.2,p.x);
     float blob=exp(-sq(length((p-vec2(-.9+.35*sin(T*.21),1.05+.2*cos(T*.27)))*vec2(.85,1.25)))*1.1);
     float sweep=exp(-sq((p.y+.95+.35*sin(p.x*1.1+T*.25))*2.4));
-    col+=mix(vec3(.50,.05,.30),vec3(1.,.20,.34),fl)*(blob*.72*right+sweep*(.12+.42*fl)*ease(-5.,.5,p.x)*.8);
+    col+=mix(vec3(.08,.10,.55),vec3(.12,.42,1.),fl)*(blob*.72*right+sweep*(.12+.42*fl)*ease(-5.,.5,p.x)*.8);
     vec2 pv=vec2(0.,-1.75),b=vec2(.62,.84);
     vec2 L=normalize(vec2(cos(T*.33)+M.x*1.4,.75+.4*sin(T*.4)+M.y));
     float px=1.6/S;
@@ -224,12 +226,12 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
           s=tint*(.13+.30*flow(p*1.3+ring*.21))+(tint+.06)*streak*.62;
           s=mix(s,s*.45,bev*.5);
           s+=(tint*.9+.28)*bev*(lit*1.25+back*.35);
-          s+=vec3(1.,.86,.84)*ease(.02,0.,abs(d+.012))*(lit*.75+.07);
+          s+=vec3(.84,.92,1.)*ease(.02,0.,abs(d+.012))*(lit*.75+.07);
         }else{
           float t=clamp(.62+.42*(q.y*.6-q.x*.42)+.16*(streak-.4),0.,1.);
           s=ramp(t)*(.88+.22*streak);
-          s*=1.-.32*bev*(1.-lit);s+=vec3(1.,.84,.78)*bev*lit*.75;
-          s+=vec3(1.,.93,.9)*ease(.02,0.,abs(d+.012))*(lit*.8+.12);
+          s*=1.-.32*bev*(1.-lit);s+=vec3(.78,.90,1.)*bev*lit*.75;
+          s+=vec3(.90,.96,1.)*ease(.02,0.,abs(d+.012))*(lit*.8+.12);
           vec2 u=q-vec2(-.015,.07);
           float ringd=abs(length(u)-.235)-.062;
           vec2 pa=u-vec2(.075,-.085),ba=vec2(.21,-.22);
@@ -237,13 +239,13 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
           float gap=ease(px,-px,tail-.092);
           float mk=max(ease(px,-px,ringd)*(1.-gap),ease(px,-px,tail-.056));
           float sh=exp(-max(min(ringd,tail-.056)+.0,0.)*22.)*.28;
-          s=mix(s*(1.-sh),vec3(1.,.97,.96)-.13*(1.-clamp(.5+u.y+.6*streak,0.,1.)),mk);
+          s=mix(s*(1.-sh),vec3(.96,.98,1.)-.13*(1.-clamp(.5+u.y+.6*streak,0.,1.)),mk);
         }
         col=mix(col,s,in_*ease(-1.02,-.60,p.y+.10*float(k==10)));
       }
     }
     col*=ease(0.,120.*D,R.y-f.y);
-    col=max(col,vec3(.039,.031,.039));
+    col=max(col,vec3(.031,.039,.055));
     col+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5)/255.;
     gl_FragColor=vec4(col,1.);
   }`;

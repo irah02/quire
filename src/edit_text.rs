@@ -21,9 +21,14 @@ use pdfcraft_engine::{
     ArrangeOrder, BlockStyle, DocId, Edit, FontFamily, ImageEdit, ObjectKind, ObjectTarget, PageImage,
     TextAlign, TextBlock,
 };
+use pdfcraft_render::RenderedPage;
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
-use ripplet::gpui::{Bounds, CursorStyle, Hsla, Pixels, Window, fill, hsla, point, px, size};
+use ripplet::gpui::{
+    self, Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window,
+    fill, hsla, point, px, size,
+};
+use ripplet::paint::PixelBuffer;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde_json::{Value, json};
@@ -44,6 +49,8 @@ const HIT: f32 = 8.0;
 const DRAG_PX: f32 = 3.0;
 /// Smallest image side a resize leaves, in user-space points.
 const MIN_IMAGE_SIDE: f64 = 2.0;
+/// Most pixels of the page drawn beneath an open paragraph.
+const MAX_BENEATH: f32 = 24_000_000.0;
 /// Most pages whose inventories are cached; visible pages are only a handful.
 const MAX_CACHE_PAGES: usize = 64;
 
@@ -104,6 +111,36 @@ struct OriginStyle {
     bold: bool,
     italic: bool,
     family: FontFamily,
+    /// Where its lines are on the page; `None` for turned text.
+    fit: Option<Fit>,
+}
+
+/// Where a paragraph's lines are drawn, in the page's view space (points from
+/// the top left, before the view's own rotation), so the editor can put its
+/// text in the same place.
+#[derive(Clone, Debug)]
+struct Fit {
+    /// Left edge of the paragraph and its first line's baseline.
+    left: f32,
+    baseline: f32,
+    /// From one baseline to the next.
+    lead: f32,
+    /// Each line's text and how wide the page draws it.
+    rows: Vec<(String, f32)>,
+    /// How wide the text may get before it wraps.
+    width: f32,
+    /// The font's name in the PDF, without its subset tag.
+    font: String,
+}
+
+/// The page without the paragraph being edited, to draw the draft on.
+#[derive(Clone, PartialEq)]
+struct Beneath {
+    serial: u64,
+    /// Device pixels per point, as bits.
+    scale: u32,
+    /// `None` while it is drawn, or if it couldn't be.
+    image: Option<Arc<RenderImage>>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +155,7 @@ struct Ui {
     family: Signal<u8>,
     align: Signal<u8>,
     color_open: Signal<bool>,
+    beneath: Signal<Option<Beneath>>,
     image: Signal<Option<SelectedImage>>,
     gesture: Signal<Option<Gesture>>,
 }
@@ -135,6 +173,8 @@ thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
     static ORIGIN: RefCell<Option<OriginStyle>> = const { RefCell::new(None) };
+    /// Pictures that may still be in graphics memory.
+    static DRAWN: RefCell<Vec<Arc<RenderImage>>> = const { RefCell::new(Vec::new()) };
     static ACTIVE_DOC: RefCell<Option<Doc>> = const { RefCell::new(None) };
 }
 
@@ -151,6 +191,7 @@ pub fn init() {
         family: signal(0u8),
         align: signal(0u8),
         color_open: signal(false),
+        beneath: signal(None),
         image: signal(None),
         gesture: signal(None),
     };
@@ -222,6 +263,7 @@ fn clear_editing_state(ui: Option<Ui>) {
             ui.editing.set(None);
             ui.draft.set(String::new());
             ui.color_open.set(false);
+            ui.beneath.set(None);
         });
     }
     ORIGIN.with(|origin| *origin.borrow_mut() = None);
@@ -737,13 +779,6 @@ pub fn paint_page(
             paint_outline(window, r[0], r[1], r[2] - r[0], r[3] - r[1], Hsla { a: 0.55, ..accent }, 1.0);
         }
     }
-    if let Some(editing) = editing
-        && let Some(block) = blocks.get(editing.block)
-    {
-        let r = user_rect_painted(info, block.rect, page_bounds, zoom, rotation);
-        paint_outline(window, r[0], r[1], r[2] - r[0], r[3] - r[1], accent, 2.0);
-    }
-
     let images = images_for(doc, look, page);
     let mut drawn = 0usize;
     for (index, image) in images.iter().enumerate() {
@@ -805,17 +840,225 @@ pub fn paint_page(
 // On-page text editor overlay
 // ===========================================================================
 
-/// The in-place editor over the text block open for editing. Styled at the
-/// block's size and zoom so the text sits where the page's text is.
-pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
+/// Where `block`'s lines are, for text that runs left to right on the page as
+/// it is shown; turned text has no fit.
+fn fit_of(doc: Doc, page: usize, info: &PageInfo, block: &TextBlock) -> Option<Fit> {
+    let lines = with_document(doc.id, |d| d.text_lines(page))?;
+    let first = lines.get(*block.rows.first()?.first()?)?;
+    let to_view = |p: [f64; 2]| info.user_to_view(p[0] as f32, p[1] as f32);
+    // One point along the baseline must go one point to the right.
+    let (sin, cos) = block.rotation.to_radians().sin_cos();
+    let (a, b) = (to_view(first.baseline()), to_view([first.baseline()[0] + cos, first.baseline()[1] + sin]));
+    if b[0] - a[0] < 0.99 {
+        return None;
+    }
+    let rects: Vec<[f32; 4]> = block
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let rects = row.iter().filter_map(|&i| Some(user_rect_view(info, lines.get(i)?.rect)));
+            rects.reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
+        })
+        .collect();
+    let (top, bottom) = (rects.first()?, rects.last()?);
+    let middle = |r: &[f32; 4]| (r[1] + r[3]) / 2.0;
+    let lead = if rects.len() > 1 {
+        (middle(bottom) - middle(top)) / (rects.len() - 1) as f32
+    } else {
+        first.wrap_leading() as f32
+    };
+    let whole = user_rect_view(info, block.rect);
+    let rows = block.editor_text.split('\n').zip(&rects).map(|(text, r)| (text.to_string(), r[2] - r[0]));
+    let width = match block.rows.len() {
+        1 => room(doc, page, info) - whole[0],
+        _ => 0.0,
+    };
+    Some(Fit {
+        left: whole[0],
+        baseline: a[1],
+        lead: if lead > 1.0 { lead } else { block.size as f32 * 1.2 },
+        rows: rows.collect(),
+        width: width.max(whole[2] - whole[0]),
+        font: block.base_font.split_once('+').map_or(block.base_font.as_str(), |(_, name)| name).to_string(),
+    })
+}
+
+/// How far right text may go on `page`, in view space: as far as its other
+/// text does, or up to a margin as wide as the left one. Pages printed from a
+/// browser cut off whatever is drawn beyond their margins.
+fn room(doc: Doc, page: usize, info: &PageInfo) -> f32 {
+    let blocks = blocks_for(doc, doc.look.get_untracked(), page);
+    let rects =
+        blocks.iter().map(|b| user_rect_view(info, b.rect)).filter(|r| r[2] > 0.0 && r[0] < info.width);
+    let (left, right) = rects.fold((info.width, 0.0f32), |(l, r), b| (l.min(b[0]), r.max(b[2])));
+    right.max(info.width - left.max(0.0)).min(info.width)
+}
+
+/// `style` with a width when one line of text would otherwise run past the
+/// page's margin: it wraps there instead.
+fn kept_on_page(doc: Doc, page: usize, index: usize, text: &str, style: BlockStyle) -> BlockStyle {
+    let pages = doc.pages.get_untracked();
+    let blocks = blocks_for(doc, doc.look.get_untracked(), page);
+    let (Some(info), Some(block)) = (pages.get(page), blocks.get(index)) else { return style };
+    if style.width.is_some() || block.rows.len() != 1 || fit_of(doc, page, info, block).is_none() {
+        return style;
+    }
+    let Some(drawn) = drawn_at(doc, page, index, text, &style) else { return style };
+    let (before, drawn) = (user_rect_view(info, block.rect), user_rect_view(info, drawn));
+    let left = before[0] + style.offset.map_or(0.0, |_| drawn[0] - before[0]);
+    let width = room(doc, page, info) - left;
+    // Centred and right-aligned text grows to the left as well: that is the engine's to place.
+    if drawn[2] - left <= width + 0.5 || drawn[0] < left - 0.5 || width < block.size as f32 * 2.0 {
+        return style;
+    }
+    BlockStyle { width: Some(f64::from(width)), ..style }
+}
+
+/// Where a paragraph would be drawn with this text and style, in user space.
+fn drawn_at(doc: Doc, page: usize, index: usize, text: &str, style: &BlockStyle) -> Option<[f64; 4]> {
+    with_document(doc.id, |d| d.text_edit_layout(page, index, text, style))?.ok()?.draft_rect
+}
+
+/// Rewrites one paragraph, keeping it on the page, and says so if it then
+/// covers text it didn't cover before. Returns the style used.
+fn apply_text(
+    doc: Doc,
+    page: usize,
+    index: usize,
+    text: &str,
+    style: BlockStyle,
+) -> Result<BlockStyle, String> {
+    let style = kept_on_page(doc, page, index, text, style);
+    let blocks = blocks_for(doc, doc.look.get_untracked(), page);
+    let after = drawn_at(doc, page, index, text, &style).filter(|_| !text.trim().is_empty());
+    let covering = after.zip(blocks.get(index)).is_some_and(|(after, block)| {
+        let others = blocks.iter().enumerate().filter(|(i, _)| *i != index);
+        others.into_iter().any(|(_, o)| covers(after, o.rect) && !covers(block.rect, o.rect))
+    });
+    doc.apply(Edit::EditTextBlock { page, block: index, text: text.to_string(), style: style.clone() })?;
+    if covering {
+        toast::info("The text now covers other text. Drag it, or make it smaller.");
+    }
+    Ok(style)
+}
+
+/// Whether two paragraphs' boxes overlap by more than a touch.
+fn covers(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2].min(b[2]) - a[0].max(b[0]) > 1.0 && a[3].min(b[3]) - a[1].max(b[1]) > 2.0
+}
+
+/// The installed font closest to a PDF font's name: the same one if it is
+/// there, otherwise one drawn to the same widths.
+fn installed_font(name: &str, class: FontFamily, window: &Window) -> SharedString {
+    thread_local! {
+        static FOUND: RefCell<HashMap<(String, &'static str), SharedString>> = RefCell::default();
+    }
+    let key = (name.to_string(), family_label(class));
+    if let Some(found) = FOUND.with(|f| f.borrow().get(&key).cloned()) {
+        return found;
+    }
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let mut wanted = Vec::new();
+    if !name.is_empty() {
+        let family = plain(name.split(['-', ',']).next().unwrap_or(name));
+        wanted.push(family.trim_end_matches("mt").trim_end_matches("ps").to_string());
+        wanted.push(family);
+    }
+    wanted.extend(
+        match class {
+            FontFamily::Helvetica => ["arial", "liberationsans", "helvetica", "arimo"],
+            FontFamily::Times => ["timesnewroman", "liberationserif", "times", "tinos"],
+            FontFamily::Courier => ["couriernew", "liberationmono", "courier", "cousine"],
+        }
+        .map(String::from),
+    );
+    let names = window.text_system().all_font_names();
+    let found = wanted.iter().find_map(|w| names.iter().find(|n| plain(n) == *w)).cloned();
+    let found = SharedString::from(found.unwrap_or_else(|| ".SystemUIFont".into()));
+    FOUND.with(|f| f.borrow_mut().insert(key, found.clone()));
+    found
+}
+
+/// The weight a PDF font's name tells, for bold text.
+fn weight_of(name: &str, bold: bool) -> FontWeight {
+    let name = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    match bold {
+        true if has(&["black", "heavy"]) => FontWeight::BLACK,
+        true if has(&["extrabold", "ultrabold"]) => FontWeight::EXTRA_BOLD,
+        true if has(&["semibold", "demi"]) => FontWeight::SEMIBOLD,
+        true => FontWeight::BOLD,
+        false if has(&["medium"]) => FontWeight::MEDIUM,
+        false if has(&["light"]) => FontWeight::LIGHT,
+        false => FontWeight::NORMAL,
+    }
+}
+
+/// Frees the graphics memory of pictures that aren't shown any more.
+fn drop_unused(ui: Ui, window: &mut Window) {
+    let used = ui.beneath.with_untracked(|b| b.as_ref().and_then(|b| b.image.clone()));
+    let is_used = |i: &Arc<RenderImage>| used.as_ref().is_some_and(|u| Arc::ptr_eq(u, i));
+    DRAWN.with(|d| {
+        d.borrow_mut().retain(|image| {
+            let keep = is_used(image);
+            if !keep {
+                let _ = window.drop_image(image.clone());
+            }
+            keep
+        })
+    });
+}
+
+/// The picture to paint, remembered for [`drop_unused`].
+fn shown(pixels: PixelBuffer) -> Arc<RenderImage> {
+    let image = pixels.into_image();
+    DRAWN.with(|d| d.borrow_mut().push(image.clone()));
+    image
+}
+
+/// Draws the page without the open paragraph, off the UI thread, unless that
+/// is done or under way at this scale.
+fn prepare_beneath(doc: Doc, editing: Editing, scale: f32) {
+    let ui = ui();
+    let serial = ui.serial.get_untracked();
+    let had = ui.beneath.get_untracked().filter(|b| b.serial == serial);
+    if had.as_ref().is_some_and(|b| b.scale == scale.to_bits()) {
+        return;
+    }
+    // The picture at the old zoom stands in until the new one is there.
+    let image = had.and_then(|b| b.image);
+    spawn_local(async move {
+        let wanted = |b: &Beneath| b.serial == serial && b.scale == scale.to_bits();
+        if ui.editing.get_untracked() != Some(editing)
+            || ui.serial.get_untracked() != serial
+            || ui.beneath.get_untracked().as_ref().is_some_and(wanted)
+        {
+            return;
+        }
+        ui.beneath.set(Some(Beneath { serial, scale: scale.to_bits(), image }));
+        let made = with_document(doc.id, |d| d.text_edit_preview(editing.page, editing.block));
+        let Some(Ok(made)) = made else { return };
+        let page = spawn_background(async move { made.render_background(scale) }).await;
+        let Ok(RenderedPage { width, height, rgba, .. }) = page else { return };
+        let Some(pixels) = PixelBuffer::from_rgba(width, height, rgba.to_vec()) else { return };
+        if ui.beneath.get_untracked().as_ref().is_some_and(wanted) {
+            ui.beneath.set(Some(Beneath { serial, scale: scale.to_bits(), image: Some(shown(pixels)) }));
+        }
+    })
+    .detach();
+}
+
+/// The in-place editor over the text block open for editing. Until something
+/// is changed the page's own text stays in view, with only a cursor added;
+/// then the paragraph is lifted off the page and the draft is drawn in its
+/// place, on the same baseline.
+pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32), window: &mut Window) -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
+    drop_unused(ui, window);
     let Some(editing) = ui.editing.get() else { return div().into_any_element() };
     if editing.doc != doc.id {
         return div().into_any_element();
     }
-    let t = use_theme();
-    let serial = ui.serial.get();
-    let size = ui.size.get();
     let look = doc.look.get();
     let pages = doc.pages.get();
     let Some(info) = pages.get(editing.page) else { return div().into_any_element() };
@@ -824,26 +1067,255 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
     let Some(rect) = user_rect_screen(layout, editing.page, info, block.rect, scroll) else {
         return div().into_any_element();
     };
-    let zoom = layout.zoom.max(f32::MIN_POSITIVE);
-    let font_px = ((size as f64).max(1.0) * f64::from(zoom)).clamp(6.0, 300.0) as f32;
-    let x = rect[0];
-    let y = rect[1];
-    let w = (rect[2] - rect[0]).max(font_px * 4.0).max(120.0);
-    let h = (rect[3] - rect[1]).max(font_px * 1.2 + 8.0).max(28.0);
-    let viewport = layout.viewport;
-    if x + w < 0.0 || y + h < 0.0 || x > viewport.0 || y > viewport.1 {
-        return div().into_any_element();
+    let Some(origin) = ORIGIN.with(|o| o.borrow().clone()) else { return div().into_any_element() };
+    match origin.fit.clone().filter(|_| layout.rotation == 0) {
+        Some(fit) => in_place(doc, ui, editing, &origin, &fit, layout, rect, scroll, window),
+        None => boxed(ui, layout, rect, block.rows.len() > 1),
     }
-    let multiline = block.rows.len() > 1 || block.editor_text.contains('\n');
+}
+
+/// The editor for upright text: the draft exactly where the page has it.
+#[allow(clippy::too_many_arguments)]
+fn in_place(
+    doc: Doc,
+    ui: Ui,
+    editing: Editing,
+    origin: &OriginStyle,
+    fit: &Fit,
+    layout: &Layout,
+    rect: [f32; 4],
+    scroll: (f32, f32),
+    window: &mut Window,
+) -> AnyElement {
+    let t = use_theme();
+    let serial = ui.serial.get();
+    let zoom = layout.zoom.max(f32::MIN_POSITIVE);
+    let page = layout.rects[editing.page];
+    let (page_x, page_y) = (page[0] - scroll.0, page[1] - scroll.1);
+    let draft = ui.draft.get();
+    let (points, bold, italic, family) = (ui.size.get(), ui.bold.get(), ui.italic.get(), ui.family.get());
+    let (color, align) = (ui.color.get(), ui.align.get());
+    let changed = draft != origin.text || style_from_signals(ui, origin) != BlockStyle::default();
+    // Sharp up to a size that is safe to draw whole; softer beyond.
+    let most = (MAX_BENEATH / (page[2] * page[3]).max(1.0)).sqrt() * zoom;
+    prepare_beneath(doc, editing, (zoom * window.scale_factor()).min(most));
+
+    // The page's font, or the nearest there is, set as wide as the page sets it.
+    let own = family == 0 && italic == origin.italic;
+    let font = ripplet::gpui::Font {
+        weight: weight_of(&fit.font, bold),
+        style: if italic { FontStyle::Italic } else { FontStyle::Normal },
+        ..ripplet::gpui::font(match family_choice(family) {
+            Some(class) => installed_font("", class, window),
+            None => installed_font(if own { &fit.font } else { "" }, origin.family, window),
+        })
+    };
+    let run = |len| TextRun {
+        len,
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text_system = window.text_system().clone();
+    let mut font_px = points.max(1.0) * zoom;
+    if own && bold == origin.bold {
+        let measure = px(origin.size as f32);
+        // Justified lines are stretched: the least stretched one tells.
+        let wider =
+            fit.rows.iter().filter(|(text, _)| text.trim().chars().count() > 2).map(|(text, drawn)| {
+                let text = SharedString::from(text.trim().to_string());
+                let width = text_system.shape_line(text.clone(), measure, &[run(text.len())], None).width();
+                drawn / f32::from(width).max(1.0)
+            });
+        let wider = wider.fold(f32::INFINITY, f32::min);
+        if wider.is_finite() {
+            font_px *= wider.clamp(0.85, 1.15);
+        }
+    }
+    // GPUI sets lines a whole number of pixels apart.
+    let lead = (fit.lead * points / (origin.size as f32).max(1.0) * zoom).round().max(1.0);
+    // From the shaped line, as it is painted: the font's own numbers differ in sign between systems.
+    let line = text_system.shape_line("x".into(), px(font_px), &[run(1)], None);
+    let (ascent, descent) = (f32::from(line.ascent), f32::from(line.descent));
+    let to_baseline = (lead - ascent - descent) / 2.0 + ascent;
+    // Half an em over, so that lines the page has whole don't wrap here.
+    let width = fit.width * zoom + if fit.rows.len() > 1 { font_px * 0.5 } else { 1.0 };
+    let rows = text_system
+        .shape_text(draft.clone().into(), px(font_px), &[run(draft.len())], Some(px(width)), None)
+        .map_or(1, |lines| lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum());
+    let (left, top) = (page_x + fit.left * zoom, page_y + fit.baseline * zoom - to_baseline);
+
+    let beneath = ui.beneath.get().filter(|b| b.serial == serial).and_then(|b| b.image);
+    let shown = changed && beneath.is_some();
+    let backing = beneath.filter(|_| changed).map(|image| {
+        // Only the paragraph's own place, a little over for what sticks out of its box.
+        let over = font_px * 0.3;
+        let (x, y) = (rect[0] - over, rect[1] - over);
+        let (w, h) = (rect[2] - rect[0] + over * 2.0, rect[3] - rect[1] + over * 2.0);
+        let whole = (page[2], page[3]);
+        div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).overflow_hidden().child(
+            ripplet::gpui::canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let at = bounds.origin + point(px(page_x - x), px(page_y - y));
+                    let page = Bounds::new(at, size(px(whole.0), px(whole.1)));
+                    let _ = window.paint_image(page, page, Corners::default(), image, 0, false);
+                },
+            )
+            .size_full(),
+        )
+    });
     let selector = format!("edit-text-editor-{serial}");
-    let wrapper_id = ("edit-text-editor-wrap", serial as usize);
-    let wrapper = div()
-        .id(wrapper_id)
+    let text = div()
+        .id(("edit-text-editor-wrap", serial as usize))
         .debug_selector(move || selector.clone())
         .occlude()
         .absolute()
-        .left(px(x))
-        .top(px(y))
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .font(font)
+        .text_size(px(font_px))
+        .line_height(px(lead))
+        .when(shown, |d| {
+            // An empty last line keeps its height.
+            let draft = if draft.ends_with('\n') { format!("{draft} ") } else { draft };
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .text_color(color)
+                    .map(|d| match align {
+                        2 => d.text_center(),
+                        3 => d.text_right(),
+                        _ => d,
+                    })
+                    .child(draft),
+            )
+        })
+        .child(clear_field(ui, serial, font_px, rows as f32 * lead));
+    div()
+        .absolute()
+        .inset_0()
+        .children(backing)
+        .child(
+            // What is being edited, marked beside the text rather than around it.
+            div()
+                .absolute()
+                .left(px(left - 6.0))
+                .top(px(rect[1]))
+                .w(px(2.0))
+                .h(px((rect[3] - rect[1]).max(lead * 0.8)))
+                .rounded(px(1.0))
+                .bg(t.accent),
+        )
+        .child(text)
+        .into_any_element()
+}
+
+/// The field that takes the typing, with only its cursor and selection to be
+/// seen: the text is the page's own, or drawn beneath in the page's colours.
+fn clear_field(ui: Ui, serial: u64, font_px: f32, height: f32) -> Component {
+    component_props((font_px, height), move |sizes| {
+        let mut theme = use_theme();
+        theme.text = Hsla { a: 0.0, ..theme.text };
+        theme.muted = theme.text;
+        provide_context(theme);
+        move |_, _| {
+            let (font_px, height) = sizes.get();
+            // A field keeps the text size it was made with, so its size is
+            // one rem, and the rem follows the zoom.
+            // It pads itself by half a rem, which would push the text
+            // down. It is given its height, as Ripplet 2.2 measures it with
+            // another line height and would scroll the cursor away.
+            let height = px(height + font_px);
+            let field = div().mt(rems(-0.5)).h(height).flex().items_stretch().child(
+                text_area(ui.draft)
+                    .key(SharedString::from(format!("edit-text-input-{serial}")))
+                    .autofocus()
+                    .bare()
+                    .rows(1, 2000)
+                    .text_size(rems(1.0))
+                    .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new())),
+            );
+            InRem { rem: px(font_px), child: field.into_any_element() }
+        }
+    })
+    .key(("edit-text-field", serial as usize))
+}
+
+/// Lays out and paints `child` with a rem of its own.
+struct InRem {
+    rem: Pixels,
+    child: AnyElement,
+}
+
+impl gpui::Element for InRem {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        (window.with_rem_size(Some(self.rem), |window| self.child.request_layout(window, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| self.child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
+    }
+}
+
+/// The editor for text that is turned, as a plain box over it.
+fn boxed(ui: Ui, layout: &Layout, rect: [f32; 4], multiline: bool) -> AnyElement {
+    let t = use_theme();
+    let serial = ui.serial.get();
+    let zoom = layout.zoom.max(f32::MIN_POSITIVE);
+    let font_px = (ui.size.get().max(1.0) * zoom).clamp(6.0, 300.0);
+    let w = (rect[2] - rect[0]).max(font_px * 4.0).max(120.0);
+    let h = (rect[3] - rect[1]).max(font_px * 1.2 + 8.0).max(28.0);
+    let selector = format!("edit-text-editor-{serial}");
+    div()
+        .id(("edit-text-editor-wrap", serial as usize))
+        .debug_selector(move || selector.clone())
+        .occlude()
+        .absolute()
+        .left(px(rect[0]))
+        .top(px(rect[1]))
         .w(px(w))
         .min_h(px(h))
         .p(px(2.0))
@@ -853,29 +1325,18 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
         .border_1()
         .border_color(t.accent)
         .bg(t.surface)
-        .shadow_sm();
-    let key = SharedString::from(format!("edit-text-input-{serial}"));
-    let field: AnyElement = if multiline {
-        text_area(ui.draft)
-            .key(key)
-            .autofocus()
-            .bare()
-            .rows(1, 24)
-            .text_size(px(font_px))
-            .placeholder("Edit text")
-            .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new()))
-            .into_any_element()
-    } else {
-        text_input(ui.draft)
-            .key(key)
-            .autofocus()
-            .bare()
-            .text_size(px(font_px))
-            .placeholder("Edit text")
-            .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new()))
-            .into_any_element()
-    };
-    wrapper.child(field).into_any_element()
+        .shadow_sm()
+        .child(
+            text_area(ui.draft)
+                .key(SharedString::from(format!("edit-text-input-{serial}")))
+                .autofocus()
+                .bare()
+                .rows(if multiline { 2 } else { 1 }, 24)
+                .text_size(px(font_px))
+                .placeholder("Edit text")
+                .on_submit(move |_| command::trigger("edit.edit-text.apply", Args::new())),
+        )
+        .into_any_element()
 }
 
 // ===========================================================================
@@ -904,6 +1365,7 @@ fn open_editor(doc: Doc, page: usize, block_index: usize) -> Result<Value, Strin
     let (size, color, bold, italic, family) = origin_look(block);
     let ui = ui();
     let text = block.editor_text.clone();
+    let fit = doc.pages.get_untracked().get(page).and_then(|info| fit_of(doc, page, info, block));
     ORIGIN.with(|origin| {
         *origin.borrow_mut() = Some(OriginStyle {
             doc: doc.id,
@@ -915,6 +1377,7 @@ fn open_editor(doc: Doc, page: usize, block_index: usize) -> Result<Value, Strin
             bold,
             italic,
             family,
+            fit,
         });
     });
     ACTIVE_DOC.with(|active| *active.borrow_mut() = Some(doc));
@@ -928,6 +1391,7 @@ fn open_editor(doc: Doc, page: usize, block_index: usize) -> Result<Value, Strin
         ui.family.set(0);
         ui.align.set(0);
         ui.color_open.set(false);
+        ui.beneath.set(None);
         ui.image.set(None);
         ui.gesture.set(None);
         ui.serial.update(|n| *n += 1);
@@ -1009,13 +1473,7 @@ fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
         clear_editing_state(Some(ui));
         return Ok(None);
     }
-    let edit = Edit::EditTextBlock {
-        page: editing.page,
-        block: editing.block,
-        text: text.clone(),
-        style: style.clone(),
-    };
-    doc.apply(edit)?;
+    let style = apply_text(doc, editing.page, editing.block, &text, style)?;
     clear_editing_state(Some(ui));
     Ok(Some(json!({
         "edited": true,
@@ -1548,6 +2006,8 @@ fn prompt_replace_image(doc: Doc, page: usize, index: usize) {
     spawn_local(async move {
         if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Replace Image")).await
             && let Some(path) = paths.first()
+            // Not if it was closed meanwhile.
+            && with_document(doc.id, |_| ()).is_some()
             && let Err(err) = replace_image_file(doc, page, index, path)
         {
             toast::error(err);
@@ -1674,7 +2134,7 @@ fn command_edit_block(doc: Doc, args: &Args) -> CommandResult {
     if text == block.editor_text && style == BlockStyle::default() {
         return Err("No changes: pass text and/or style changes".to_string());
     }
-    doc.apply(Edit::EditTextBlock { page, block: block_index, text: text.clone(), style: style.clone() })?;
+    let style = apply_text(doc, page, block_index, &text, style)?;
     Ok(json!({
         "edited": true,
         "page": page + 1,
@@ -1708,53 +2168,44 @@ pub fn toolbar(doc: Doc) -> Component {
             let ui = ui();
             let editing = ui.editing.get().filter(|e| e.doc == doc.id);
             let image = ui.image.get().filter(|s| s.doc == doc.id);
-            let size = ui.size.get();
             let color = ui.color.get();
             let bold = ui.bold.get();
             let italic = ui.italic.get();
             let color_open = ui.color_open.get();
+            // One row like the other tools' bars: opening a paragraph must not
+            // push the page down under the pointer.
             let mut row = div()
-                .id("edit-text-toolbar")
-                .debug_selector(|| "edit-text-toolbar".into())
-                .flex_none()
                 .flex()
-                .flex_col()
-                .bg(t.surface)
-                .border_b_1()
-                .border_color(t.border)
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .min_h(px(crate::view::TOOL_ROW_HEIGHT))
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .h(px(crate::view::TOOL_ROW_HEIGHT))
                         .flex_none()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_size(t.scaled(12.))
-                                .font_weight(ripplet::gpui::FontWeight::MEDIUM)
-                                .child(icon(Icon::Type).size(px(14.)))
-                                .child("Edit Text & Images"),
-                        )
-                        // The hint shares the bar's one line, like the other tools'.
-                        .when(editing.is_none() && image.is_none(), |d| {
-                            d.child(
-                                div()
-                                    .ml_2()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(t.scaled(12.))
-                                    .text_color(t.muted)
-                                    .child("Click a text block to edit it, or an image to move, resize or replace it"),
-                            )
-                        })
-                        .child(div().flex_1()),
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(t.scaled(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(icon(Icon::Type).size(px(14.)))
+                        // Open, the paragraph itself shows what the controls are for.
+                        .when(editing.is_none(), |d| d.child("Edit Text & Images")),
                 );
-            if let Some(editing) = editing {
+            let mut panel = None;
+            if editing.is_none() && image.is_none() {
+                row = row.child(
+                    div()
+                        .ml_2()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(t.scaled(12.))
+                        .text_color(t.muted)
+                        .child("Click a text block to edit it, or an image to move, resize or replace it"),
+                );
+            }
+            if editing.is_some() {
                 let family_options: Vec<(u8, SharedString)> = vec![
                     (0, "Source font".into()),
                     (1, "Helvetica".into()),
@@ -1768,16 +2219,9 @@ pub fn toolbar(doc: Doc) -> Component {
                     (3, "Right".into()),
                     (4, "Justify".into()),
                 ];
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .pb_2()
+                row = row
                         .child(
-                            div().w(px(150.)).child(
+                            div().w(px(130.)).flex_none().child(
                                 number_field("edit-text-size", ui.size)
                                     .label("Size")
                                     .range(1.0, 500.0)
@@ -1786,8 +2230,8 @@ pub fn toolbar(doc: Doc) -> Component {
                                     .suffix("pt"),
                             ),
                         )
-                        .child(div().w(px(126.)).child(select("edit-text-family", ui.family, family_options)))
-                        .child(div().w(px(112.)).child(select("edit-text-align", ui.align, align_options)))
+                        .child(div().flex_none().child(select("edit-text-family", ui.family, family_options)))
+                        .child(div().flex_none().child(select("edit-text-align", ui.align, align_options)))
                         .child(
                             icon_button("edit-text-bold", Icon::Bold, "Bold", bold)
                                 .on_click(move |_, _, _| ui.bold.update(|v| *v = !*v)),
@@ -1828,12 +2272,6 @@ pub fn toolbar(doc: Doc) -> Component {
                                         .border_color(t.border),
                                 ),
                         )
-                        .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(format!(
-                            "Page {} · block {} · {:.1} pt",
-                            editing.page + 1,
-                            editing.block + 1,
-                            size
-                        )))
                         .child(div().flex_1())
                         .child(
                             button("edit-text-apply", "Apply", Variant::Primary)
@@ -1842,10 +2280,9 @@ pub fn toolbar(doc: Doc) -> Component {
                         .child(
                             button("edit-text-cancel", "Cancel", Variant::Ghost)
                                 .on_click(|_, _, _| command::trigger("edit.edit-text.cancel", Args::new())),
-                        ),
-                );
+                        );
                 if color_open {
-                    row = row.child(
+                    panel = Some(
                         div()
                             .id("edit-text-style-panel")
                             .debug_selector(|| "edit-text-style-panel".into())
@@ -1872,14 +2309,7 @@ pub fn toolbar(doc: Doc) -> Component {
                     );
                 }
             } else if let Some(sel) = image {
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .pb_2()
+                row = row
                         .child(
                             div()
                                 .text_size(t.scaled(11.))
@@ -1910,10 +2340,19 @@ pub fn toolbar(doc: Doc) -> Component {
                         .child(
                             button("edit-image-delete", "Delete", Variant::Danger)
                                 .on_click(|_, _, _| command::trigger("edit.edit-text.delete", Args::new())),
-                        ),
-                );
+                        );
             }
-            row
+            div()
+                .id("edit-text-toolbar")
+                .debug_selector(|| "edit-text-toolbar".into())
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(t.surface)
+                .border_b_1()
+                .border_color(t.border)
+                .child(row)
+                .children(panel)
         }
     })
     .key(("edit-text-toolbar", doc.id.0 as usize))

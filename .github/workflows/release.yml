@@ -17,7 +17,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Fails before the long builds if the release couldn't be finished.
+  ready:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - if: startsWith(github.ref, 'refs/tags/')
+        env:
+          UPDATE_KEY: ${{ secrets.QUIRE_UPDATE_KEY }}
+        run: |
+          python3 packaging/release.py check "${GITHUB_REF_NAME#v}"
+          test -n "$UPDATE_KEY" || { echo "The secret QUIRE_UPDATE_KEY is missing"; exit 1; }
+
   linux:
+    needs: ready
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +55,7 @@ jobs:
           path: "*.AppImage"
 
   windows:
+    needs: ready
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +74,7 @@ jobs:
           path: "*.zip"
 
   macos:
+    needs: ready
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,12 +110,24 @@ jobs:
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+          path: dist
+      # What's new comes from CHANGELOG.md. update.json tells running copies
+      # of Quire about this release; they only trust it signed.
+      - name: What's new, and the signed update information
+        env:
+          UPDATE_KEY: ${{ secrets.QUIRE_UPDATE_KEY }}
+        run: |
+          python3 packaging/release.py notes "${GITHUB_REF_NAME#v}" > notes.md
+          python3 packaging/release.py sign "${GITHUB_REF_NAME#v}" dist
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: notes.md
+          fail_on_unmatched_files: true
           files: |
-            *.AppImage
-            *.zip
-          generate_release_notes: true
+            dist/*.AppImage
+            dist/*.zip
+            dist/update.json

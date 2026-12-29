@@ -385,62 +385,65 @@ impl Doc {
         }) else {
             return;
         };
-        let old_look = self.look.get_untracked();
-        set_if_changed(self.pages, Arc::new(state.pages));
-        set_if_changed(self.outline, Arc::new(state.outline));
-        set_if_changed(self.info, Arc::new(state.info));
-        set_if_changed(self.description, Arc::new(state.description));
-        set_if_changed(self.fonts, Arc::new(state.fonts));
-        set_if_changed(self.advanced, Arc::new(state.advanced));
-        set_if_changed(self.security, Arc::new(state.security));
-        set_if_changed(self.dirty, state.dirty);
-        set_if_changed(self.undo, state.undo);
-        set_if_changed(self.redo, state.redo);
-        set_if_changed(self.look, state.look);
-        set_if_changed(self.read_only, state.read_only);
-        set_if_changed(self.annotations, Arc::new(state.annotations));
-        set_if_changed(self.forms, Arc::new(state.forms));
-        set_if_changed(self.layers, Arc::new(state.layers));
-        set_if_changed(self.layer_order, Arc::new(state.layer_order));
-        set_if_changed(self.attachments, Arc::new(state.attachments));
-        set_if_changed(self.signatures, Arc::new(state.signatures));
-        let look = state.look;
-        if old_look != look {
-            crate::selection::clear(*self);
-            crate::edit_text::on_document_changed(*self);
-        }
-        // Keep page references inside the (possibly shorter) document.
-        let count = self.pages.with_untracked(|p| p.len());
-        if self.current.get_untracked() >= count {
-            self.current.set(count.saturating_sub(1));
-        }
-        let selected = self.selected.get_untracked();
-        if selected.iter().any(|&p| p >= count) {
-            self.selected.set(selected.into_iter().filter(|&p| p < count).collect());
-        }
-        if let Some(selection) = self.selection.get_untracked()
-            && (selection.anchor.page >= count || selection.head.page >= count)
-        {
-            crate::selection::clear(*self);
-        }
-        if self.column.with_untracked(|c| c.as_ref().is_some_and(|c| c.page >= count)) {
-            self.column.set(None);
-        }
-        if let Some((page, index)) = self.selected_annot.get_untracked() {
-            let still = self
-                .annotations
-                .with_untracked(|list| list.iter().any(|a| a.page == page && a.index == index));
-            if !still {
-                self.selected_annot.set(None);
+        // As one change: nothing sees the new pages with the old page number.
+        batch(|| {
+            let old_look = self.look.get_untracked();
+            set_if_changed(self.pages, Arc::new(state.pages));
+            set_if_changed(self.outline, Arc::new(state.outline));
+            set_if_changed(self.info, Arc::new(state.info));
+            set_if_changed(self.description, Arc::new(state.description));
+            set_if_changed(self.fonts, Arc::new(state.fonts));
+            set_if_changed(self.advanced, Arc::new(state.advanced));
+            set_if_changed(self.security, Arc::new(state.security));
+            set_if_changed(self.dirty, state.dirty);
+            set_if_changed(self.undo, state.undo);
+            set_if_changed(self.redo, state.redo);
+            set_if_changed(self.look, state.look);
+            set_if_changed(self.read_only, state.read_only);
+            set_if_changed(self.annotations, Arc::new(state.annotations));
+            set_if_changed(self.forms, Arc::new(state.forms));
+            set_if_changed(self.layers, Arc::new(state.layers));
+            set_if_changed(self.layer_order, Arc::new(state.layer_order));
+            set_if_changed(self.attachments, Arc::new(state.attachments));
+            set_if_changed(self.signatures, Arc::new(state.signatures));
+            let look = state.look;
+            if old_look != look {
+                crate::selection::clear(*self);
+                crate::edit_text::on_document_changed(*self);
             }
-        }
-        let anchor = self.select_anchor.get_untracked();
-        if let Some(a) = anchor {
-            let next = count.checked_sub(1).map(|last| a.min(last));
-            if next != Some(a) {
-                self.select_anchor.set(next);
+            // Keep page references inside the (possibly shorter) document.
+            let count = self.pages.with_untracked(|p| p.len());
+            if self.current.get_untracked() >= count {
+                self.current.set(count.saturating_sub(1));
             }
-        }
+            let selected = self.selected.get_untracked();
+            if selected.iter().any(|&p| p >= count) {
+                self.selected.set(selected.into_iter().filter(|&p| p < count).collect());
+            }
+            if let Some(selection) = self.selection.get_untracked()
+                && (selection.anchor.page >= count || selection.head.page >= count)
+            {
+                crate::selection::clear(*self);
+            }
+            if self.column.with_untracked(|c| c.as_ref().is_some_and(|c| c.page >= count)) {
+                self.column.set(None);
+            }
+            if let Some((page, index)) = self.selected_annot.get_untracked() {
+                let still = self
+                    .annotations
+                    .with_untracked(|list| list.iter().any(|a| a.page == page && a.index == index));
+                if !still {
+                    self.selected_annot.set(None);
+                }
+            }
+            let anchor = self.select_anchor.get_untracked();
+            if let Some(a) = anchor {
+                let next = count.checked_sub(1).map(|last| a.min(last));
+                if next != Some(a) {
+                    self.select_anchor.set(next);
+                }
+            }
+        });
     }
 
     /// Applies an edit through the engine, then syncs.
@@ -571,20 +574,42 @@ struct Snapshot {
     signatures: Vec<crate::sign::SignatureEntry>,
 }
 
+/// One state of a document's pages that has been given an identity.
+struct Look {
+    /// Held weakly: while this exists, no other state can get its address.
+    bytes: std::sync::Weak<Vec<u8>>,
+    comments_hidden: bool,
+    layers: Vec<(u32, bool)>,
+    id: usize,
+}
+
+thread_local! {
+    /// The states that still exist: asked again, one has the same identity.
+    static LOOKS: RefCell<(Vec<Look>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
 /// The cache identity of what the pages currently look like: the displayed
-/// bytes' pointer, mixed with each layer's visibility so toggling a layer
-/// invalidates cached rasters and text even though the file bytes are the same.
+/// bytes and each layer's visibility, so toggling a layer invalidates cached
+/// rasters and text even though the file bytes are the same. An identity is
+/// never used for a second state.
 pub(crate) fn look_value(doc: &Document) -> usize {
-    let mut look = Arc::as_ptr(&doc.display) as usize;
-    if doc.comments_hidden() {
-        look = look.wrapping_mul(0x9e37_79b9usize).wrapping_add(1);
-    }
-    for layer in &doc.info.layers {
-        look = look
-            .wrapping_mul(0x9e37_79b9usize)
-            .wrapping_add(usize::from(layer.visible) | ((layer.id.0 as usize) << 1));
-    }
-    look
+    let comments_hidden = doc.comments_hidden();
+    let layers: Vec<(u32, bool)> = doc.info.layers.iter().map(|l| (l.id.0, l.visible)).collect();
+    LOOKS.with(|looks| {
+        let (looks, last) = &mut *looks.borrow_mut();
+        looks.retain(|l| l.bytes.strong_count() > 0);
+        let known = looks.iter().find(|l| {
+            l.bytes.as_ptr() == Arc::as_ptr(&doc.display)
+                && l.comments_hidden == comments_hidden
+                && l.layers == layers
+        });
+        if let Some(known) = known {
+            return known.id;
+        }
+        *last += 1;
+        looks.push(Look { bytes: Arc::downgrade(&doc.display), comments_hidden, layers, id: *last });
+        *last
+    })
 }
 
 /// Why editing the document is refused, if it is: either the structure could

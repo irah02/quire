@@ -45,6 +45,12 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Carry comments over.** Got a new version of a document? Tools → Carry Over Comments moves
   the old version's comments to the same words. It shows you the unsure ones one by one, with
   a picture of the likely spot.
+* **Research board.** Ctrl+Shift+B opens a canvas beside the document. Drag passages onto it from
+  any PDF, add areas of pages as pictures, and write notes of your own; arrange, colour and tidy
+  them up. Each card's source leads back to where you read it. Keep as many boards as you like.
+* **Updates itself.** Quire looks for a new version once a day, says what's new, and installs it when
+  you agree, after checking its signature. Help → Check for Updates Automatically turns that off;
+  it is the only thing Quire goes online for by itself.
 * **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;

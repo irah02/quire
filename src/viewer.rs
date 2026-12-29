@@ -435,6 +435,9 @@ pub(crate) fn page_at_point_fast(layout: &Layout, x: f32, y: f32) -> Option<usiz
 enum DragMode {
     None,
     Select,
+    /// A press on the selection: dragging takes it to the board
+    /// ([`crate::board`]), a click starts a new selection.
+    Passage,
     /// A press on blank space with the Select tool: dragging from it selects
     /// from the nearest glyph ([`BLANK_ANCHOR`]), as Acrobat does.
     SelectFromBlank,
@@ -949,7 +952,7 @@ pub fn page_view(doc: Doc) -> Component {
         let viewport = signal((0f32, 0f32));
         let space = signal(false);
         let panning = signal(false);
-        move |_, _| render(doc.get(), viewport, space, panning)
+        move |window, _| render(doc.get(), viewport, space, panning, window)
     })
 }
 
@@ -958,7 +961,8 @@ fn render(
     viewport: Signal<(f32, f32)>,
     space: Signal<bool>,
     panning: Signal<bool>,
-) -> impl IntoElement {
+    window: &mut Window,
+) -> impl IntoElement + use<> {
     let t = use_theme();
     let _ = pages::tick();
     let _ = crate::find::tick();
@@ -1025,6 +1029,10 @@ fn render(
         sy = sy.clamp(0., max.1);
         let page = layout.page_at(sy);
         untrack(|| {
+            // What is pressed is found by it: it must be what is drawn.
+            if doc.scroll.get() != (sx, sy) {
+                doc.scroll.set((sx, sy));
+            }
             if doc.current.get() != page {
                 doc.current.set(page);
             }
@@ -1347,6 +1355,8 @@ fn render(
                 } else if e.click_count == 2 {
                     selection::select_word(doc, pos);
                     set_drag_mode(DragMode::Word);
+                } else if plain && tool_now == view::Tool::Select && crate::board::takes(doc, pos) {
+                    set_drag_mode(DragMode::Passage);
                 } else {
                     selection::set(doc, pos, pos);
                     set_drag_mode(DragMode::Select);
@@ -1371,6 +1381,7 @@ fn render(
                     });
                     window.refresh();
                 }
+                DragMode::Passage => crate::board::carry(doc, e.position, e.total()),
                 DragMode::SelectFromBlank => {
                     // Start selecting once the pointer has really moved.
                     if let Some((anchor, start)) = BLANK_ANCHOR.with(|a| a.get())
@@ -1448,6 +1459,9 @@ fn render(
             DragPhase::End => {
                 let mode = drag_mode();
                 set_drag_mode(DragMode::None);
+                if mode == DragMode::Passage && !crate::board::drop_at(doc, e.position) {
+                    selection::clear(doc);
+                }
                 if mode == DragMode::MarqueeZoom {
                     let rect = MARQUEE.with(|m| m.borrow_mut().take());
                     if let Some(mut r) = rect {
@@ -1789,7 +1803,7 @@ fn render(
         .child(menu)
         .child(crate::forms::overlay(doc, &layout, (sx, sy)))
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
-        .child(crate::edit_text::overlay(doc, &layout, (sx, sy)))
+        .child(crate::edit_text::overlay(doc, &layout, (sx, sy), window))
         .child(crate::find::bar(doc))
         .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
         .child(crate::links::overlay(doc, &layout, (sx, sy)))

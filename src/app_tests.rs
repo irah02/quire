@@ -961,6 +961,425 @@ fn a_protected_older_version_asks_for_its_password(cx: &mut TestAppContext) {
     assert_eq!(said(doc), ["When?"]);
 }
 
+// ---- The research board ----------------------------------------------------
+
+/// Presses, moves in steps and lets go.
+fn drag_by_hand(q: &mut Quire, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    q.cx.simulate_mouse_down(from, left, none);
+    for i in 1..=4 {
+        q.cx.simulate_mouse_move(from + (to - from) * (i as f32 / 4.), left, none);
+        settle(q.cx);
+    }
+    q.cx.simulate_mouse_up(to, left, none);
+    settle(q.cx);
+}
+
+/// Where a card is, a little inside its corner.
+fn on_card(q: &mut Quire, card: &'static str) -> gpui::Point<gpui::Pixels> {
+    q.cx.debug_bounds(card).unwrap_or_else(|| panic!("{card} isn't shown")).origin
+        + gpui::point(px(14.), px(14.))
+}
+
+fn click_at(q: &mut Quire, at: gpui::Point<gpui::Pixels>, times: usize) {
+    for click_count in 1..=times {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+        q.cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        q.cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers, button, click_count });
+        settle(q.cx);
+    }
+}
+
+fn card_texts(q: &mut Quire) -> Vec<String> {
+    let cards = q.run("board.list", json!({}));
+    cards.as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap_or("figure").to_string()).collect()
+}
+
+#[gpui::test]
+fn a_passage_is_dragged_to_the_board_and_leads_back(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board");
+    let doc = q.open("compare-old.pdf");
+    q.run("view.select-tool", json!({}));
+    q.run("view.board", json!({}));
+    assert_eq!(q.run("board.list", json!({})), json!([]));
+    let (hint, pane) = (q.cx.debug_bounds("board-hint").unwrap(), q.cx.debug_bounds("board").unwrap());
+    assert_eq!(hint, pane, "it says what to do");
+
+    // Select "launch is planned", then take it over.
+    let (from, to) = (on_page(&mut q, doc, 0, 270., 195.), on_page(&mut q, doc, 0, 391., 195.));
+    drag_by_hand(&mut q, from, to);
+    assert_eq!(crate::selection::selected_text(doc).unwrap().trim(), "launch is planned");
+    let on = on_page(&mut q, doc, 0, 330., 195.);
+    let board = q.cx.debug_bounds("board-view").unwrap();
+    let place = board.origin + gpui::point(px(60.), px(80.));
+    drag_by_hand(&mut q, on, place);
+    let cards = q.run("board.list", json!({}));
+    assert_eq!((&cards[0]["text"], &cards[0]["page"]), (&json!("launch is planned"), &json!(1)), "{cards}");
+    assert!(crate::selection::has_selection(doc), "dragging it keeps the selection");
+    let shown = q.cx.debug_bounds("board-card-1").unwrap();
+    assert!((f32::from(shown.origin.x - place.x)).abs() < 2., "it is where it was dropped");
+    assert!((f32::from(shown.size.width) - 260.).abs() < 2., "at full size, readable");
+
+    // Dragged on the board, it moves; the space beside it moves everything.
+    let grab = on_card(&mut q, "board-card-1");
+    drag_by_hand(&mut q, grab, grab + gpui::point(px(-40.), px(30.)));
+    let after = q.cx.debug_bounds("board-card-1").unwrap().origin;
+    assert!((f32::from(after.x - shown.origin.x) + 40.).abs() < 2., "{shown:?} {after:?}");
+    let ground = board.origin + gpui::point(px(200.), px(500.));
+    drag_by_hand(&mut q, ground, ground + gpui::point(px(25.), px(-60.)));
+    let panned = q.cx.debug_bounds("board-card-1").unwrap().origin;
+    assert!((f32::from(panned.y - after.y) + 60.).abs() < 2., "{after:?} {panned:?}");
+    assert_eq!(q.run("board.list", json!({}))[0]["y"], {
+        let y = cards[0]["y"].as_f64().unwrap() + 30.;
+        json!(y)
+    });
+
+    // From another document, its source leads back to the words. A click on
+    // the card only selects it.
+    let other = q.open("field-guide.pdf");
+    crate::selection::clear(doc);
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 1);
+    assert_eq!(q.ws.doc().unwrap().id, other.id);
+    click(q.cx, "board-source-1");
+    settle(q.cx);
+    assert_eq!(q.ws.doc().unwrap().id, doc.id);
+    assert_eq!(crate::selection::selected_text(doc).unwrap().trim(), "launch is planned");
+    // So does a double-click.
+    q.ws.active.set(Some(other.id));
+    settle(q.cx);
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 2);
+    assert_eq!(q.ws.doc().unwrap().id, doc.id);
+    let text = q.run("board.copy", json!({}));
+    assert_eq!(text["text"], "> launch is planned\n>\n> (compare-old.pdf, page 1)");
+}
+
+/// A smaller view makes the page smaller. What is under the pointer is still
+/// what one sees there.
+#[gpui::test]
+fn presses_land_where_they_look_after_a_resize(cx: &mut TestAppContext) {
+    let mut q = start(cx, "resize");
+    q.cx.simulate_resize(gpui::size(px(1600.), px(1500.)));
+    let doc = q.open("compare-old.pdf");
+    q.run("view.fit-page", json!({}));
+    q.cx.simulate_resize(gpui::size(px(800.), px(1500.)));
+    settle(q.cx);
+    let max = crate::viewer::layout(doc).unwrap().max_scroll();
+    let at = doc.scroll.get_untracked();
+    assert!(at.0 <= max.0 && at.1 <= max.1, "scrolled to {at:?}, but drawn within {max:?}");
+}
+
+/// Editing a paragraph happens where it is: the page stays put, and what is
+/// typed wraps at the page's margin. The sample was printed from a browser,
+/// which cuts off whatever is drawn beyond.
+#[gpui::test]
+fn text_is_edited_in_its_place(cx: &mut TestAppContext) {
+    let mut q = start(cx, "edit-place");
+    let doc = q.open("compare-old.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = |q: &mut Quire, n: usize| q.run("edit.text-blocks", json!({}))["blocks"][n].clone();
+    let side = |b: &Value, n: usize| b["rect"][n].as_f64().unwrap();
+    let before = block(&mut q, 1);
+    let page = on_page(&mut q, doc, 0, 0., 0.);
+    let view = before["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32);
+    let view: Vec<f32> = view.collect();
+    let at = on_page(&mut q, doc, 0, view[0] + 40., (view[1] + view[3]) / 2.);
+    click_at(&mut q, at, 1);
+    assert!(crate::edit_text::is_editing());
+    assert_eq!(on_page(&mut q, doc, 0, 0., 0.), page, "opening a paragraph doesn't move the page");
+    let editor = q.cx.debug_bounds("edit-text-editor-1").expect("the editor is shown");
+    assert!((editor.left() - on_page(&mut q, doc, 0, view[0], 0.).x).abs() < px(1.));
+    assert!(editor.contains(&at));
+
+    q.cx.simulate_input(" and a few words more than the line has room for");
+    settle(q.cx);
+    q.run("edit.edit-text.apply", json!({}));
+    settle(q.cx);
+    let after = block(&mut q, 1);
+    assert_eq!(after["rows"], json!(2), "{after}");
+    assert!(
+        (side(&after, 0) - side(&before, 0)).abs() < 0.5 && (side(&after, 3) - side(&before, 3)).abs() < 0.5
+    );
+    let margin = doc.pages.get_untracked()[0].width as f64 - side(&before, 0);
+    assert!(side(&after, 2) <= margin + 0.5, "{after} stays within {margin}");
+}
+
+/// On a turned page too, longer text wraps within the page.
+#[gpui::test]
+fn text_is_edited_on_a_turned_page(cx: &mut TestAppContext) {
+    let mut q = start(cx, "edit-turned");
+    let doc = q.open("compare-old.pdf");
+    for turns in 1..4 {
+        q.run("pages.rotate-right", json!({}));
+        let block = |q: &mut Quire| q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+        let side = |b: &Value, i: usize| b["view_rect"][i].as_f64().unwrap();
+        let before = block(&mut q);
+        let words =
+            format!("{} and a few words more than the line has room for", before["text"].as_str().unwrap());
+        q.run("edit.edit-block", json!({ "block": 1, "text": words }));
+        settle(q.cx);
+        let after = block(&mut q);
+        let page = doc.pages.get_untracked()[0].clone();
+        for i in 0..4 {
+            let most = if i % 2 == 0 { page.width } else { page.height } as f64;
+            assert!(
+                (0. ..=most).contains(&side(&after, i)),
+                "{turns}: {after} in {}x{}",
+                page.width,
+                page.height
+            );
+        }
+        doc.undo().unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_board_has_keys_and_an_undo_of_its_own(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-keys");
+    let doc = q.open("compare-old.pdf");
+    q.run("pages.rotate-right", json!({}));
+    let turned = doc.pages.get_untracked()[0].clone();
+    q.run("view.board", json!({}));
+    for (text, x, y) in [("One", 0, 0), ("Two", 0, 100), ("Three", 0, 200)] {
+        q.run("board.note", json!({ "text": text, "x": x, "y": y }));
+    }
+    let one = on_card(&mut q, "board-card-1");
+    click_at(&mut q, one, 1);
+    press(q.cx, "down");
+    press(q.cx, "delete");
+    assert_eq!(card_texts(&mut q), ["One", "Three"]);
+    // Undoing here leaves the document alone.
+    press(q.cx, "ctrl-z");
+    assert_eq!(card_texts(&mut q), ["One", "Two", "Three"]);
+    press(q.cx, "ctrl-shift-z");
+    assert_eq!(card_texts(&mut q), ["One", "Three"]);
+    press(q.cx, "ctrl-z");
+    assert_eq!(doc.pages.get_untracked()[0], turned);
+
+    // Moving with the keys is one step.
+    click_at(&mut q, one, 1);
+    for _ in 0..3 {
+        press(q.cx, "shift-right");
+    }
+    assert_eq!(q.run("board.list", json!({}))[0]["x"], json!(30.0));
+    press(q.cx, "ctrl-z");
+    assert_eq!(q.run("board.list", json!({}))[0]["x"], json!(0.0));
+    // Moves of different cards are different steps.
+    press(q.cx, "shift-right");
+    press(q.cx, "down");
+    press(q.cx, "shift-right");
+    let xs = |q: &mut Quire| {
+        let cards = q.run("board.list", json!({}));
+        cards.as_array().unwrap().iter().map(|c| c["x"].as_f64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(xs(&mut q), [10., 10., 0.]);
+    press(q.cx, "ctrl-z");
+    assert_eq!(xs(&mut q), [10., 0., 0.]);
+    press(q.cx, "ctrl-z");
+    // A new note left empty goes, and nothing else is undone with it.
+    let texts = card_texts(&mut q);
+    press(q.cx, "n");
+    let undo = q.cx.debug_bounds("board-undo").unwrap().center();
+    click_at(&mut q, undo, 1);
+    assert_eq!(card_texts(&mut q), texts);
+    // What is being written is kept when Quire quits.
+    press(q.cx, "n");
+    q.cx.simulate_input("Half a thought");
+    q.cx.update(|_, _| crate::board::keep_note());
+    settle(q.cx);
+    assert!(card_texts(&mut q).contains(&"Half a thought".to_string()));
+    // It is one step, and Undo stays where it is for the next press.
+    click_at(&mut q, undo, 1);
+    assert_eq!(card_texts(&mut q), texts);
+    click_at(&mut q, undo, 1);
+    assert_eq!(card_texts(&mut q), ["One", "Two"]);
+    click(q.cx, "board-redo");
+    settle(q.cx);
+    assert_eq!(card_texts(&mut q), texts);
+    // A button on the board doesn't keep the keyboard.
+    let tidy = q.cx.debug_bounds("board-tidy").unwrap().center();
+    let places = |q: &mut Quire| {
+        let cards = q.run("board.list", json!({}));
+        cards.as_array().unwrap().iter().map(|c| (c["x"].clone(), c["y"].clone())).collect::<Vec<_>>()
+    };
+    let before = places(&mut q);
+    click_at(&mut q, tidy, 1);
+    assert_ne!(places(&mut q), before);
+    press(q.cx, "ctrl-z");
+    assert_eq!(places(&mut q), before);
+    press(q.cx, "ctrl-a");
+    press(q.cx, "delete");
+    assert!(card_texts(&mut q).is_empty());
+    press(q.cx, "ctrl-z");
+    assert_eq!(card_texts(&mut q).len(), 3);
+
+    // In the document, the keys are the document's again.
+    let page = on_page(&mut q, doc, 0, 20., 20.);
+    q.cx.simulate_click(page, gpui::Modifiers::default());
+    settle(q.cx);
+    press(q.cx, "ctrl-z");
+    assert_ne!(doc.pages.get_untracked()[0], turned);
+    assert_eq!(card_texts(&mut q).len(), 3);
+}
+
+#[gpui::test]
+fn notes_are_written_on_the_board(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-notes");
+    q.run("view.board", json!({}));
+    let empty = q.cx.debug_bounds("board-view").unwrap().origin + gpui::point(px(90.), px(300.));
+    click_at(&mut q, empty, 2);
+    ripplet::testing::type_text(q.cx, "Ask n0 one");
+    // Typing is not the board's keys: "n" started no other note, and undo is
+    // the text field's.
+    press(q.cx, "backspace");
+    press(q.cx, "ctrl-enter");
+    assert_eq!(card_texts(&mut q), ["Ask n0 on"]);
+    // Then the keys are the board's again, and all of the note is one step.
+    press(q.cx, "ctrl-z");
+    assert!(card_texts(&mut q).is_empty());
+    press(q.cx, "ctrl-shift-z");
+    assert_eq!(card_texts(&mut q), ["Ask n0 on"]);
+    press(q.cx, "n");
+    press(q.cx, "escape");
+    assert_eq!(card_texts(&mut q), ["Ask n0 on"]);
+    press(q.cx, "ctrl-a");
+    press(q.cx, "delete");
+    assert!(card_texts(&mut q).is_empty());
+    press(q.cx, "ctrl-z");
+    // A double-click changes it.
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 2);
+    press(q.cx, "ctrl-a");
+    ripplet::testing::type_text(q.cx, "Ask them");
+    click_at(&mut q, empty + gpui::point(px(0.), px(200.)), 1);
+    assert_eq!(card_texts(&mut q), ["Ask them"]);
+    // One left empty was never there.
+    click_at(&mut q, empty + gpui::point(px(0.), px(200.)), 2);
+    click_at(&mut q, empty + gpui::point(px(100.), px(-250.)), 1);
+    assert_eq!(card_texts(&mut q), ["Ask them"]);
+    click(q.cx, "board-undo");
+    settle(q.cx);
+    assert_eq!(card_texts(&mut q), ["Ask n0 on"]);
+}
+
+#[gpui::test]
+fn an_area_of_a_page_goes_on_the_board(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-area");
+    let doc = q.open("field-guide.pdf");
+    q.choose("board.add-area", Args::new()).unwrap();
+    let (from, to) = (on_page(&mut q, doc, 0, 100., 100.), on_page(&mut q, doc, 0, 300., 200.));
+    drag_by_hand(&mut q, from, to);
+    let cards = q.run("board.list", json!({}));
+    assert_eq!((&cards[0]["kind"], &cards[0]["page"]), (&json!("figure"), &json!(1)), "{cards}");
+    let png = std::fs::read(cards[0]["picture"].as_str().unwrap()).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    let shown = q.cx.debug_bounds("board-card-1").unwrap().size;
+    assert!(shown.height > px(130.) && shown.height < px(180.), "as wide as high: {shown:?}");
+    // Only that one: the next drag selects text again.
+    assert_eq!(crate::view::tool(), crate::view::Tool::Select);
+    assert!(!crate::board::wants_area());
+    click(q.cx, "board-source-1");
+    assert_eq!(q.run("board.copy", json!({}))["text"], "[Figure: field-guide.pdf, page 1]");
+}
+
+#[gpui::test]
+fn boards_are_kept_apart_and_across_starts(cx: &mut TestAppContext) {
+    let mut q = start(cx, "boards");
+    q.run("board.note", json!({ "text": "On the first" }));
+    q.run("board.new", json!({ "name": "Thesis" }));
+    assert!(card_texts(&mut q).is_empty());
+    q.run("board.note", json!({ "text": "On the second" }));
+    q.run("board.show", json!({ "id": 1 }));
+    assert_eq!(card_texts(&mut q), ["On the first"]);
+    // Undoing shows the board it happens on.
+    click(q.cx, "board-undo");
+    settle(q.cx);
+    assert!(card_texts(&mut q).is_empty());
+    let boards = q.run("board.boards", json!({}));
+    assert_eq!((&boards[1]["name"], &boards[1]["shown"]), (&json!("Thesis"), &json!(true)));
+    click(q.cx, "board-redo");
+    settle(q.cx);
+    assert_eq!(card_texts(&mut q), ["On the second"]);
+    q.cx.update(|_, _| ripplet::persist::flush());
+    let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
+    assert!(saved.contains("On the first") && saved.contains("Thesis"));
+}
+
+#[gpui::test]
+fn a_changed_file_never_leads_to_other_words(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-changed");
+    let doc = q.open("compare-old.pdf");
+    let at = |glyph| crate::selection::GlyphPos { page: 0, glyph };
+    crate::selection::set(doc, at(20), at(30));
+    settle(q.cx);
+    q.run("board.add", json!({}));
+    q.run("file.close", json!({}));
+    std::fs::copy(q.copy("compare-new.pdf"), q.dir.join("compare-old.pdf")).unwrap();
+    let went = q.run("board.go", json!({ "id": 1 }));
+    assert_eq!(went, json!({ "page": 1, "found": false }));
+    assert!(!crate::selection::has_selection(q.ws.doc().unwrap()));
+}
+
+// ---- Updates ---------------------------------------------------------------
+
+#[gpui::test]
+fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "update");
+    let doc = q.open("compare-old.pdf");
+    let path = doc.path.get_untracked().unwrap();
+    assert!(!ripplet::testing::exists(q.cx, "update-badge"));
+    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n"));
+    settle(q.cx);
+    click(q.cx, "update-badge");
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "update-notes"));
+    // Tests run a copy built from source: that isn't replaced.
+    assert!(
+        ripplet::testing::exists(q.cx, "update-page") && !ripplet::testing::exists(q.cx, "update-install")
+    );
+    q.cx.update(|_, _| crate::update::pretend_installed());
+    settle(q.cx);
+    q.run("pages.rotate-right", json!({}));
+    click(q.cx, "update-restart");
+    settle(q.cx);
+    assert!(crate::safety::prompt_open(), "unsaved changes come first");
+    assert!(crate::safety::take_restart().is_none());
+    click(q.cx, "unsaved-cancel");
+    settle(q.cx);
+
+    // Skipped, it isn't mentioned again, but a later one is.
+    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    settle(q.cx);
+    click(q.cx, "update-badge");
+    settle(q.cx);
+    click(q.cx, "update-skip");
+    settle(q.cx);
+    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    settle(q.cx);
+    assert!(!ripplet::testing::exists(q.cx, "update-badge"));
+    q.cx.update(|_, _| crate::update::pretend_found("9.0.1", "- x"));
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "update-badge"));
+
+    // Not saving is an answer: the same files open again.
+    q.cx.update(|_, _| crate::update::pretend_installed());
+    settle(q.cx);
+    click(q.cx, "update-badge");
+    settle(q.cx);
+    click(q.cx, "update-restart");
+    settle(q.cx);
+    click(q.cx, "unsaved-discard");
+    settle(q.cx);
+    assert_eq!(crate::safety::take_restart(), Some(vec![path]));
+}
+
 // ---- Continue where you left off -------------------------------------------
 
 #[gpui::test]
@@ -998,4 +1417,49 @@ fn a_file_opens_where_it_was_left(cx: &mut TestAppContext) {
     q.cx.update(|_, _| crate::home::clear_recent()).unwrap();
     let doc = reopen(&mut q);
     assert_eq!((doc.current.get_untracked(), doc.scroll.get_untracked().1), (0, 0.));
+}
+
+/// Page pictures and text are cached by a document's `look`, so two states
+/// must never share one.
+#[gpui::test]
+fn no_two_states_of_a_document_share_an_identity(cx: &mut TestAppContext) {
+    let mut q = start(cx, "looks");
+    let doc = q.open("compare-old.pdf");
+    let bytes = || crate::doc::with_document(doc.id, |d| d.display.to_vec()).unwrap();
+    let mut seen = std::collections::HashMap::from([(doc.look.get_untracked(), bytes())]);
+    for i in 0..60 {
+        let edit = pdfcraft_engine::Edit::EditTextBlock {
+            page: 0,
+            block: 1,
+            text: format!("number {i}"),
+            style: Default::default(),
+        };
+        doc.apply(edit).unwrap();
+        let now = bytes();
+        let old = seen.insert(doc.look.get_untracked(), now.clone());
+        assert!(old.is_none_or(|old| old == now), "edit {i} has the identity of an earlier state");
+        if i % 3 == 2 {
+            doc.undo().unwrap();
+            let now = bytes();
+            let old = seen.insert(doc.look.get_untracked(), now.clone());
+            assert!(old.is_none_or(|old| old == now), "undoing {i} has the identity of another state");
+        }
+    }
+}
+
+/// Deleting the last pages while one is shown changes the pages and the page
+/// number together.
+#[gpui::test]
+fn a_change_to_a_document_is_seen_whole(cx: &mut TestAppContext) {
+    let mut q = start(cx, "whole-change");
+    let doc = q.open("field-guide.pdf");
+    let count = doc.page_count();
+    doc.current.set(count - 1);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _root = ripplet::Root::new(|| {
+        effect(move || log.borrow_mut().push((doc.current.get(), doc.pages.with(|p| p.len()))));
+    });
+    doc.apply(pdfcraft_engine::Edit::DeletePages { pages: (1..count).collect() }).unwrap();
+    assert_eq!(*seen.borrow(), [(count - 1, count), (0, 1)]);
 }

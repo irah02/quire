@@ -1090,6 +1090,12 @@ fn needs_document(id: &str) -> bool {
             | "recovery.list"
             | "recovery.restore"
             | "recovery.discard"
+            | "view.board"
+            | "help.shortcuts"
+            | "help.about"
+            | "help.whats-new"
+            | "help.check-updates"
+            | "help.auto-updates"
     )
 }
 

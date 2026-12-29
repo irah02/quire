@@ -20,6 +20,7 @@ mod annot;
 mod app_tests;
 mod attachments;
 mod bench;
+mod board;
 mod bookmarks;
 mod carry;
 mod carry_dialog;
@@ -69,6 +70,7 @@ mod snapshot;
 mod standards;
 mod text;
 mod toolstrip;
+mod update;
 mod view;
 mod viewer;
 mod wordcount;
@@ -173,9 +175,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         recovery::init();
         cx.on_app_quit(move |_| {
             files::take_back_all();
+            board::keep_note();
             // Saved state may already have been written: write it again.
             reading::note_all(ws);
             ripplet::persist::flush();
+            if let Some(files) = safety::take_restart() {
+                update::start_again(&files);
+            }
             async {}
         })
         .detach();
@@ -214,8 +220,10 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         scripts::init(ws);
         scripts::watch_active(ws);
         help::init();
+        update::init();
         find::bind_keys(cx);
         commands::register(ws, side);
+        board::init(cx);
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
         commands::open_paths(ws, files.iter().cloned());
@@ -239,6 +247,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 }
                 None => home::screen(ws).into_any_element(),
             };
+            let center = if read_mode { center } else { board::beside(ws, center) };
             let mut root = div()
                 .size_full()
                 .flex()
@@ -299,6 +308,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(measure::dialog())
                 .child(compare::dialogs())
                 .child(carry_dialog::dialog())
+                .child(board::overlay())
                 .child(ocr::dialogs())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())
@@ -306,6 +316,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(actions::dialogs())
                 .child(scripts::dialogs())
                 .child(help::dialogs())
+                .child(update::dialogs(ws))
                 .child(command_palette())
                 .child(pages::finish())
         }
@@ -376,6 +387,7 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
         .child(menubar::bar(ws))
         .child(centered)
         .child(div().flex_1())
+        .child(update::badge())
         .child(
             div()
                 .id("search")

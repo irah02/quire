@@ -66,6 +66,7 @@ pub fn paint_tick() {
 
 /// Clears any drag preview when another page tool is chosen.
 pub fn leave_tool() {
+    crate::board::forget_area();
     if let Some(ui) = try_ui() {
         untrack(|| ui.draft.set(None));
     }
@@ -136,6 +137,11 @@ fn take_draft(doc: Doc) -> Option<(usize, [f32; 4])> {
 /// clipboard as a PNG image.
 pub fn draft_finish_snapshot(doc: Doc) -> Result<Option<Value>, String> {
     let Some((page, rect)) = take_draft(doc) else { return Ok(None) };
+    if crate::board::wants_area() {
+        // One at a time: the pointer selects text again.
+        view::set_tool(Tool::Select);
+        return crate::board::add_area(doc, page, rect).map(Some);
+    }
     let value = copy_area(doc, page, rect, None, None)?;
     toast::success(format!(
         "Copied a {} × {} image to the clipboard",
@@ -295,7 +301,7 @@ pub fn copy_area(
     Ok(value)
 }
 
-fn parse_rect_args(args: &Args) -> Result<Option<[f32; 4]>, String> {
+pub fn parse_rect_args(args: &Args) -> Result<Option<[f32; 4]>, String> {
     let Some(value) = args.opt::<Value>("rect")? else { return Ok(None) };
     let items = value.as_array().ok_or_else(|| "rect must be [x0, y0, x1, y1] in page points".to_string())?;
     if items.len() != 4 {
@@ -311,7 +317,7 @@ fn parse_rect_args(args: &Args) -> Result<Option<[f32; 4]>, String> {
     Ok(Some([r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]))
 }
 
-fn page_from_args(doc: Doc, args: &Args) -> Result<usize, String> {
+pub fn page_from_args(doc: Doc, args: &Args) -> Result<usize, String> {
     let pages = doc.pages.get_untracked();
     if pages.is_empty() {
         return Err("The document has no pages".to_string());
@@ -339,6 +345,7 @@ pub fn register_commands(ws: Workspace) {
             .run_with(move |args| {
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
                 let Some(rect) = parse_rect_args(args)? else {
+                    crate::board::forget_area();
                     view::set_tool(Tool::Snapshot);
                     toast::info("Drag a rectangle around the area to copy");
                     let mut value = view::json(Some(doc));
@@ -405,6 +412,9 @@ pub fn toolbar(doc: Doc) -> impl IntoElement {
     let t = use_theme();
     let tool = view::tool();
     let (label, icon_kind) = match tool {
+        Tool::Snapshot if crate::board::wants_area() => {
+            ("Drag a rectangle around the area to put on the board", Icon::Crop)
+        }
         Tool::Snapshot => ("Drag a rectangle around the area to copy as an image", Icon::Crop),
         _ => ("Drag a rectangle to select its text (Alt-drag also works with Select)", Icon::MousePointer2),
     };

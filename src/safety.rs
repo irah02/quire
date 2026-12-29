@@ -26,6 +26,8 @@ enum Pending {
     Close(Vec<DocId>),
     /// Quit once no dirty documents remain.
     Quit,
+    /// The same, then start again with these files.
+    Restart(Vec<PathBuf>),
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +41,7 @@ struct Prompt {
 thread_local! {
     static PROMPT: RefCell<Option<Prompt>> = const { RefCell::new(None) };
     static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
+    static RESTART: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
 }
 
 /// Creates the prompt signals and keeps an app handle for quitting. Call
@@ -136,14 +139,33 @@ fn close_sequence(ws: Workspace, ids: Vec<DocId>) {
 
 /// Asks to quit, prompting for dirty documents first.
 pub fn request_quit(ws: Workspace) -> Result<Value, String> {
+    request_leaving(ws, Pending::Quit)
+}
+
+/// Asks to quit and start again, as after an update, with the same files.
+pub fn request_restart(ws: Workspace) -> Result<Value, String> {
+    let mut files = open_files(ws);
+    // The last one opened is the one shown.
+    if let Some(shown) = ws.doc().and_then(|d| d.path.get_untracked()) {
+        files.retain(|f| *f != shown);
+        files.push(shown);
+    }
+    request_leaving(ws, Pending::Restart(files))
+}
+
+fn open_files(ws: Workspace) -> Vec<PathBuf> {
+    ws.docs.get_untracked().iter().filter_map(|d| d.path.get_untracked()).collect()
+}
+
+fn request_leaving(ws: Workspace, how: Pending) -> Result<Value, String> {
     if !commit_all_typing(ws) {
         return Ok(json!({ "quitting": false }));
     }
     if let Some(doc) = next_dirty(ws) {
-        show_prompt(doc, Pending::Quit);
+        show_prompt(doc, how);
         return Ok(json!({ "prompted": true }));
     }
-    quit_app();
+    leave(ws, how);
     Ok(json!({ "quitting": true }))
 }
 
@@ -160,12 +182,30 @@ pub fn allow_window_close(ws: Workspace) -> bool {
     true
 }
 
-fn continue_quit(ws: Workspace) {
+fn continue_quit(ws: Workspace, how: Pending) {
     if let Some(doc) = next_dirty(ws) {
-        show_prompt(doc, Pending::Quit);
+        show_prompt(doc, how);
     } else {
-        quit_app();
+        leave(ws, how);
     }
+}
+
+fn leave(ws: Workspace, how: Pending) {
+    if let Pending::Restart(mut files) = how {
+        // A new document may have been saved just now.
+        for file in open_files(ws) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        RESTART.with(|r| *r.borrow_mut() = Some(files));
+    }
+    quit_app();
+}
+
+/// The files to start again with, if quitting is to be followed by that.
+pub fn take_restart() -> Option<Vec<PathBuf>> {
+    RESTART.with(|r| r.borrow_mut().take())
 }
 
 fn quit_app() {
@@ -232,7 +272,7 @@ fn after_saved(ws: Workspace, id: DocId) {
             }
             close_sequence(ws, rest);
         }
-        Some(Pending::Quit) => continue_quit(ws),
+        Some(how) => continue_quit(ws, how),
         None => {}
     }
 }
@@ -255,11 +295,11 @@ pub fn accept_discard(ws: Workspace) {
             }
             close_sequence(ws, rest);
         }
-        Some(Pending::Quit) => {
+        Some(how) => {
             if find_doc(ws, doc.id).is_some() {
                 ws.close(doc.id);
             }
-            continue_quit(ws);
+            continue_quit(ws, how);
         }
         None => {}
     }
@@ -279,7 +319,7 @@ pub fn dialog(ws: Workspace) -> AnyElement {
 fn prompt_body(ws: Workspace, prompt: Prompt) -> impl IntoElement {
     let t = use_theme();
     let name = prompt.name.get();
-    let quitting = matches!(prompt.pending.get(), Some(Pending::Quit));
+    let quitting = matches!(prompt.pending.get(), Some(Pending::Quit | Pending::Restart(_)));
     let detail = if quitting {
         "Your changes will be lost if you quit without saving."
     } else {

@@ -176,6 +176,7 @@ fn text_bar() -> Div {
                 "selection.comment",
             ))
             .child(action("quick-copy", Icon::Copy, "Copy", "edit.copy"))
+            .child(action("quick-board", Icon::StickyNote, "Add to research board", "board.add"))
             .child(action("quick-redact", Icon::EyeOff, "Mark for redaction", "redact.mark-selection"))
             .child(action("quick-search", Icon::Search, "Find in document", "find.selection")),
     )

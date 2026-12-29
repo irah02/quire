@@ -173,6 +173,20 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Sep,
                 Cmd("view.sidebar"),
                 Submenu(
+                    "Research Board",
+                    &[
+                        Cmd("view.board"),
+                        Sep,
+                        Cmd("board.add"),
+                        Cmd("board.add-area"),
+                        Cmd("board.note"),
+                        Sep,
+                        Cmd("board.tidy"),
+                        Cmd("board.copy"),
+                        Cmd("board.new"),
+                    ],
+                ),
+                Submenu(
                     "Panels",
                     &[
                         Cmd("view.thumbnails"),
@@ -393,7 +407,18 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                 Cmd("pages.delete"),
             ],
         ),
-        ("Help", vec![Cmd("help.shortcuts"), Sep, Cmd("help.about")]),
+        (
+            "Help",
+            vec![
+                Cmd("help.shortcuts"),
+                Cmd("help.whats-new"),
+                Sep,
+                Cmd("help.check-updates"),
+                Cmd("help.auto-updates"),
+                Sep,
+                Cmd("help.about"),
+            ],
+        ),
     ]
 }
 

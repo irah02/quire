@@ -14,6 +14,7 @@ window show.
 - **The home screen shows the first page of your recent files.** The pictures stay on your computer,
   files with a password never get one, and Clear deletes them.
 - The light and dark themes, panels, tool bars and dialogs are redrawn to match.
+- In a narrow window the research board is below the page instead of squeezing it.
 - Submenus open beside their item instead of over the menu, and a click no longer closes them.
 
 ### Privacy

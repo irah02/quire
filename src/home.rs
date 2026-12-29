@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ripplet::command::{self, Args, CommandInfo, CommandResult};
 use ripplet::dialogs::{self, OpenDialog};
-use ripplet::gpui::{FontWeight, Role, Stateful, img};
+use ripplet::gpui::{FontWeight, Role, Stateful, canvas, img};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ struct State {
     /// Folders pinned to the home screen, as absolute paths.
     pinned: Signal<Vec<String>>,
     catalogue_open: Signal<bool>,
+    /// The width of the home screen, once it is drawn.
+    room: Signal<f32>,
     query: Signal<String>,
     ask_open: Signal<bool>,
     ask_label: Signal<String>,
@@ -78,6 +80,7 @@ pub fn init() {
         recent,
         pinned,
         catalogue_open: signal(false),
+        room: signal(0.),
         query: signal(String::new()),
         ask_open: signal(false),
         ask_label: signal(String::new()),
@@ -381,12 +384,26 @@ pub fn screen(ws: Workspace) -> Component {
     component(move || {
         move |_, _| {
             let t = use_theme();
+            let room = state().room;
             div()
                 .id("home-scroll")
                 .debug_selector(|| "home".into())
                 .size_full()
                 .overflow_y_scroll()
                 .text_color(t.text)
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            let width = f32::from(bounds.size.width);
+                            if room.get_untracked() != width {
+                                room.set(width);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .child(
                     div()
                         .w_full()
@@ -419,14 +436,19 @@ pub fn logo() -> std::sync::Arc<ripplet::gpui::Image> {
     LOGO.clone()
 }
 
+/// Room for the fan beside the title and its buttons.
+const WITH_FAN: f32 = 780.;
+
 /// What to do first, beside a fan of the pages read last.
 fn hero() -> impl IntoElement {
     let t = use_theme();
+    let width = content_width();
+    let title = if width < 420. { 40. } else { 56. };
     div()
         .flex()
         .items_center()
         .gap_8()
-        .min_h(px(250.))
+        .when(width >= WITH_FAN, |d| d.min_h(px(250.)))
         .child(
             div()
                 .flex_1()
@@ -434,7 +456,13 @@ fn hero() -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(div().text_size(t.scaled(56.)).line_height(t.scaled(62.)).child("Open a PDF"))
+                .child(
+                    div()
+                        .debug_selector(|| "home-title".into())
+                        .text_size(t.scaled(title))
+                        .line_height(t.scaled(title + 6.))
+                        .child("Open a PDF"),
+                )
                 .child(
                     div()
                         .text_size(t.scaled(17.))
@@ -469,7 +497,7 @@ fn hero() -> impl IntoElement {
                         ),
                 ),
         )
-        .when(window_size().0 >= 760., |d| d.child(fan()))
+        .when(width >= WITH_FAN, |d| d.child(fan()))
 }
 
 /// The newest recent files as a fan of pages; Quire's icon before there are any.
@@ -657,9 +685,14 @@ fn pinned_row(path: String, index: usize) -> impl IntoElement {
         )
 }
 
-/// How wide the home screen's content is.
+/// How wide the home screen's content is. The board can take some of the
+/// window, so this is measured; the window's width is the first guess.
 fn content_width() -> f32 {
-    window_size().0.min(1304.) - 64.
+    let room = match state().room.get() {
+        0. => window_size().0,
+        room => room,
+    };
+    room.min(1304.) - 64.
 }
 
 fn recent_section() -> impl IntoElement {
@@ -672,7 +705,8 @@ fn recent_section() -> impl IntoElement {
         .tooltip(tooltip("Clear the recent files and their pictures"))
         .on_click(|_, _, _| command::trigger("file.clear-recent", Args::new()))
         .into_any_element();
-    let columns = (content_width() / 196.).floor().clamp(2., 6.) as u16;
+    let columns =
+        (content_width() / 196.).floor().clamp(if content_width() < 300. { 1. } else { 2. }, 6.) as u16;
     div()
         .id("home-recent")
         .debug_selector(|| "home-recent".into())
@@ -826,7 +860,11 @@ const EVERYDAY: &[ToolCard] = &[
 
 fn everyday_section(ws: Workspace) -> impl IntoElement {
     let all = command::commands();
-    let columns = if content_width() >= 960. { 4 } else { 2 };
+    let columns = match content_width() {
+        960.0.. => 4,
+        440.0.. => 2,
+        _ => 1,
+    };
     div()
         .id("home-everyday")
         .debug_selector(|| "home-everyday".into())
@@ -1026,8 +1064,10 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
         4
     } else if room >= 700. {
         3
-    } else {
+    } else if room >= 440. {
         2
+    } else {
+        1
     };
     let mut shown = 0usize;
     for (group, tools) in TOOL_GROUPS {

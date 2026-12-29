@@ -189,6 +189,8 @@ struct Board {
     current: Signal<u64>,
     open: Signal<bool>,
     width: Signal<f32>,
+    /// Its height where it is below the page.
+    height: Signal<f32>,
     view: Viewport,
     history: UndoHistory,
     selected: Signal<Vec<u64>>,
@@ -253,6 +255,7 @@ pub fn init(cx: &mut gpui::App) {
         current: persisted("board_current", 1u64),
         open: persisted("board_open", false),
         width: persisted("board_width", 420f32),
+        height: persisted("board_height", 340f32),
         view: Viewport::new(SPACE, SPACE).zoom_limits(0.1, 4.),
         history,
         selected: signal(Vec::new()),
@@ -1465,13 +1468,28 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
         )
 }
 
-/// `main` with the board beside it, if that is open.
+/// In windows narrower than this the board is below the page: beside it,
+/// neither would have room.
+const BESIDE: f32 = 1000.;
+
+/// `main` with the board beside or below it, if that is open.
 pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
     let Some(b) = board().filter(|b| b.open.get()) else {
         FOCUSED.set(false);
         return main;
     };
     let card = div().size_full().pt(px(2.)).pb(px(12.)).pr(px(12.)).child(pane(ws, b));
+    let (width, height) = ripplet::window_size();
+    if width < BESIDE && height > width * 0.75 {
+        return split("board-below", b.height, div().size_full().child(main), card.pl(px(12.)))
+            .vertical()
+            .quiet()
+            .size_second()
+            .min(180.)
+            .max((height - 360.).max(180.))
+            .reset_to(340.)
+            .into_any_element();
+    }
     split("board-split", b.width, div().size_full().child(main), card)
         .quiet()
         .size_second()

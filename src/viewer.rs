@@ -96,7 +96,7 @@ pub struct Layout {
 
 /// What the dock takes of a view this high; nothing of a very low one.
 fn dock_room(shown: bool, width: f32, height: f32) -> f32 {
-    let room = crate::toolstrip::dock_room(width);
+    let room = crate::toolstrip::dock_room(width, height);
     if shown && height > 4. * room { room } else { 0. }
 }
 
@@ -1724,7 +1724,7 @@ fn render(
                         .with(|o| *o.borrow_mut() = (f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                     if viewport.get_untracked() != size {
                         viewport.set(size);
-                        crate::toolstrip::set_room(size.0);
+                        crate::toolstrip::set_room(size.0, size.1);
                     }
                     // The page cursor applies only where the pages are the
                     // topmost thing: the dock and popups over them keep
@@ -2341,7 +2341,7 @@ mod tests {
     #[test]
     fn the_last_page_ends_above_the_dock() {
         let pages = vec![page(300., 400.); 3];
-        let dock = crate::toolstrip::dock_room(VIEW.0);
+        let dock = crate::toolstrip::dock_room(VIEW.0, VIEW.1);
         for mode in [ViewMode::Continuous, ViewMode::SinglePage, ViewMode::TwoUp] {
             for two_up_continuous in [false, true] {
                 let view = ViewLayout { tool_strip: true, mode, two_up_continuous, ..ViewLayout::default() };

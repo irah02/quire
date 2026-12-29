@@ -19,9 +19,21 @@ use crate::viewer;
 /// Room kept free below the last page, so the dock never covers its end.
 pub const DOCK_ROOM: f32 = 60.;
 
-/// The room to keep free below the last page in a view `width` wide.
-pub fn dock_room(width: f32) -> f32 {
-    if width < ONE_ROW { DOCK_ROOM + 54. } else { DOCK_ROOM }
+/// The room to keep free below the last page in a view of this size.
+pub fn dock_room(width: f32, height: f32) -> f32 {
+    if two_rows(width, height) { DOCK_ROOM + 54. } else { DOCK_ROOM }
+}
+
+/// Whether the pills stand below the dock, for want of width.
+fn two_rows(width: f32, height: f32) -> bool {
+    width > 0. && width < ONE_ROW && !slim(width, height)
+}
+
+/// Whether the view is so low that two rows would hide much of the page (the
+/// board is below it, say): one row then, without undo, redo and the pills'
+/// buttons.
+fn slim(width: f32, height: f32) -> bool {
+    (SLIM..ONE_ROW).contains(&width) && height < LOW
 }
 
 /// The tools in the dock: element id, icon, name, tooltip, tool, command.
@@ -41,6 +53,10 @@ const ONE_NAME: f32 = 760.;
 const PILL_BUTTONS: f32 = 680.;
 /// Narrower than this, the pills stand below the dock.
 const ONE_ROW: f32 = 560.;
+/// The least width for one row of only the tools and the numbers, and the
+/// height below which it is used.
+const SLIM: f32 = 440.;
+const LOW: f32 = 520.;
 
 const TICK: Duration = Duration::from_millis(16);
 /// Ticks without scrolling before the controls come back.
@@ -56,8 +72,19 @@ struct State {
     /// 1 when the controls are in place, 0 when they are out of sight.
     shown: Signal<f32>,
     hovered: Signal<bool>,
-    /// The page view's width.
+    /// The page view's width and height.
     room: Signal<f32>,
+    height: Signal<f32>,
+}
+
+impl State {
+    fn two_rows(&self) -> bool {
+        two_rows(self.room.get(), self.height.get())
+    }
+
+    fn slim(&self) -> bool {
+        slim(self.room.get(), self.height.get())
+    }
 }
 
 thread_local! {
@@ -70,7 +97,12 @@ thread_local! {
 
 /// Creates the dock's state. Call once in the app's setup.
 pub fn init() {
-    STATE.set(Some(State { shown: signal(1.), hovered: signal(false), room: signal(0.) }));
+    STATE.set(Some(State {
+        shown: signal(1.),
+        hovered: signal(false),
+        room: signal(0.),
+        height: signal(0.),
+    }));
     LEFT.set(0);
     SLIDING.set(false);
 }
@@ -80,10 +112,11 @@ pub fn shown() -> f32 {
     STATE.get().unwrap().shown.get_untracked()
 }
 
-/// The page view is `width` wide now.
-pub fn set_room(width: f32) {
+/// The page view has this size now.
+pub fn set_room(width: f32, height: f32) {
     if let Some(s) = STATE.get() {
         s.room.set(width);
+        s.height.set(height);
     }
 }
 
@@ -116,8 +149,7 @@ pub fn hush() {
 /// `relative`). Only they take the pointer; the page around them stays usable.
 pub fn overlay(doc: Doc) -> impl IntoElement {
     let key = doc.id.0 as usize;
-    let room = STATE.get().map_or(f32::MAX, |s| s.room.get());
-    if room > 0. && room < ONE_ROW {
+    if STATE.get().is_some_and(|s| s.two_rows()) {
         return div()
             .absolute()
             .left_0()
@@ -154,7 +186,7 @@ pub fn overlay(doc: Doc) -> impl IntoElement {
 /// A floating rounded bar.
 fn bar(t: &Theme, id: &'static str, state: State) -> Stateful<Div> {
     let away = 1. - state.shown.get();
-    let distance = if state.room.get() < ONE_ROW { AWAY_TWO_ROWS } else { AWAY };
+    let distance = if state.two_rows() { AWAY_TWO_ROWS } else { AWAY };
     div()
         // Slow near its place, fast near the edge.
         .relative()
@@ -226,6 +258,9 @@ fn dock() -> Component {
                     button.text_color(t.text).hover(move |s| s.bg(t.border.opacity(0.6)))
                 });
             }
+            if state.slim() {
+                return dock;
+            }
             // Undo and redo, apart from the tools.
             dock = dock.child(divider(&t));
             for (id, ic, tip, cmd) in [
@@ -249,7 +284,7 @@ fn dock() -> Component {
 
 /// Whether there is room for a pill's buttons beside its number.
 fn pill_buttons(state: State) -> bool {
-    !(ONE_ROW..PILL_BUTTONS).contains(&state.room.get())
+    !state.slim() && !(ONE_ROW..PILL_BUTTONS).contains(&state.room.get())
 }
 
 /// Where you are: previous page, "2 of 6" (click to go to a page), next page.
@@ -294,7 +329,9 @@ fn page_pill(doc: Doc) -> Component {
                         .tooltip(tooltip(format!("Go to page… · {size}")))
                         .on_click(|_, _, _| command::trigger("go.page", Args::new()))
                         .child(shown)
-                        .child(div().text_color(t.muted).child(place)),
+                        .when(!state.slim() || pages.len() < 100, |d| {
+                            d.child(div().flex_none().text_color(t.muted).child(place))
+                        }),
                 )
                 .children(
                     buttons.then(|| tool("status-next", Icon::ChevronDown, "Next page", "go.next-page")),

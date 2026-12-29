@@ -1560,6 +1560,33 @@ fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppConte
     assert_eq!(q.cx.debug_bounds("tool-strip").unwrap(), place);
 }
 
+/// The page and the home screen keep room to be used, whatever else is open.
+#[gpui::test]
+fn the_board_never_squeezes_the_page_or_the_home_screen(cx: &mut TestAppContext) {
+    let mut q = start(cx, "squeezed");
+    q.run("view.board", json!({}));
+    for (width, height) in [(1500., 900.), (1100., 700.), (760., 808.), (620., 900.), (900., 600.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        settle(q.cx);
+        settle(q.cx);
+        let title = q.cx.debug_bounds("home-title").unwrap();
+        assert!(title.size.height < px(75.), "{width}: the title is on one line: {title:?}");
+        let board = q.cx.debug_bounds("board").unwrap();
+        assert!(board.size.width >= px(280.) && board.size.height >= px(160.), "{width}: {board:?}");
+    }
+    q.open("field-guide.pdf");
+    for (width, height) in [(1500., 900.), (1100., 700.), (760., 808.), (620., 900.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        settle(q.cx);
+        settle(q.cx);
+        let page = q.cx.debug_bounds("page-view").unwrap().size;
+        assert!(page.width >= px(280.) && page.height >= px(300.), "{width}: {page:?}");
+        let [left, dock, right] =
+            ["page-pill", "tool-strip", "zoom-pill"].map(|id| q.cx.debug_bounds(id).unwrap());
+        assert!(!left.intersects(&dock) && !dock.intersects(&right), "{width}: {left:?} {dock:?} {right:?}");
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn a_submenu_opens_beside_its_item_and_waits_for_the_pointer(cx: &mut TestAppContext) {

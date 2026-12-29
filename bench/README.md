@@ -17,21 +17,19 @@ stderr; see `src/bench.rs`.
 
 ## Against other readers
 
-`startup.py` and `scroll.py` drive any reader from outside, so the same
-input reaches each app. They need Linux with Hyprland (window placement),
-`grim` (screen samples) and `ydotool` (input). Each run uses a throwaway
-profile; nothing of yours is read or written.
+`compare.py` drives any reader from outside, so the same input reaches each
+app. It runs them on a hidden screen, one at a time, in windows of the same
+size and with throwaway profiles: your mouse, screen and files stay yours.
+It needs Linux with `gamescope`, and Python with `python-xlib` and Pillow.
 
 ```sh
-python3 bench/startup.py quire    big.pdf quire
-python3 bench/startup.py pdfcraft big.pdf pdfcraft
-KEYS=1 NOTCHES=30 GAP=0.2 python3 bench/scroll.py quire    big.pdf quire
-KEYS=1 NOTCHES=30 GAP=0.2 python3 bench/scroll.py pdfcraft big.pdf pdfcraft
+ONLY=open python3 bench/compare.py big.pdf 24 quire:End=quire pdfcraft=pdfcraft okular=okular
+ONLY=rest python3 bench/compare.py big.pdf 5 quire:End=quire pdfcraft=pdfcraft okular=okular
 ```
 
-`startup.py` counts from launching the process until a page with text is on
-screen, so it includes loading the program and the window appearing, which
-`QUIRE_STARTUP_BENCH` does not. Use Page Down (`KEYS=1`) to compare
-scrolling: readers move different distances per wheel notch, and some speed
-up when notches come quickly, so wheel input doesn't cover the same pages.
-Check where each app ended up in the screenshot `scroll.py` leaves.
+`quire:End` names the key that goes to the last page, where that isn't
+Ctrl+End. What each number means is at the top of the script. Launch time
+counts from starting the process, so it includes loading the program and the
+window appearing, which `QUIRE_STARTUP_BENCH` does not. Readers move different
+distances per Page Down; the pictures in `$BENCH_OUT` show where each ended up.
+Look at them before trusting the numbers.

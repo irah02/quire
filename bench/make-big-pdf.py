@@ -17,6 +17,9 @@ for ch in range(1, 622):
     for _ in range(24):
         words = [rng.choice(WORDS) for _ in range(rng.randint(40, 80))]
         parts.append("<p>" + " ".join(words).capitalize() + ".</p>")
+# A few more, so that the last page is full of text too.
+for _ in range(6):
+    parts.append("<p>" + " ".join(rng.choice(WORDS) for _ in range(60)).capitalize() + ".</p>")
 parts.append("</body></html>")
 with tempfile.TemporaryDirectory() as tmp:
     html = os.path.join(tmp, "big.html")

@@ -389,9 +389,6 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                                         edge,
                                         false,
                                     );
-                                    if is_selected {
-                                        window.paint_quad(fill(bounds, accent.opacity(0.14)));
-                                    }
                                     if is_current {
                                         // A ring just outside the page.
                                         let ring = bounds.extend(ripplet::gpui::Edges::all(px(4.)));

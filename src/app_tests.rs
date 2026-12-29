@@ -1701,10 +1701,10 @@ fn menus_fold_into_one_button_in_a_narrow_window(cx: &mut TestAppContext) {
 fn the_accent_colour_applies_at_once_and_is_remembered(cx: &mut TestAppContext) {
     let mut q = start(cx, "accent");
     let accent = |q: &mut Quire| q.cx.update(|_, _| crate::view::state().accent.get_untracked());
-    let red = accent(&mut q);
-    q.run("view.accent.blue", json!({}));
-    let blue = accent(&mut q);
-    assert_ne!(red, blue);
+    let first = accent(&mut q);
+    q.run("view.accent.teal", json!({}));
+    let teal = accent(&mut q);
+    assert_ne!(first, teal);
     q.cx.executor().advance_clock(std::time::Duration::from_secs(3));
     settle(q.cx);
     let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();

@@ -6750,7 +6750,6 @@ name = "quire"
 version = "0.4.0"
 dependencies = [
  "craft-atomic",
- "ed25519-dalek",
  "embed-resource",
  "gpui",
  "gpui_platform",
@@ -6761,12 +6760,9 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-render",
  "ripplet",
- "rustls",
+ "ripplet-update",
  "serde",
  "serde_json",
- "sha2 0.11.3",
- "ureq",
- "zip",
 ]
 
 [[package]]
@@ -7235,9 +7231,7 @@ dependencies = [
 
 [[package]]
 name = "ripplet"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35f6ad4048e83863afb3a8e06e2dc70d40537d32ad05a6ea912d665949e67001"
+version = "2.3.0"
 dependencies = [
  "futures",
  "gpui",
@@ -7253,9 +7247,7 @@ dependencies = [
 
 [[package]]
 name = "ripplet-macros"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68701c1532e015d538b7924901705b0e8dfbd59f0ceffac2b0dd909dd64ecb2a"
+version = "2.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7264,9 +7256,21 @@ dependencies = [
 
 [[package]]
 name = "ripplet-reactive"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07803d798836988bff81ecf6748a29d59f6ebd05d77630e86f0e1d9fe0260ab7"
+version = "2.3.0"
+
+[[package]]
+name = "ripplet-update"
+version = "2.3.0"
+dependencies = [
+ "ed25519-dalek",
+ "ripplet",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "ureq",
+ "zip",
+]
 
 [[package]]
 name = "roxmltree"
@@ -8350,7 +8354,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.47.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]

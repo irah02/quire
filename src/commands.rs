@@ -1754,7 +1754,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::actions::register_commands(ws);
     crate::scripts::register_commands(ws);
     crate::help::register_commands();
-    crate::update::register_commands();
+    crate::update::updater().register_commands();
     crate::wordcount::register_commands(ws);
     crate::pageops::register_commands(ws);
     crate::bookmarks::register_commands(ws, side);

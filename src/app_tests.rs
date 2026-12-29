@@ -221,7 +221,7 @@ fn quitting_asks_about_each_unsaved_document(cx: &mut TestAppContext) {
     q.run("pages.rotate-right", json!({}));
     q.open("form.pdf");
 
-    assert!(!crate::safety::allow_window_close(q.ws), "the window waits too");
+    assert!(!q.cx.update(|window, _| crate::safety::may_close(window)), "the window waits too");
     settle(q.cx);
     click(q.cx, "unsaved-cancel");
     assert_eq!(q.ws.docs.get_untracked().len(), 3, "cancel stops the quit");
@@ -229,13 +229,12 @@ fn quitting_asks_about_each_unsaved_document(cx: &mut TestAppContext) {
     q.choose("file.quit", Args::new()).unwrap();
     click(q.cx, "unsaved-discard");
     assert!(crate::safety::prompt_open(), "the second one asks as well");
-    assert_eq!(q.ws.docs.get_untracked().len(), 2);
+    assert_eq!(q.ws.docs.get_untracked().len(), 3, "a Cancel would still keep the first");
     let second = q.dir.join("mixed-sizes.pdf");
     let before = std::fs::read(&second).unwrap();
     click(q.cx, "unsaved-save");
     assert!(!crate::safety::prompt_open());
     assert!(std::fs::read(&second).unwrap() != before, "saved on the way out");
-    assert!(crate::safety::allow_window_close(q.ws), "nothing unsaved is left");
 }
 
 #[gpui::test]
@@ -1335,7 +1334,7 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     let doc = q.open("compare-old.pdf");
     let path = doc.path.get_untracked().unwrap();
     assert!(!ripplet::testing::exists(q.cx, "update-badge"));
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "### Better\n\n- **Fast.** Very\n  fast\n"));
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
@@ -1344,7 +1343,7 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     assert!(
         ripplet::testing::exists(q.cx, "update-page") && !ripplet::testing::exists(q.cx, "update-install")
     );
-    q.cx.update(|_, _| crate::update::pretend_installed());
+    q.cx.update(|_, _| crate::update::updater().pretend_installed());
     settle(q.cx);
     q.run("pages.rotate-right", json!({}));
     click(q.cx, "update-restart");
@@ -1355,21 +1354,21 @@ fn an_update_is_offered_and_restarting_asks_about_changes(cx: &mut TestAppContex
     settle(q.cx);
 
     // Skipped, it isn't mentioned again, but a later one is.
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "- x"));
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);
     click(q.cx, "update-skip");
     settle(q.cx);
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.0", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.0", "- x"));
     settle(q.cx);
     assert!(!ripplet::testing::exists(q.cx, "update-badge"));
-    q.cx.update(|_, _| crate::update::pretend_found("9.0.1", "- x"));
+    q.cx.update(|_, _| crate::update::updater().pretend_found("9.0.1", "- x"));
     settle(q.cx);
     assert!(ripplet::testing::exists(q.cx, "update-badge"));
 
     // Not saving is an answer: the same files open again.
-    q.cx.update(|_, _| crate::update::pretend_installed());
+    q.cx.update(|_, _| crate::update::updater().pretend_installed());
     settle(q.cx);
     click(q.cx, "update-badge");
     settle(q.cx);

@@ -96,6 +96,7 @@ fn main() {
         .size(1320., 900.)
         .theme(Theme::studio())
         .automation(true)
+        .remember_window()
         .run(move || {
             let files = files.clone();
             component(move || {
@@ -179,16 +180,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             // Saved state may already have been written: write it again.
             reading::note_all(ws);
             ripplet::persist::flush();
-            if let Some(files) = safety::take_restart() {
-                update::start_again(&files);
-            }
             async {}
         })
         .detach();
         if !cfg!(test) {
             std::thread::spawn(|| files::take_back_old(&std::env::temp_dir()));
         }
-        safety::init(cx);
+        safety::init(ws);
         properties::init();
         properties::watch_active(ws);
         annot::init();
@@ -220,7 +218,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         scripts::init(ws);
         scripts::watch_active(ws);
         help::init();
-        update::init();
+        update::init(ws, cx);
         find::bind_keys(cx);
         commands::register(ws, side);
         board::init(cx);
@@ -230,7 +228,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         reading::keep_layout(false);
         menubar::install(cx, ws);
         recovery::start_autosave(ws);
-        window.on_window_should_close(cx, move |_, _| safety::allow_window_close(ws));
+        safety::watch(window, cx);
         move |_, _| {
             bench::root_render();
             let t = use_theme();
@@ -285,7 +283,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(view::dialogs())
                 .child(files::dialog(ws))
                 .child(recovery::dialog())
-                .child(safety::dialog(ws))
+                .child(safety::unsaved().dialog())
                 .child(properties::dialog())
                 .child(forms_author::dialogs(ws))
                 .child(annot::dialog())
@@ -316,7 +314,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(actions::dialogs())
                 .child(scripts::dialogs())
                 .child(help::dialogs())
-                .child(update::dialogs(ws))
+                .child(update::updater().dialogs())
                 .child(command_palette())
                 .child(pages::finish())
         }
@@ -387,7 +385,7 @@ fn title_bar(ws: Workspace) -> impl IntoElement {
         .child(menubar::bar(ws))
         .child(centered)
         .child(div().flex_1())
-        .child(update::badge())
+        .child(update::updater().badge())
         .child(
             div()
                 .id("search")

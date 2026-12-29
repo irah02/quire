@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quire: a fast PDF reader and workbench</title>
+<meta name="description" content="Quire is a free, open-source PDF app for Windows, macOS and Linux. Read, highlight, sign, edit, organize and compare PDFs on your own computer.">
+<meta property="og:title" content="Quire: a fast PDF reader and workbench">
+<meta property="og:description" content="Read, mark up, sign, edit and organize PDFs on your own computer. Free and open source.">
+<meta property="og:image" content="https://irah02.github.io/quire/highlight.webp">
+<meta property="og:url" content="https://irah02.github.io/quire/">
+<link rel="icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#1d0916);--soft:light-dark(#fff0ea,#2b0e21);--ink:light-dark(#2c0a20,#ffeef0);
+--dim:light-dark(#6f4a5e,#d9b3c2);--line:light-dark(#f2cfc6,#58274a);--rose:light-dark(#c01f55,#ff8d9c)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1,h2{font-weight:700;letter-spacing:-.03em;line-height:1.06;text-wrap:balance}
+h1{font-size:clamp(38px,5.2vw,64px)}h2{font-size:clamp(29px,3.4vw,44px)}h3{font-size:19px;font-weight:600;line-height:1.3}
+a{color:var(--rose);text-underline-offset:3px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+img{display:block;max-width:100%;height:auto}
+:focus-visible{outline:3px solid #ffb49a;outline-offset:3px;border-radius:6px}
+.band{padding:clamp(56px,8vw,108px) max(5vw,16px,calc(50vw - 600px))}
+.soft{background:var(--soft)}
+.lead{color:var(--dim);max-width:60ch;margin-top:16px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:12px;font-weight:600;font-size:16px;text-decoration:none;border:1.5px solid #ffffff8c;color:#fff}
+.btn:hover{background:#ffffff24}.solid{background:#fff;border-color:#fff;color:#8c1c58}.solid:hover{background:#ffe9e2}
+
+.hero{color:#fff;background:linear-gradient(135deg,#e8553a,#cf2a58 42%,#7c1d5e);overflow:hidden;padding-bottom:0}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 26px;min-height:72px;padding-inline:max(5vw,16px,calc(50vw - 600px))}
+nav a{color:#fff;text-decoration:none;font-weight:500;font-size:16px;padding:10px 0}nav a:hover{text-decoration:underline}
+nav .logo{display:flex;align-items:center;gap:10px;margin-right:auto;font-weight:700;font-size:21px}
+.words{padding:clamp(28px,4.5vw,60px) max(5vw,16px,calc(50vw - 600px)) clamp(36px,4.5vw,60px);display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:24px clamp(28px,5vw,72px);align-items:end}
+.words p{font-size:19px;line-height:1.5}.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.stack{position:relative;margin:0 max(5vw,16px,calc(50vw - 600px)) clamp(-120px,-8vw,-40px)}
+.stack::before,.stack::after{content:"";position:absolute;inset:0;background:#fff;border-radius:16px;transform-origin:50% 100%}
+.stack::before{opacity:.22;transform:rotate(-3.4deg)}.stack::after{opacity:.4;transform:rotate(-1.6deg)}
+.stack img{position:relative;z-index:1;width:100%;border-radius:14px;box-shadow:0 24px 60px #3d0a2666}
+
+.row{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:clamp(24px,4vw,64px);align-items:center}
+.row.flip{grid-template-columns:minmax(0,8fr) minmax(0,4fr)}
+.row img{border-radius:14px;border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:34px clamp(24px,3vw,44px);margin-top:44px}
+.grid div{border-top:2px solid var(--rose);padding-top:14px}.grid p{color:var(--dim);font-size:16px;margin-top:6px}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin:40px 0 22px}
+.nums strong{display:block;font-size:clamp(38px,5vw,62px);letter-spacing:-.03em;line-height:1.1;color:var(--rose)}
+.small{font-size:15px;color:var(--dim);max-width:75ch}
+
+.get{background:linear-gradient(200deg,#b3205f,#5c1449);color:#fff}
+.get .lead{color:#ffe0dc}.get a:not(.btn){color:#fff}
+.os{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px clamp(24px,3vw,44px);margin-top:40px}
+.os>div{border-top:1px solid #ffffff59;padding-top:18px}.os h3{font-size:24px;margin-bottom:12px}
+.os p{font-size:16px;color:#ffe0dc;margin-top:14px}.os .mine{border-top:3px solid #fff;padding-top:16px}
+.get code{overflow-wrap:anywhere;color:#fff}
+footer{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:64px;padding-top:22px;border-top:1px solid #ffffff40;font-size:15px}
+footer span{margin-right:auto;color:#ffe0dc}
+@media(max-width:860px){.words,.row,.row.flip{grid-template-columns:minmax(0,1fr)}.row.flip img{order:2}.grid,.os{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){nav .opt{display:none}.grid,.nums,.os{grid-template-columns:minmax(0,1fr)}
+.stack{margin-right:-34vw}.stack::before,.stack::after{display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="hero">
+  <nav aria-label="Main">
+    <a class="logo" href="./"><img src="icon.svg" width="34" height="34" alt="">Quire</a>
+    <a class="opt" href="#tools">Tools</a>
+    <a class="opt" href="#speed">Speed</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/irah02/quire">GitHub</a>
+  </nav>
+  <div class="words">
+    <h1>Read, mark up and fix PDFs without the wait</h1>
+    <div>
+      <p>Quire is a free, open-source PDF app for Windows, macOS and Linux. It opens fast, stays sharp at any zoom, and works on your own computer.</p>
+      <div class="cta"><a class="btn solid" id="get" href="#download">Download Quire</a><a class="btn" href="https://github.com/irah02/quire">View the source</a></div>
+    </div>
+  </div>
+  <div class="stack"><img src="highlight.webp" width="1400" height="900" alt="Quire with a highlighted passage, and a bar of colours and comment tools beside it"></div>
+</header>
+
+<main>
+<section class="band" style="padding-top:clamp(72px,9vw,130px)">
+  <div class="row">
+    <div>
+      <h2>Collect what you read on a board</h2>
+      <p class="lead">Drag passages from any PDF onto the research board, add parts of pages as pictures, and write notes between them. Each card leads back to the page it came from.</p>
+    </div>
+    <img src="board.webp" width="1400" height="900" loading="lazy" alt="A PDF beside the research board, which holds two quotes, a picture cut from a page and a note">
+  </div>
+</section>
+
+<section class="band soft">
+  <div class="row flip">
+    <img src="organize.webp" width="1400" height="900" loading="lazy" alt="The page organizer showing six pages as thumbnails">
+    <div>
+      <h2>Put pages in order</h2>
+      <p class="lead">Drag pages around, rotate or delete them, and insert blank ones or pages from another PDF. Every step can be undone.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="tools">
+  <h2>The rest of the workbench</h2>
+  <div class="grid">
+    <div><h3>Comments</h3><p>Highlights, notes, shapes, ink and stamps, with replies. Got a new version of a document? Carry its comments over.</p></div>
+    <div><h3>Fill and sign</h3><p>Fill in forms, type on flat ones, and add a signature you drew or typed.</p></div>
+    <div><h3>Edit text</h3><p>Click a paragraph and change it where it stands.</p></div>
+    <div><h3>Scans</h3><p>Recognize the text in scanned pages, so you can search and copy it.</p></div>
+    <div><h3>Compare</h3><p>See what changed between two versions, word by word or as pictures.</p></div>
+    <div><h3>Protect and redact</h3><p>Set passwords and permissions, and remove what others shouldn’t see.</p></div>
+    <div><h3>Convert</h3><p>Export to Word, PowerPoint, HTML, text or images, and check or convert to PDF/A.</p></div>
+    <div><h3>Links that peek</h3><p>Rest on a link to see the page it leads to, before you go there.</p></div>
+    <div><h3>Everything by keyboard</h3><p>Press Ctrl+Shift+P and type what you want. Scripts can run the same commands.</p></div>
+  </div>
+</section>
+
+<section class="band soft" id="speed">
+  <h2>Long documents scroll like short ones</h2>
+  <div class="nums">
+    <div><strong>140 fps</strong>while scrolling or zooming, with no blank pages</div>
+    <div><strong>30 ms</strong>or so to show a page far away</div>
+    <div><strong>&lt; 1 ms</strong>of processor time for each frame</div>
+  </div>
+  <p class="small">Measured on Linux with a text PDF of about 1,280 pages, on a laptop with a 144 Hz screen. Yours will differ: <a href="https://github.com/irah02/quire/tree/main/bench">run the measurements yourself</a>, or see <a href="https://github.com/irah02/quire#performance">how it compares</a> with Okular and PdfCraft.</p>
+</section>
+
+<section class="band">
+  <h2>Your files stay with you</h2>
+  <p class="lead">There is no account and no upload. By itself, Quire goes online for one thing: once a day it looks for a new version. It asks before it installs one and checks its signature first. You can turn the check off in the Help menu.</p>
+</section>
+</main>
+
+<section class="band get" id="download">
+  <h2>Download Quire</h2>
+  <p class="lead">Free, under the MIT or Apache 2.0 license. <a href="https://github.com/irah02/quire/releases/latest">See what’s new in the latest version</a></p>
+  <div class="os">
+    <div id="windows"><h3>Windows</h3><a class="btn solid" href="https://github.com/irah02/quire/releases/latest/download/Quire-windows-x86_64.zip">Download for Windows</a><p>Unpack the zip and run <code>quire.exe</code>.</p></div>
+    <div id="macos"><h3>macOS</h3><a class="btn solid" href="https://github.com/irah02/quire/releases/latest/download/Quire-macos-apple-silicon.zip">Download for Apple Silicon</a><p>For M1 and later. Apple hasn’t notarized Quire, so macOS blocks it the first time. Move it to Applications, try to open it, then choose Open Anyway in System Settings, under Privacy &amp; Security.</p></div>
+    <div id="linux"><h3>Linux</h3><a class="btn solid" href="https://github.com/irah02/quire/releases/latest/download/Quire-linux-x86_64.AppImage">Download the AppImage</a><p>Allow it to run, then open it:<br><code>chmod +x Quire-linux-x86_64.AppImage</code></p></div>
+  </div>
+  <footer><span>Built with <a href="https://irah02.github.io/ripplet/">Ripplet</a> on the <a href="https://github.com/storytold/pdfcraft">PdfCraft</a> engine</span><a href="https://github.com/irah02/quire">Source</a><a href="https://github.com/irah02/quire/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/irah02/quire/issues">Report a problem</a></footer>
+</section>
+
+<script>
+{
+  // Points out the download for this computer. Phones keep the plain button.
+  const a = navigator.userAgent, phone = /Android|iPhone|iPad|Mobile/.test(a);
+  const os = phone ? '' : /Windows/.test(a) ? 'windows' : /Mac/.test(a) ? 'macos' : /Linux/.test(a) ? 'linux' : '';
+  if (os) {
+    const box = document.getElementById(os), name = box.querySelector('h3').textContent;
+    box.classList.add('mine');
+    document.getElementById('get').textContent = `Download for ${name}`;
+  }
+}
+</script>
+</body>
+</html>

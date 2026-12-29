@@ -1035,13 +1035,13 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("ui.dock.reset", "Reset side panels")
             .category("View")
-            .description("Reset the sidebar panel, width and thumbnail size to their defaults")
+            .description("Reset the sidebar panel and its width to their defaults")
             .run_with(move |_| {
                 side.reset();
                 Ok(json!({
                     "panel": sidebar::THUMBNAILS,
                     "width": side.width.get_untracked(),
-                    "thumbnail_percent": side.thumb_size.get_untracked(),
+                    "thumbnail_percent": side.picture_percent(),
                 }))
             }),
     );
@@ -1171,7 +1171,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     command::register(
         Command::new("view.thumbnail-size", "Thumbnail Size")
             .category("View")
-            .description("Set the sidebar thumbnail size, 50 to 150 percent")
+            .description("Set the size of the page pictures in the side panel, and its width with them")
             .param(
                 Param::json("percent", "Thumbnail size, 50 to 150 percent (omit to read the current size)")
                     .optional(),
@@ -1183,7 +1183,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 } else {
                     args.opt::<serde_json::Value>("size")?
                 };
-                let current = side.thumb_size.get_untracked().clamp(50., 150.);
+                let current = side.picture_percent();
                 let percent = match raw {
                     None => current,
                     Some(value) => {
@@ -1203,8 +1203,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         if !(50. ..=150.).contains(&number) {
                             return Err("Thumbnail size must be between 50 and 150 percent".to_string());
                         }
-                        side.thumb_size.set(number);
-                        number
+                        side.set_picture_percent(number);
+                        side.picture_percent()
                     }
                 };
                 Ok(json!({ "percent": percent, "scale": percent as f64 / 100.0 }))

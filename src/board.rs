@@ -1482,18 +1482,18 @@ pub fn is_open() -> bool {
     board().is_some_and(|b| b.open.get())
 }
 
-/// The board's width, while it is open beside the page.
-pub fn width_beside() -> Option<f32> {
-    board().filter(|b| b.open.get() && !is_below()).map(|b| b.width.get())
+/// Whether it is open beside the page, not below it.
+pub fn is_beside() -> bool {
+    is_open() && !is_below()
 }
 
-/// The signal holding that width.
+/// Its width there.
 pub fn width() -> Option<Signal<f32>> {
     board().map(|b| b.width)
 }
 
 /// `main` with the board beside or below it, if that is open.
-pub fn beside(ws: Workspace, side: crate::sidebar::Sidebar, main: AnyElement) -> AnyElement {
+pub fn beside(ws: Workspace, main: AnyElement) -> AnyElement {
     let Some(b) = board().filter(|b| b.open.get()) else {
         FOCUSED.set(false);
         return main;
@@ -1514,7 +1514,7 @@ pub fn beside(ws: Workspace, side: crate::sidebar::Sidebar, main: AnyElement) ->
         .quiet()
         .size_second()
         .min(crate::panes::BOARD.0)
-        .max(crate::panes::board_most(ws.doc().is_some() && side.panel.get().is_some()))
+        .max(crate::panes::board_most())
         .reset_to(420.)
         .into_any_element()
 }

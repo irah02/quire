@@ -262,7 +262,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 }
                 None => home::screen(ws).into_any_element(),
             };
-            let center = if read_mode { center } else { board::beside(ws, side, center) };
+            let center = if read_mode { center } else { board::beside(ws, center) };
             let mut root = div()
                 .relative()
                 .size_full()

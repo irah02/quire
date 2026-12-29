@@ -7233,16 +7233,19 @@ dependencies = [
 name = "ripplet"
 version = "2.3.0"
 dependencies = [
+ "ashpd 0.13.13",
  "futures",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
  "image",
+ "objc2-app-kit 0.3.2",
  "ripplet-macros",
  "ripplet-reactive",
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -1558,6 +1558,13 @@ fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppConte
     settle(q.cx);
     assert_eq!(shown(&mut q), 1.);
     assert_eq!(q.cx.debug_bounds("tool-strip").unwrap(), place);
+    // It stays where it is for those who asked for less motion.
+    q.cx.update(|_, cx| ripplet::set_reduced_motion(cx, true));
+    q.cx.update(|_, _| crate::toolstrip::hush());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    settle(q.cx);
+    assert_eq!(shown(&mut q), 1.);
+    q.cx.update(|_, cx| ripplet::set_reduced_motion(cx, false));
 }
 
 #[gpui::test]
@@ -1636,28 +1643,30 @@ fn a_submenu_opens_beside_its_item_and_waits_for_the_pointer(cx: &mut TestAppCon
     };
     click(q.cx, "menubar-View");
     point(&mut q, "menu-item-Page Layout");
-    let (item, sub) = (place(&mut q, "menu-item-Page Layout").unwrap(), place(&mut q, "submenu").unwrap());
+    let (item, sub) = (place(&mut q, "menu-item-Page Layout").unwrap(), place(&mut q, "submenu-1").unwrap());
     assert!(sub.left() >= item.right() && sub.top() <= item.top(), "{item:?} {sub:?}");
     // The click that often follows the hover keeps it open.
     click(q.cx, "menu-item-Page Layout");
-    assert!(place(&mut q, "submenu").is_some());
+    assert!(place(&mut q, "submenu-1").is_some());
     // Crossing another item on the way to the submenu doesn't change it.
     point(&mut q, "menu-item-Rotate View");
-    assert_eq!(place(&mut q, "submenu"), Some(sub));
+    assert_eq!(place(&mut q, "submenu-1"), Some(sub));
     q.cx.simulate_mouse_move(sub.center(), None, gpui::Modifiers::default());
     wait(&mut q);
-    assert_eq!(place(&mut q, "submenu"), Some(sub));
+    assert_eq!(place(&mut q, "submenu-1"), Some(sub));
     // Resting on it does, and an item without a submenu closes it.
     point(&mut q, "menu-item-Rotate View");
     wait(&mut q);
-    assert!(place(&mut q, "submenu").unwrap().top() > sub.top());
+    assert!(place(&mut q, "submenu-1").unwrap().top() > sub.top());
     point(&mut q, "menu-item-Zoom In");
     wait(&mut q);
-    assert!(place(&mut q, "submenu").is_none());
+    assert!(place(&mut q, "submenu-1").is_none());
     // With a menu open, pointing at another's name goes to that one.
     point(&mut q, "menubar-Edit");
     assert!(place(&mut q, "menu-item-Zoom In").is_none());
     press(q.cx, "escape");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    settle(q.cx);
     // At the right edge it opens to the left of its item, and in a low
     // window the menu stays below the bar.
     size(&mut q, 420., 420.);
@@ -1666,7 +1675,7 @@ fn a_submenu_opens_beside_its_item_and_waits_for_the_pointer(cx: &mut TestAppCon
     let bar = place(&mut q, "menubar-View").unwrap();
     assert!(place(&mut q, "menu-item-Select Tool").unwrap().top() >= bar.bottom());
     point(&mut q, "menu-item-Page Layout");
-    let sub = place(&mut q, "submenu").unwrap();
+    let sub = place(&mut q, "submenu-1").unwrap();
     assert!(sub.left() >= px(0.) && sub.right() <= px(420.), "{sub:?}");
 }
 
@@ -1683,6 +1692,8 @@ fn menus_fold_into_one_button_in_a_narrow_window(cx: &mut TestAppContext) {
     click(q.cx, "menubar-menus");
     click(q.cx, "menubar-View");
     press(q.cx, "escape");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    settle(q.cx);
     assert!(q.cx.debug_bounds("menubar-menus").is_some());
 }
 

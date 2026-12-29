@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ripplet::command::{self, Args, CommandInfo, CommandResult};
 use ripplet::dialogs::{self, OpenDialog};
-use ripplet::gpui::{FontWeight, Role, Stateful, canvas, img};
+use ripplet::gpui::{FontWeight, Role, Stateful, img};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde::{Deserialize, Serialize};
@@ -52,8 +52,8 @@ struct State {
     /// Folders pinned to the home screen, as absolute paths.
     pinned: Signal<Vec<String>>,
     catalogue_open: Signal<bool>,
-    /// The width of the home screen, once it is drawn.
-    room: Signal<f32>,
+    /// The home screen's size.
+    room: ripplet::Measured,
     query: Signal<String>,
     ask_open: Signal<bool>,
     ask_label: Signal<String>,
@@ -80,7 +80,7 @@ pub fn init() {
         recent,
         pinned,
         catalogue_open: signal(false),
-        room: signal(0.),
+        room: measure(),
         query: signal(String::new()),
         ask_open: signal(false),
         ask_label: signal(String::new()),
@@ -391,19 +391,7 @@ pub fn screen(ws: Workspace) -> Component {
                 .size_full()
                 .overflow_y_scroll()
                 .text_color(t.text)
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            let width = f32::from(bounds.size.width);
-                            if room.get_untracked() != width {
-                                room.set(width);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+                .child(room.probe())
                 .child(
                     div()
                         .w_full()
@@ -686,13 +674,9 @@ fn pinned_row(path: String, index: usize) -> impl IntoElement {
 }
 
 /// How wide the home screen's content is. The board can take some of the
-/// window, so this is measured; the window's width is the first guess.
+/// window, so this is measured.
 fn content_width() -> f32 {
-    let room = match state().room.get() {
-        0. => window_size().0,
-        room => room,
-    };
-    room.min(1304.) - 64.
+    state().room.width().min(1304.) - 64.
 }
 
 fn recent_section() -> impl IntoElement {

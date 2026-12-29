@@ -18,6 +18,9 @@ window show.
 - The research board has a button in the top bar.
 - Dragging the side panel or the board makes the others give way, and the page always keeps room to
   be read. Page pictures in the side panel grow with it.
+- The slider for the size of the page pictures is gone: they are as big as the panel lets them.
+- The arrow keys work in the menus, and into their submenus.
+- Nothing slides if your system asks for less motion.
 - Submenus open beside their item instead of over the menu, and a click no longer closes them.
 
 ### Privacy

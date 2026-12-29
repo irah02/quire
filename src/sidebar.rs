@@ -43,8 +43,6 @@ const LABEL_H: f32 = 18.;
 pub struct Sidebar {
     pub panel: Signal<Option<&'static str>>,
     pub width: Signal<f32>,
-    /// Thumbnail size as a percentage, 50 to 150.
-    pub thumb_size: Signal<f32>,
     /// The last panel shown, so `view.sidebar` reopens it.
     last: Signal<Option<&'static str>>,
 }
@@ -53,13 +51,7 @@ impl Sidebar {
     /// Creates the persisted sidebar state. Call once in the app's setup.
     pub fn new() -> Self {
         let panel = persisted_panel();
-        let width = persisted("sidebar_width", 240.0f32);
-        let thumb_size = persisted_with(
-            "thumbnail_size",
-            100.0f32,
-            |percent| *percent,
-            |percent: f32| Some(percent.clamp(50., 150.)),
-        );
+        let width = persisted("sidebar_width", PANEL_W);
         let last = signal(panel.get_untracked().or(Some(THUMBNAILS)));
         effect(move || {
             if let Some(name) = panel.get() {
@@ -70,7 +62,7 @@ impl Sidebar {
                 });
             }
         });
-        Sidebar { panel, width, thumb_size, last }
+        Sidebar { panel, width, last }
     }
 
     /// Shows `name`, or hides the panel when it is already the open one.
@@ -92,12 +84,24 @@ impl Sidebar {
     }
 
     /// Resets the side panels to their defaults: thumbnails open at the
-    /// default width and thumbnail size.
+    /// default width.
     pub fn reset(&self) {
         self.panel.set(Some(THUMBNAILS));
         self.last.set(Some(THUMBNAILS));
-        self.width.set(240.0);
-        self.thumb_size.set(100.0);
+        self.width.set(PANEL_W);
+    }
+}
+
+impl Sidebar {
+    /// How big the page pictures are, in percent of their first size. They
+    /// follow the panel's width.
+    pub fn picture_percent(&self) -> f32 {
+        self.width.get_untracked() / PANEL_W * 100.
+    }
+
+    /// Makes the panel as wide as pictures of this size need.
+    pub fn set_picture_percent(&self, percent: f32) {
+        self.width.set((percent / 100. * PANEL_W).clamp(crate::panes::SIDE.0, crate::panes::side_most()));
     }
 }
 
@@ -278,10 +282,8 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
             let current = doc.current.get();
             let selected = doc.selected.get();
             let count = pages_info.len();
-            let percent = side.thumb_size.get().clamp(50., 150.);
-            // The pictures grow and shrink with the panel too, and never past it.
-            let width = side.width.get();
-            let scale = (percent / 100. * width / PANEL_W).min((width - 26.) / THUMB_W);
+            // The pictures are as big as the panel lets them.
+            let scale = side.width.get() / PANEL_W;
             if (*last_size.borrow() - scale).abs() > 0.001 {
                 if *last_size.borrow() > 0. {
                     list_state.remeasure();
@@ -417,33 +419,7 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                             .child(label),
                     )
             });
-            let header = div()
-                .flex()
-                .items_center()
-                // The slider's knob reaches past its end at 150%.
-                .gap(px(13.))
-                .child(
-                    div()
-                        .w(px(if width < 200. { 56. } else { 74. }))
-                        .debug_selector(|| "thumbnail-slider".into())
-                        .child(slider("thumbnail-size", side.thumb_size, 50.0..=150.0).step(1.)),
-                )
-                .when(width >= 215., |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .w(px(32.))
-                            .text_right()
-                            .text_size(t.scaled(11.))
-                            .text_color(t.muted)
-                            .child(format!("{percent:.0}%")),
-                    )
-                });
-            panel_frame(
-                THUMBNAILS,
-                Some(header.into_any_element()),
-                div().size_full().child(list.size_full()),
-            )
+            panel_frame(THUMBNAILS, None, div().size_full().child(list.size_full()))
         }
     })
     .key(("thumbnails", doc.id.0 as usize))

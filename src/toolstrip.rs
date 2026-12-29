@@ -123,6 +123,10 @@ pub fn set_room(width: f32, height: f32) {
 /// The page is being scrolled or typed on: get out of the way for a moment.
 pub fn hush() {
     let Some(s) = STATE.get() else { return };
+    // Someone who asked for less motion gets tools that stay where they are.
+    if ripplet::reduced_motion() {
+        return;
+    }
     LEFT.set(REST);
     if SLIDING.replace(true) {
         return;

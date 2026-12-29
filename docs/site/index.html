@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#080a0e">
+<meta name="theme-color" content="#070b0a">
 <title>Quire: a PDF app for Windows, macOS and Linux</title>
 <meta name="description" content="Quire is a free, open-source PDF app for Windows, macOS and Linux. Read, highlight, sign, edit, organize and compare PDFs on your own computer.">
 <meta property="og:title" content="Quire: a PDF app for Windows, macOS and Linux">
@@ -15,7 +15,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#080a0e;--tile:#12151b;--card:#20242c;--ink:#f1f4f9;--dim:#9aa3b2;--line:#262b35;--hue:#7db2ff;
+:root{color-scheme:dark;--bg:#070b0a;--tile:#111715;--card:#1f2824;--ink:#f1f6f3;--dim:#98a69f;--line:#25302b;--hue:#5fdca4;
 --shadow:0 1px 0 #ffffff14 inset,0 12px 32px #0009}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:20px}
@@ -28,8 +28,8 @@ a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--hue)}img{d
 button,input{font:inherit;color:inherit}:focus-visible{outline:2px solid var(--hue);outline-offset:3px;border-radius:6px}
 .dim{color:var(--dim)}.dim a{color:var(--ink)}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:0 28px;border-radius:25px;text-decoration:none;font-weight:500;font-size:17px;color:#fff;
-background:linear-gradient(#262c36,#10131a);box-shadow:0 0 0 1px #ffffff2e,0 0 0 2.5px #10131a inset,0 2px 5px #ffffff38 inset,0 -5px 10px #ffffff14 inset;transition:filter .2s}
-.btn:hover{filter:brightness(1.18)}.btn.main{background:linear-gradient(#5cb4ff,#2f6fff 62%,#2447d8);box-shadow:0 0 0 1px #9cccff,0 0 0 2.5px #2a5ce0 inset,0 3px 6px #ffffff80 inset,0 -6px 12px #7fbaff66 inset,0 6px 34px #2f6fff59}
+background:linear-gradient(#25302b,#0f1513);box-shadow:0 0 0 1px #ffffff2e,0 0 0 2.5px #0f1513 inset,0 2px 5px #ffffff38 inset,0 -5px 10px #ffffff14 inset;transition:filter .2s}
+.btn:hover{filter:brightness(1.18)}.btn.main{background:linear-gradient(#2fc488,#0d8f61 62%,#08714f);box-shadow:0 0 0 1px #8df0c0,0 0 0 2.5px #0b7f58 inset,0 3px 6px #ffffff80 inset,0 -6px 12px #6ff0b066 inset,0 6px 34px #12a86e59}
 
 nav{display:flex;align-items:center;gap:4px 28px;min-height:64px;font-weight:500;font-size:15px}
 nav a{text-decoration:none;padding:10px 0}nav a:hover{color:var(--hue)}nav a:first-child{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:600}
@@ -80,7 +80,7 @@ ins{background:#c9f2d5;text-decoration:none}del{background:#ffd3d6;text-decorati
 
 .big{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px;align-items:end}.big strong{font-weight:400;letter-spacing:-.04em;font-size:32px;line-height:1.1;display:block;margin-bottom:6px}.big div:first-child strong{font-size:clamp(64px,8.6vw,112px)}
 .bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
-.r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#2a2fb4,#2f6fff 55%,#6cc8ff);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #2f6fff66}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#075a4a,#12a86e 55%,#7df0b4);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #12a86e66}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .under{margin-top:24px;max-width:68ch}
 .fine{font-size:14px;margin-top:26px;max-width:86ch}
 
@@ -167,7 +167,7 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
 <section class="last">
   <h2>Your next PDF is waiting</h2><p class="dim">Free for Windows, macOS and Linux</p>
   <div class="go"><a class="btn main" href="#download">Download</a><a class="btn" href="https://github.com/irah02/quire">GitHub</a></div>
-  <svg viewBox="0 0 1200 210" fill="none" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#2a2fb4" stop-opacity="0"/><stop offset=".3" stop-color="#2f6fff"/><stop offset=".5" stop-color="#7dd3ff"/><stop offset=".7" stop-color="#2f6fff"/><stop offset="1" stop-color="#2a2fb4" stop-opacity="0"/></linearGradient><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
+  <svg viewBox="0 0 1200 210" fill="none" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#075a4a" stop-opacity="0"/><stop offset=".3" stop-color="#12a86e"/><stop offset=".5" stop-color="#8df5c0"/><stop offset=".7" stop-color="#12a86e"/><stop offset="1" stop-color="#075a4a" stop-opacity="0"/></linearGradient><filter id="b" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
   <g stroke="url(#g)"><path filter="url(#b)" stroke-width="22" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/><g id="leaves" stroke-width="1.6"></g><path stroke-width="4" d="M0 150C260 10 500 10 600 110 700 10 940 10 1200 150"/></g></svg>
 </section>
 
@@ -194,16 +194,16 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
   float ease(float a,float b,float x){float t=clamp((x-a)/(b-a),0.,1.);return t*t*(3.-2.*t);}
   mat2 rot(float a){float s=sin(a),c=cos(a);return mat2(c,-s,s,c);}
   float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
-  vec3 ramp(float x){return mix(mix(vec3(.09,.06,.42),vec3(.13,.38,1.),ease(0.,.55,x)),vec3(.40,.80,1.),ease(.5,1.,x));}
+  vec3 ramp(float x){return mix(mix(vec3(.02,.20,.18),vec3(.05,.62,.40),ease(0.,.55,x)),vec3(.46,.97,.70),ease(.5,1.,x));}
   float flow(vec2 p){p+=.35*vec2(sin(p.y*1.7+T*.31),cos(p.x*1.4-T*.23));return .5+.5*sin(p.x*1.5+2.2*sin(p.y*.9+T*.17)+T*.12);}
   void main(){
     vec2 f=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y),p=(f-C)/S;p.y=-p.y;
     float fl=flow(p*.8);
-    vec3 col=vec3(.031,.039,.055);
+    vec3 col=vec3(.027,.043,.039);
     float right=ease(-3.2,.2,p.x);
     float blob=exp(-sq(length((p-vec2(-.9+.35*sin(T*.21),1.05+.2*cos(T*.27)))*vec2(.85,1.25)))*1.1);
     float sweep=exp(-sq((p.y+.95+.35*sin(p.x*1.1+T*.25))*2.4));
-    col+=mix(vec3(.08,.10,.55),vec3(.12,.42,1.),fl)*(blob*.72*right+sweep*(.12+.42*fl)*ease(-5.,.5,p.x)*.8);
+    col+=mix(vec3(.02,.30,.26),vec3(.06,.62,.38),fl)*(blob*.72*right+sweep*(.12+.42*fl)*ease(-5.,.5,p.x)*.8);
     vec2 pv=vec2(0.,-1.75),b=vec2(.62,.84);
     vec2 L=normalize(vec2(cos(T*.33)+M.x*1.4,.75+.4*sin(T*.4)+M.y));
     float px=1.6/S;
@@ -226,12 +226,12 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
           s=tint*(.13+.30*flow(p*1.3+ring*.21))+(tint+.06)*streak*.62;
           s=mix(s,s*.45,bev*.5);
           s+=(tint*.9+.28)*bev*(lit*1.25+back*.35);
-          s+=vec3(.84,.92,1.)*ease(.02,0.,abs(d+.012))*(lit*.75+.07);
+          s+=vec3(.86,1.,.93)*ease(.02,0.,abs(d+.012))*(lit*.75+.07);
         }else{
           float t=clamp(.62+.42*(q.y*.6-q.x*.42)+.16*(streak-.4),0.,1.);
           s=ramp(t)*(.88+.22*streak);
-          s*=1.-.32*bev*(1.-lit);s+=vec3(.78,.90,1.)*bev*lit*.75;
-          s+=vec3(.90,.96,1.)*ease(.02,0.,abs(d+.012))*(lit*.8+.12);
+          s*=1.-.32*bev*(1.-lit);s+=vec3(.80,1.,.90)*bev*lit*.75;
+          s+=vec3(.92,1.,.96)*ease(.02,0.,abs(d+.012))*(lit*.8+.12);
           vec2 u=q-vec2(-.015,.07);
           float ringd=abs(length(u)-.235)-.062;
           vec2 pa=u-vec2(.075,-.085),ba=vec2(.21,-.22);
@@ -239,13 +239,13 @@ if (os) $('get').textContent = 'Download for ' + (os === 'Mac' ? 'macOS' : os);
           float gap=ease(px,-px,tail-.092);
           float mk=max(ease(px,-px,ringd)*(1.-gap),ease(px,-px,tail-.056));
           float sh=exp(-max(min(ringd,tail-.056)+.0,0.)*22.)*.28;
-          s=mix(s*(1.-sh),vec3(.96,.98,1.)-.13*(1.-clamp(.5+u.y+.6*streak,0.,1.)),mk);
+          s=mix(s*(1.-sh),vec3(.96,1.,.98)-.13*(1.-clamp(.5+u.y+.6*streak,0.,1.)),mk);
         }
         col=mix(col,s,in_*ease(-1.02,-.60,p.y+.10*float(k==10)));
       }
     }
     col*=ease(0.,120.*D,R.y-f.y);
-    col=max(col,vec3(.031,.039,.055));
+    col=max(col,vec3(.027,.043,.039));
     col+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5)/255.;
     gl_FragColor=vec4(col,1.);
   }`;

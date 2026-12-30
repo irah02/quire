@@ -30,6 +30,16 @@ A fast, native PDF reader and workbench for the desktop, built with
   rubs out ink and removes the highlights it crosses.
 * **Read Aloud.** A natural voice reads to you and marks each word as you hear it; click a word to go on
   from there. It runs on your own computer, after one download that Quire asks about first. English only.
+* **Edit pages.** Change the text and pictures that are already there, find and replace, and add text, pictures,
+  links, watermarks, backgrounds, headers, footers, page numbers and Bates numbers.
+* **Redact.** Mark text, areas or whole pages, or search for what to remove. Applying it takes the content out of the
+  file rather than covering it. Sanitize removes hidden information such as metadata, scripts and attachments.
+* **Sign and check signatures.** Sign or certify with a digital ID, and see whether the signatures in a document are
+  valid and what changed since.
+* **Measure.** Distances, perimeters and areas at the drawing's scale, snapping to its lines, with CSV export.
+* **Accessible PDFs.** Check a document for accessibility, tag it automatically and describe its pictures.
+* **Do it to many files.** Combine and split documents, and run a series of steps over a folder of them with the Action
+  Wizard.
 * **Scan & OCR, compare, standards, export.** Recognize text in scanned pages (searchable or
   editable), compare two versions of a document word by word and visually, check and convert to
   PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
@@ -85,6 +95,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run go.page '{"page": 4}'
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
+
+  `quire --mcp` offers the same commands to an AI agent as an MCP server.
 
 ### What it can't do yet
 

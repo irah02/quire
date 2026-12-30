@@ -246,7 +246,9 @@ pub fn on_document_changed(doc: Doc) {
         cache.images.retain(|(id, _), _| *id != doc.id);
     });
     if let Some(ui) = try_ui() {
-        if ui.editing.get_untracked().is_some_and(|e| e.doc == doc.id) {
+        // What is being typed stays while its paragraph does: turning the page
+        // or hiding a layer leaves it as it was.
+        if ui.editing.get_untracked().is_some_and(|e| e.doc == doc.id) && !still_there(doc) {
             clear_editing_state(Some(ui));
         }
         if ui.image.get_untracked().is_some_and(|s| s.doc == doc.id) {
@@ -256,6 +258,25 @@ pub fn on_document_changed(doc: Doc) {
             untrack(|| ui.gesture.set(None));
         }
     }
+}
+
+/// Whether the open paragraph is still in the changed document, unchanged. Its
+/// place on the page is then read again.
+fn still_there(doc: Doc) -> bool {
+    ORIGIN.with(|origin| {
+        let mut origin = origin.borrow_mut();
+        let Some(origin) = origin.as_mut().filter(|o| o.doc == doc.id) else { return false };
+        let pages = doc.pages.get_untracked();
+        let blocks = blocks_for(doc, doc.look.get_untracked(), origin.page);
+        let (Some(info), Some(block)) = (pages.get(origin.page), blocks.get(origin.block)) else {
+            return false;
+        };
+        if block.editor_text != origin.text {
+            return false;
+        }
+        origin.fit = fit_of(doc, origin.page, info, block);
+        true
+    })
 }
 
 fn clear_editing_state(ui: Option<Ui>) {

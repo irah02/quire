@@ -482,6 +482,9 @@ fn apply_redactions(doc: Doc, pages: Option<Vec<usize>>) -> Result<Value, String
     if elsewhere.total() > 0 {
         message.push_str(" Removed text still appears in other places; Sanitize removes them.");
     }
+    if elsewhere.unsearched {
+        message.push_str(" Some text couldn't be read, so other places weren't searched for it.");
+    }
     toast::success(message);
     Ok(json!({
         "applied": applied,

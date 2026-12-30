@@ -2808,3 +2808,66 @@ fn tab_starts_on_the_page_being_read(cx: &mut TestAppContext) {
     crate::forms::page_clicked(doc);
     assert_eq!(field(doc, "three").value, ["here"]);
 }
+
+/// Turning the page or hiding a layer while a paragraph is open keeps what
+/// was typed.
+#[gpui::test]
+fn a_paragraph_being_edited_survives_changes_to_the_page(cx: &mut TestAppContext) {
+    let mut q = start(cx, "edit-kept");
+    let doc = q.open("compare-old.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let view: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, view[0] + 40., (view[1] + view[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input("KEPT");
+    q.run("pages.rotate-right", json!({}));
+    settle(q.cx);
+    assert!(crate::edit_text::has_open_edit(doc), "still open with what was typed");
+    q.run("edit.edit-text.apply", json!({}));
+    settle(q.cx);
+    let after = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    assert!(after["text"].as_str().unwrap().contains("KEPT"), "{after}");
+}
+
+#[gpui::test]
+fn printing_checks_its_options(cx: &mut TestAppContext) {
+    let mut q = start(cx, "print-options");
+    q.open("field-guide.pdf");
+    let error = q.try_run("file.print", json!({ "sides": "three" })).unwrap_err();
+    assert!(error.contains("both-short"), "{error}");
+    let grey = q.dir.join("grey.pdf");
+    q.run("file.print", json!({ "path": grey, "range": "1", "grayscale": true, "sides": "both" }));
+    assert_eq!(open(&grey).page_count(), 1);
+    q.run("file.print", json!({}));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("print-submit").is_some());
+    assert!(q.cx.debug_bounds("print-sides").is_some());
+}
+
+/// A dropdown can be used without the mouse.
+#[gpui::test]
+fn dropdowns_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dropdown-keys");
+    let doc = q.open("field-guide.pdf");
+    let options = json!(["One", "Two", "Three", "Four"]);
+    q.run(
+        "form.add.combo",
+        json!({ "page": 1, "rect": [100, 200, 300, 220], "name": "pick", "options": options }),
+    );
+    q.run("view.hand-tool", json!({}));
+    press_field(&mut q, doc, "pick").unwrap();
+    assert!(q.cx.debug_bounds("form-option-0").is_some(), "the list is open");
+    press(q.cx, "t");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").picked, [1], "T goes to Two");
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "down");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").picked, [2], "down moves on from what was chosen");
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "end");
+    press(q.cx, "escape");
+    assert_eq!(field(doc, "pick").picked, [2], "Escape chooses nothing");
+}

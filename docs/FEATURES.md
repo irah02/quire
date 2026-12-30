@@ -34,7 +34,7 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `file.close` | Close file | `file.close` | done | Closes the active tab, prompting for unsaved changes. |
 | `file.close_all` | Close all | `file.close-all` | done | Closes every tab, prompting for each dirty document. |
 | `file.revert` | Revert | `file.revert` | done | Engine Session::revert with a confirmation modal. |
-| `print.dialog` | Print… | `file.print` | partial | Imposes through the engine and prints to the default queue (lp) or writes a print-ready PDF; no printer picker or preview. |
+| `print.dialog` | Print… | `file.print` | partial | Printer, pages, copies, both sides, black and white, fit or actual size; writes a print-ready PDF too. No preview, booklets or driver options. |
 | `file.properties` | Document properties… | `document.properties` | done | Tabbed Description/Fonts/Advanced/Security properties. |
 | `file.word_count` | Word count… | `file.word_count` | done | Engine word counter off the UI thread with progress/cancel; JSON result and toast summary. |
 | `edit.find` | Find… | `find.show` | done | Find bar. |

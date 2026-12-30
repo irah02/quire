@@ -1807,6 +1807,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
     crate::wordcount::register_commands(ws);
     crate::pageops::register_commands(ws);
     crate::bookmarks::register_commands(ws, side);
+    // Last, so that its keys come first while a list is open.
+    forms::list_shortcuts(ws);
 }
 
 /// The `protect.password` command: applies protection from arguments, or

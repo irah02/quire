@@ -316,9 +316,13 @@ struct Ui {
     serial: Signal<u64>,
     /// Whether the focused combo or list box shows its option list.
     dropdown_open: Signal<bool>,
+    /// The option the keyboard is on in that list.
+    option: Signal<Option<usize>>,
 }
 
 thread_local! {
+    /// Where the open option list is scrolled to.
+    static OPTIONS: ripplet::gpui::UniformListScrollHandle = ripplet::gpui::UniformListScrollHandle::new();
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
 }
 
@@ -329,7 +333,14 @@ pub fn init() {
         draft: signal(String::new()),
         serial: signal(0u64),
         dropdown_open: signal(false),
+        option: signal(None),
     };
+    // Each list starts with nothing marked.
+    effect(move || {
+        if !ui.dropdown_open.get() {
+            untrack(|| ui.option.set(None));
+        }
+    });
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
@@ -556,11 +567,33 @@ fn commit_draft(doc: Doc) -> Result<bool, String> {
         return Ok(false);
     }
     doc.apply(Edit::SetFieldValue { name: field.name.clone(), value: FieldValue::Text(text) })?;
+    if let Some(warning) = undrawn(doc) {
+        toast::info(warning);
+    }
     let fields = doc.forms.get_untracked();
     if let Some(field) = fields.get(focus.field).filter(|f| f.name == focus.name) {
         ui.draft.set(draft_text(field));
     }
     Ok(true)
+}
+
+/// What to say when the last edit wrote text that its font can't show.
+fn undrawn(doc: Doc) -> Option<String> {
+    with_document(doc.id, |d| {
+        d.edit_notices.iter().find_map(|n| match n {
+            pdfcraft_engine::EditNotice::Undrawn(text) => Some(if text.redrawn_elsewhere {
+                format!(
+                    "The font of this field has no \"{}\", so it shows as ? here. What you typed is saved, and \
+                     other PDF apps may show it",
+                    text.ch
+                )
+            } else {
+                format!("The font of this field has no \"{}\", so it shows as ? on the page", text.ch)
+            }),
+            _ => None,
+        })
+    })
+    .flatten()
 }
 
 /// Applies the text being typed into one of `doc`'s fields, if any. The
@@ -699,6 +732,77 @@ pub fn tab_move(doc: Doc, forward: bool, window: &mut Window, cx: &mut ripplet::
     let (field, widget) = order[next];
     if let Err(err) = focus_widget(doc, field, widget, false, window, cx) {
         toast::error(err);
+    }
+}
+
+/// Handles a key while the list of a dropdown or list box is open: the arrows
+/// move in it, a letter goes to the next option that begins with it, and
+/// Enter picks. Returns whether the key was for the list.
+pub fn list_key(doc: Doc, key: &str) -> bool {
+    let ui = ui();
+    let Some(focus) = ui.focus.get_untracked().filter(|f| f.doc == doc.id) else { return false };
+    if !ui.dropdown_open.get_untracked() {
+        return false;
+    }
+    let fields = doc.forms.get_untracked();
+    let Some(field) = field_at(&fields, &focus).filter(|f| !f.options.is_empty()) else { return false };
+    let last = field.options.len() - 1;
+    let at = ui.option.get_untracked().or_else(|| field.picked.first().copied());
+    let next = match key {
+        "down" => at.map_or(0, |i| (i + 1).min(last)),
+        "up" => at.map_or(last, |i| i.saturating_sub(1)),
+        "home" => 0,
+        "end" => last,
+        "enter" | "space" => {
+            let Some(i) = ui.option.get_untracked() else { return false };
+            if let Err(e) = pick_option(doc, &focus, i) {
+                toast::error(e);
+            }
+            return true;
+        }
+        _ if key.chars().count() == 1 => {
+            let from = at.map_or(0, |i| i + 1);
+            let begins = |i: &usize| field.options[*i].1.to_lowercase().starts_with(&key.to_lowercase());
+            match (from..=last).chain(0..from.min(last + 1)).find(begins) {
+                Some(i) => i,
+                None => return true,
+            }
+        }
+        _ => return false,
+    };
+    ui.option.set(Some(next));
+    OPTIONS.with(|list| list.scroll_to_item(next, ripplet::gpui::ScrollStrategy::Top));
+    ripplet::announce(field.options[next].1.clone());
+    true
+}
+
+/// The keys of an open option list come before the commands on the same keys:
+/// T goes to an option, not to the Add Text tool. Call after those commands
+/// are registered.
+pub fn list_shortcuts(ws: Workspace) {
+    let shown = move || {
+        let ui = ui();
+        let doc = ws.doc()?;
+        let focus = ui.focus.get_untracked().filter(|f| f.doc == doc.id)?;
+        let fields = doc.forms.get_untracked();
+        let list = field_at(&fields, &focus).is_some_and(|f| !f.options.is_empty());
+        (ui.dropdown_open.get_untracked() && list).then_some(doc)
+    };
+    let letters = ('a'..='z').chain('0'..='9').map(|c| c.to_string());
+    let others = ["up", "down", "home", "end", "enter", "space"].map(String::from);
+    for key in letters.chain(others) {
+        let pressed = key.clone();
+        shortcut_when(
+            &key,
+            move || shown().is_some(),
+            move |_, _| {
+                if let Some(doc) = shown()
+                    && !list_key(doc, &pressed)
+                {
+                    key_pressed(doc, &pressed);
+                }
+            },
+        );
     }
 }
 
@@ -1263,6 +1367,7 @@ fn dropdown_overlay(
         let labels: Vec<String> = field.options.iter().map(|(_, label)| label.clone()).collect();
         let picked: HashSet<usize> = field.picked.iter().chain(&field.selected).copied().collect();
         let focus = focus.clone();
+        let on = ui().option.get();
         uniform_list("form-options", labels.len(), move |range, _, _| {
             let row = |i: usize| {
                 let label = &labels[i];
@@ -1282,6 +1387,8 @@ fn dropdown_overlay(
                     .cursor_pointer()
                     .rounded_sm()
                     .when(selected, |d| d.bg(t.accent.opacity(0.18)).text_color(t.accent))
+                    .border_1()
+                    .border_color(if on == Some(i) { t.accent } else { t.accent.opacity(0.) })
                     .when(!selected, |d| d.text_color(t.text).hover(move |s| s.bg(t.border.opacity(0.5))))
                     .on_click(move |_, _, _| {
                         if let Err(err) = pick_option(doc, &focus_pick, i) {
@@ -1298,6 +1405,7 @@ fn dropdown_overlay(
             };
             range.map(row).collect::<Vec<_>>()
         })
+        .track_scroll(&OPTIONS.with(|list| list.clone()))
         .h(px(height - 8.))
         .into_any_element()
     };

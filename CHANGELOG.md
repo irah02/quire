@@ -61,6 +61,13 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - Required form fields that are still empty have a red outline. Tab starts at the first field of the page you are on.
 - Highlighting of form fields is remembered.
 - Preparing a form: small fields can be moved, a Time field takes times, and a currency keeps its space.
+- The Print dialog lists your printers, prints on both sides and in black and white, and fits pages to the paper the
+  printer is set to. On Windows, pages with transparent parts or large pictures are prepared for drivers that print
+  them wrongly. It says so when there is no printer.
+- Dropdowns and lists in forms work from the keyboard: the arrows, a letter, Enter and Escape.
+- A field whose font lacks a character you typed says so, instead of only showing a question mark.
+- Turning a page while a paragraph is being edited no longer throws away what was typed.
+- After redacting, Quire says when some text couldn't be read and so wasn't searched for elsewhere.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

@@ -1,16 +1,14 @@
-//! Printing: a Print dialog (page range, copies, fit or actual size) that
-//! imposes a print-ready PDF with the engine's print support and hands it to
-//! the system spooler. On Linux it writes the print-ready PDF to a temporary
-//! file and runs `lp`, telling the user when `lp` isn't installed instead.
+//! Printing: a Print dialog (printer, page range, copies, both sides, black
+//! and white, fit or actual size) that lays out a print-ready PDF with the
+//! engine's print support, prepares it for the printer's driver and hands it to
+//! the system spooler (`lp` on Linux and macOS).
 
-use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-
-#[cfg(target_os = "linux")]
-use std::process::Command as ProcessCommand;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 
 use pdfcraft_engine::print as engine_print;
 use pdfcraft_engine::print::{Content, Layout, Orientation, Settings, SizeMode, Subset, spool};
+use pdfcraft_engine::spooler::spooler_copy;
 use ripplet::command::ParamKind;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -47,6 +45,56 @@ impl PrintSize {
     }
 }
 
+/// Which sides of the paper are printed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Sides {
+    /// As the printer is set up.
+    #[default]
+    Printer,
+    One,
+    /// Both, turning on the long edge like a book.
+    Long,
+    /// Both, turning on the short edge like a wall calendar.
+    Short,
+}
+
+impl Sides {
+    const ALL: [(Sides, &'static str, &'static str); 4] = [
+        (Sides::Printer, "printer", "As the printer is set"),
+        (Sides::One, "one", "One side"),
+        (Sides::Long, "both", "Both sides, turned like a book"),
+        (Sides::Short, "both-short", "Both sides, turned like a calendar"),
+    ];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, id, _)| *id == name.trim()).map(|(sides, ..)| *sides)
+    }
+
+    fn duplex(self) -> Option<spool::Duplex> {
+        match self {
+            Sides::Printer => None,
+            Sides::One => Some(spool::Duplex::Off),
+            Sides::Long => Some(spool::Duplex::LongEdge),
+            Sides::Short => Some(spool::Duplex::ShortEdge),
+        }
+    }
+}
+
+/// What to print and how.
+#[derive(Clone, Debug)]
+struct Request {
+    /// Page range; every page when empty.
+    range: String,
+    copies: i64,
+    size: PrintSize,
+    sides: Sides,
+    grayscale: bool,
+    /// The queue to print to; the system's default when `None`.
+    printer: Option<String>,
+    /// Write the print-ready PDF here instead of printing.
+    path: Option<PathBuf>,
+}
+
 #[derive(Clone, Copy)]
 struct Ui {
     open: Signal<bool>,
@@ -54,11 +102,19 @@ struct Ui {
     range: Signal<String>,
     copies: Signal<f32>,
     size: Signal<PrintSize>,
+    sides: Signal<Sides>,
+    grayscale: Signal<bool>,
+    /// The system's printers; `None` while they are looked up.
+    printers: Signal<Option<Vec<spool::Printer>>>,
+    /// The chosen printer; the system's default when empty.
+    printer: Signal<String>,
     error: Signal<String>,
 }
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// Counts the lookups of the system's printers.
+    static LOOKUP: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Creates the print dialog signals. Call once in the app's root component.
@@ -69,6 +125,10 @@ pub fn init() {
         range: signal(String::new()),
         copies: signal(1.0),
         size: signal(PrintSize::Fit),
+        sides: signal(Sides::Printer),
+        grayscale: signal(false),
+        printers: signal(None),
+        printer: signal(String::new()),
         error: signal(String::new()),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
@@ -95,9 +155,45 @@ pub fn open(doc: Doc) {
         ui.range.set(String::new());
         ui.copies.set(1.0);
         ui.size.set(PrintSize::Fit);
+        ui.sides.set(Sides::Printer);
+        ui.grayscale.set(false);
+        ui.printers.set(None);
         ui.error.set(String::new());
         ui.open.set(true);
     });
+    look_up_printers(ui);
+}
+
+/// Lists the system's printers off the window's thread: a print system that
+/// doesn't answer takes seconds to give up on.
+fn look_up_printers(ui: Ui) {
+    let list = move |printers: Vec<spool::Printer>| {
+        // One chosen before and gone now would only fail.
+        let chosen = ui.printer.get_untracked();
+        if !printers.iter().any(|p| p.name == chosen) {
+            ui.printer.set(String::new());
+        }
+        ui.printers.set(Some(printers));
+    };
+    if crate::outside_the_app().is_err() {
+        return list(Vec::new());
+    }
+    // Only the lookup of the latest opening of the dialog counts.
+    let nth = LOOKUP.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    let sender = channel(move |printers| {
+        if LOOKUP.with(|n| n.get()) == nth {
+            list(printers);
+        }
+    });
+    let looked = std::thread::Builder::new().name("quire-printers".into()).spawn(move || {
+        sender.send(spool::printer_queues());
+    });
+    if looked.is_err() {
+        ui.printers.set(Some(Vec::new()));
+    }
 }
 
 fn close() {
@@ -118,18 +214,74 @@ fn find_lp() -> Option<PathBuf> {
     })
 }
 
-/// Lays the document out as a print-ready PDF and prints it, or writes it to
-/// `path` instead.
-#[allow(clippy::too_many_arguments)]
-fn print_document(
-    ws: Workspace,
-    doc: Doc,
-    range: Option<&str>,
-    copies: i64,
+/// The paper and layout for sheets of `sizes`. Fitted pages go on the paper
+/// the printer is set to, when that is known; otherwise on the standard paper
+/// the first page matches, and the print system shrinks what doesn't fit.
+fn lay_out(
+    pages: Vec<usize>,
+    sizes: &[(f64, f64)],
     size: PrintSize,
-    path: Option<&Path>,
-    printer: Option<&str>,
-) -> Result<Value, String> {
+    printer_paper: Option<spool::Paper>,
+    job: &mut spool::Job,
+) -> Settings {
+    let first = pages.first().and_then(|&page| sizes.get(page));
+    let matching = first.and_then(|&dims| engine_print::matching_paper(dims));
+    let papers = &engine_print::PAPERS;
+    let mut paper = matching.and_then(|i| papers.get(i)).map_or(papers[0].1, |(_, dims)| *dims);
+    match size {
+        PrintSize::Fit => {
+            job.scaling = spool::Scaling::ShrinkToFit;
+            if let Some((name, dims)) = printer_paper {
+                paper = dims;
+                job.scaling = spool::Scaling::Exact;
+                job.options.push(engine_print::paper_media_option(Some(&name), dims));
+            }
+        }
+        PrintSize::Actual => {
+            job.scaling = spool::Scaling::Exact;
+            // Ask for the paper the page is made for, or it could be cut off on another.
+            job.options.extend(matching.and_then(engine_print::media_option));
+        }
+    }
+    let settings = Settings {
+        pages,
+        paper,
+        orientation: Orientation::Auto,
+        layout: Layout::Size(match size {
+            PrintSize::Fit => SizeMode::Fit,
+            PrintSize::Actual => SizeMode::Actual,
+        }),
+        content: Content::DocumentAndMarkups,
+        raster: None,
+        crops: Vec::new(),
+        area: None,
+    };
+    if let Ok(sheets) = engine_print::layout(sizes, &settings) {
+        engine_print::add_cups_orientation(&mut job.options, &sheets);
+    }
+    settings
+}
+
+/// The printer to use: the one asked for, or the system's default.
+fn find_printer(asked: Option<&str>, printers: &[spool::Printer]) -> Result<String, String> {
+    if let Some(name) = asked {
+        // One the list misses, such as a network printer that answers late, still gets its job.
+        let known = printers.iter().find(|p| p.name == name || p.description == name);
+        return Ok(known.map_or(name, |p| &p.name).to_string());
+    }
+    if printers.is_empty() {
+        return Err("No printer was found. Check that it is on and set up on this computer".to_string());
+    }
+    let default = printers.iter().find(|p| p.default).or(printers.first().filter(|_| printers.len() == 1));
+    default.map(|p| p.name.clone()).ok_or_else(|| {
+        "No printer is set as the default on this computer. Choose one in the Print dialog".to_string()
+    })
+}
+
+/// Lays the document out as a print-ready PDF and prints it, or writes it to
+/// a file instead.
+fn print_document(ws: Workspace, doc: Doc, request: Request) -> Result<Value, String> {
+    let Request { range, copies, size, sides, grayscale, printer, path } = request;
     if !(1..=999).contains(&copies) {
         return Err("Copies must be between 1 and 999".to_string());
     }
@@ -144,59 +296,27 @@ fn print_document(
         return Err("The document has no pages".to_string());
     }
     let labels: Vec<String> = pages_info.iter().map(|p| p.label.clone()).collect();
-    let pages = engine_print::select_pages(
-        count,
-        range.map(str::trim).filter(|r| !r.is_empty()),
-        &labels,
-        Subset::All,
-        false,
-    )
-    .map_err(|e| e.to_string())?;
-    let layout = Layout::Size(match size {
-        PrintSize::Fit => SizeMode::Fit,
-        PrintSize::Actual => SizeMode::Actual,
-    });
-    let paper = pages
-        .first()
-        .and_then(|&page| pages_info.get(page))
-        .and_then(|p| engine_print::matching_paper((f64::from(p.width), f64::from(p.height))))
-        .and_then(|i| engine_print::PAPERS.get(i))
-        .map_or(engine_print::PAPERS[0].1, |(_, dims)| *dims);
-    let settings = Settings {
-        pages: pages.clone(),
-        paper,
-        orientation: Orientation::Auto,
-        layout,
-        content: Content::DocumentAndMarkups,
-        raster: None,
-        crops: Vec::new(),
-        area: None,
-    };
+    let range = Some(range.trim()).filter(|r| !r.is_empty());
+    let pages =
+        engine_print::select_pages(count, range, &labels, Subset::All, false).map_err(|e| e.to_string())?;
     let sizes: Vec<(f64, f64)> =
         pages_info.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
     let mut job = spool::Job {
-        printer: printer.map(str::to_string),
+        printer: None,
         copies: u32::try_from(copies).unwrap_or(1),
         collate: true,
-        duplex: None,
-        // "Fit" is to the paper in the printer, which may not be the one
-        // guessed from the first page.
-        scaling: match size {
-            PrintSize::Fit => spool::Scaling::ShrinkToFit,
-            PrintSize::Actual => spool::Scaling::Exact,
-        },
-        grayscale: false,
+        duplex: sides.duplex(),
+        scaling: spool::Scaling::Exact,
+        grayscale,
         grey_pages: false,
         title: doc.name.get_untracked(),
         options: Vec::new(),
         driver_settings: None,
     };
-    if let Ok(sheets) = engine_print::layout(&sizes, &settings) {
-        engine_print::add_cups_orientation(&mut job.options, &sheets);
-    }
     #[cfg(target_os = "linux")]
     if path.is_none() && find_lp().is_none() {
-        let message = "Printing isn't available: the lp command was not found".to_string();
+        let message =
+            "Printing isn't available: the lp command was not found. Install CUPS to print".to_string();
         toast::error(message.clone());
         return Ok(json!({
             "printed": false,
@@ -207,21 +327,32 @@ fn print_document(
         }));
     }
     let source = WorkerCopy::of(doc.id)?;
-    let path = path.map(Path::to_path_buf);
     jobs::run(
         "Preparing to print…",
         move |ctx| {
+            let go_on = || if ctx.cancelled() { Err(CANCELLED.to_string()) } else { Ok(()) };
+            let mut paper = None;
+            if path.is_none() {
+                crate::outside_the_app()?;
+                let name = find_printer(printer.as_deref(), &spool::printer_queues())?;
+                paper = spool::printer_default_paper(&name);
+                job.printer = Some(name);
+            }
+            go_on()?;
+            ctx.progress(0.2);
+            let count = pages.len();
+            let settings = lay_out(pages, &sizes, size, paper, &mut job);
             let (session, id) = source.open()?;
-            ctx.progress(0.3);
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            go_on()?;
             let bytes = session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
-            ctx.progress(0.9);
+            ctx.progress(0.5);
+            go_on()?;
+            // Makes the pages grey here, as not every driver does, and on Windows works around
+            // drivers that print transparent parts and large pictures wrongly.
+            let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
+            let bytes = spooler_copy(bytes, &mut job, flatten);
             // Last chance to cancel: after this it is with the printer.
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            go_on()?;
             if let Some(path) = path {
                 doc::write_atomically(&path, &bytes)?;
                 return Ok(Outcome::toast(
@@ -230,65 +361,33 @@ fn print_document(
                         "printed": false,
                         "saved": true,
                         "path": path.display().to_string(),
-                        "pages": pages.len(),
+                        "pages": count,
                         "copies": copies,
                         "bytes": bytes.len(),
                     }),
                 ));
             }
-            crate::outside_the_app()?;
-            let (job_id, method) = submit(&bytes, &job)?;
+            ctx.progress(0.6);
+            let sent = spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
+                ctx.progress(0.6 + 0.4 * sent as f32 / sheets.max(1) as f32);
+            })
+            .map_err(|e| format!("Couldn't print: {e}"))?;
+            let name = job.printer.unwrap_or_default();
             Ok(Outcome::toast(
-                format!("Sent {} page(s) to the printer", pages.len()),
+                format!("Sent {count} {} to {name}", if count == 1 { "page" } else { "pages" }),
                 json!({
                     "printed": true,
                     "available": true,
-                    "printer": job.printer.as_deref().unwrap_or("default"),
-                    "pages": pages.len(),
+                    "printer": name,
+                    "pages": count,
                     "copies": copies,
-                    "job": job_id,
+                    "job": sent,
                     "bytes": bytes.len(),
-                    "method": method,
                 }),
             ))
         },
         move |result| jobs::finish(ws, result),
     )
-}
-
-/// Hands the print-ready PDF to the spooler, returning the job's id and how
-/// it was sent.
-#[cfg(target_os = "linux")]
-fn submit(bytes: &[u8], job: &spool::Job) -> Result<(String, &'static str), String> {
-    let lp = find_lp().ok_or_else(|| "Printing isn't available: the lp command was not found".to_string())?;
-    let dir = crate::files::private_temp_dir("print")?;
-    let tmp = dir.join("print.pdf");
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!("Couldn't write the print file {}: {e}", tmp.display()));
-    }
-    let mut args = spool::lp_args(job);
-    args.push(tmp.display().to_string());
-    let output = ProcessCommand::new(&lp).args(&args).output();
-    let _ = std::fs::remove_dir_all(&dir);
-    let output = output.map_err(|e| format!("Couldn't run lp: {e}"))?;
-    if output.status.success() {
-        return Ok((String::from_utf8_lossy(&output.stdout).trim().to_string(), "lp"));
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Err(if stderr.is_empty() {
-        format!("Printing failed: lp exited with {}", output.status)
-    } else {
-        format!("Printing failed: {stderr}")
-    })
-}
-
-/// Hands the print-ready PDF to the spooler, returning the job's id and how
-/// it was sent.
-#[cfg(not(target_os = "linux"))]
-fn submit(bytes: &[u8], job: &spool::Job) -> Result<(String, &'static str), String> {
-    let id = spool::submit(bytes, job).map_err(|e| e.to_string())?;
-    Ok((id.to_string(), "system"))
 }
 
 fn confirm(ws: Workspace) {
@@ -303,9 +402,16 @@ fn confirm(ws: Workspace) {
         return;
     }
     let copies = copies.round() as i64;
-    let range = ui.range.get_untracked();
-    let size = ui.size.get_untracked();
-    match print_document(ws, doc, Some(&range), copies, size, None, None) {
+    let request = Request {
+        range: ui.range.get_untracked(),
+        copies,
+        size: ui.size.get_untracked(),
+        sides: ui.sides.get_untracked(),
+        grayscale: ui.grayscale.get_untracked(),
+        printer: Some(ui.printer.get_untracked()).filter(|name| !name.is_empty()),
+        path: None,
+    };
+    match print_document(ws, doc, request) {
         Ok(_) => close(),
         Err(error) => ui.error.set(error),
     }
@@ -327,6 +433,27 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .gap_3()
         .child(div().w(px(96.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
         .child(div().flex_1().min_w_0().child(control))
+}
+
+/// The printers to choose from, or why there are none.
+fn printer_choice(ui: Ui) -> AnyElement {
+    let t = use_theme();
+    let note = |text: &'static str| {
+        div().text_size(t.scaled(12.)).text_color(t.muted).child(text).into_any_element()
+    };
+    let Some(printers) = ui.printers.get() else { return note("Looking for printers…") };
+    if printers.is_empty() {
+        return note("No printer was found. Check that it is on and set up on this computer.");
+    }
+    let shown =
+        |p: &spool::Printer| if p.description.is_empty() { p.name.clone() } else { p.description.clone() };
+    let default = match printers.iter().find(|p| p.default) {
+        Some(p) => format!("Default ({})", shown(p)),
+        None => "Default".to_string(),
+    };
+    let mut choices = vec![(String::new(), default.into())];
+    choices.extend(printers.iter().map(|p| (p.name.clone(), shown(p).into())));
+    select("print-printer", ui.printer, choices).into_any_element()
 }
 
 fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {
@@ -354,6 +481,7 @@ fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {
                     ))),
             )
         })
+        .child(field_row("Printer", printer_choice(ui)))
         .child(field_row(
             "Pages",
             text_input(ui.range)
@@ -374,7 +502,15 @@ fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {
                 [(PrintSize::Fit, PrintSize::Fit.label()), (PrintSize::Actual, PrintSize::Actual.label())],
             ),
         ))
-        .child(div().text_size(t.scaled(11.)).text_color(t.muted).child("Prints to your default printer."))
+        .child(field_row(
+            "Sides",
+            select(
+                "print-sides",
+                ui.sides,
+                Sides::ALL.map(|(sides, _, label)| (sides, label.into())).to_vec(),
+            ),
+        ))
+        .child(field_row("", checkbox("print-grey", ui.grayscale, "Black and white")))
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -395,11 +531,13 @@ pub fn register_commands(ws: Workspace) {
     command::register(
         Command::new("file.print", "Print…")
             .category("File")
-            .description("Print the document with a page range, copies and fit or actual sizing; writes a print-ready PDF to a temp file and runs lp on Linux")
+            .description("Print the document with a page range, copies and fit or actual sizing; can write the print-ready PDF to a file instead")
             .keys("mod-p")
             .param(Param::string("range", "Pages to print, e.g. 1-3, 5 (all pages when empty)").optional())
             .param(Param::new("copies", ParamKind::Integer, "Number of copies, 1 to 999").optional())
             .param(Param::string("size", "Page sizing: fit or actual").optional())
+            .param(Param::string("sides", "Sides to print: printer (as it is set), one, both or both-short").optional())
+            .param(Param::new("grayscale", ParamKind::Boolean, "Print in black and white").optional())
             .param(Param::string("path", "Write the print-ready PDF here instead of printing").optional())
             .param(Param::string("printer", "Printer queue to send the job to (default when left out)").optional())
             .enabled_when(move || ws.doc().is_some())
@@ -410,8 +548,15 @@ pub fn register_commands(ws: Workspace) {
                 let path = args.opt::<String>("path")?;
                 let printer = args.opt::<String>("printer")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
-                let direct =
-                    range.is_some() || copies.is_some() || size.is_some() || path.is_some() || printer.is_some();
+                let sides = args.opt::<String>("sides")?;
+                let grayscale = args.opt::<bool>("grayscale")?;
+                let direct = range.is_some()
+                    || copies.is_some()
+                    || size.is_some()
+                    || path.is_some()
+                    || printer.is_some()
+                    || sides.is_some()
+                    || grayscale.is_some();
                 if !direct {
                     open(doc);
                     return Ok(json!({ "prompted": true, "pages": doc.page_count() }));
@@ -421,16 +566,94 @@ pub fn register_commands(ws: Workspace) {
                     Some(name) => PrintSize::parse(name)
                         .ok_or_else(|| format!("Unknown page size `{name}` (use fit or actual)"))?,
                 };
-                let path = path.map(PathBuf::from);
-                print_document(
-                    ws,
-                    doc,
-                    range.as_deref(),
-                    copies.unwrap_or(1),
+                let sides = match sides.as_deref() {
+                    None => Sides::Printer,
+                    Some(name) => Sides::parse(name).ok_or_else(|| {
+                        format!("Unknown sides `{name}` (use printer, one, both or both-short)")
+                    })?,
+                };
+                let request = Request {
+                    range: range.unwrap_or_default(),
+                    copies: copies.unwrap_or(1),
                     size,
-                    path.as_deref(),
-                    printer.as_deref(),
-                )
+                    sides,
+                    grayscale: grayscale.unwrap_or(false),
+                    printer,
+                    path: path.map(PathBuf::from),
+                };
+                print_document(ws, doc, request)
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A4: (f64, f64) = (595.0, 842.0);
+    const LETTER: (f64, f64) = (612.0, 792.0);
+
+    fn job() -> spool::Job {
+        spool::Job {
+            printer: Some("Office".into()),
+            copies: 2,
+            collate: true,
+            duplex: Sides::Long.duplex(),
+            scaling: spool::Scaling::Exact,
+            grayscale: true,
+            grey_pages: false,
+            title: "Report".into(),
+            options: Vec::new(),
+            driver_settings: None,
+        }
+    }
+
+    #[test]
+    fn a_page_is_fitted_to_the_paper_in_the_printer() {
+        let mut job = job();
+        let paper = Some(("Letter".to_string(), LETTER));
+        let settings = lay_out(vec![0], &[A4], PrintSize::Fit, paper, &mut job);
+        assert_eq!(settings.paper, LETTER);
+        let args = spool::lp_args(&job).join(" ");
+        for part in
+            ["-d Office", "-n 2", "media=Letter", "two-sided-long-edge", "monochrome", "fit-to-page=false"]
+        {
+            assert!(args.contains(part), "{part} in {args}");
+        }
+    }
+
+    #[test]
+    fn without_a_known_paper_the_print_system_fits_the_page() {
+        let mut job = job();
+        lay_out(vec![0], &[A4], PrintSize::Fit, None, &mut job);
+        let args = spool::lp_args(&job).join(" ");
+        assert!(args.contains("print-scaling=auto-fit") && !args.contains("media="), "{args}");
+    }
+
+    #[test]
+    fn actual_size_asks_for_the_paper_of_the_page() {
+        let mut job = job();
+        lay_out(vec![0], &[A4], PrintSize::Actual, Some(("Letter".into(), LETTER)), &mut job);
+        let args = spool::lp_args(&job).join(" ");
+        assert!(args.contains("media=A4") && args.contains("fit-to-page=false"), "{args}");
+    }
+
+    #[test]
+    fn the_default_printer_is_found_or_the_reason_said() {
+        let printer = |name: &str, default| spool::Printer {
+            name: name.into(),
+            description: format!("The {name}"),
+            default,
+            two_sided: None,
+        };
+        let two = [printer("a", false), printer("b", true)];
+        assert_eq!(find_printer(None, &two).unwrap(), "b");
+        assert_eq!(find_printer(Some("The a"), &two).unwrap(), "a");
+        assert_eq!(find_printer(Some("late"), &two).unwrap(), "late");
+        assert_eq!(find_printer(None, &[printer("a", false)]).unwrap(), "a");
+        assert!(
+            find_printer(None, &[printer("a", false), printer("c", false)]).unwrap_err().contains("default")
+        );
+        assert!(find_printer(None, &[]).unwrap_err().contains("No printer was found"));
+    }
 }

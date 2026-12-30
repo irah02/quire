@@ -1653,6 +1653,13 @@ fn render(
             } else {
                 ""
             };
+            let plain = !e.keystroke.modifiers.modified();
+            let list_key = if form_key.is_empty() { key } else { form_key };
+            if plain && crate::forms::list_key(doc, list_key) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             if !form_key.is_empty() && crate::forms::key_pressed(doc, form_key) {
                 window.prevent_default();
                 cx.stop_propagation();

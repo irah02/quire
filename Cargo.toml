@@ -1,13 +1,13 @@
 [package]
 name = "quire"
 description = "Quire: a PDF workbench built with Ripplet (GPUI) on the PdfCraft engine"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-ripplet = "2.4.2"
+ripplet = "2.4.3"
 # The PdfCraft engine (MIT OR Apache-2.0), pinned to a reviewed commit.
 pdfcraft-engine = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
 pdfcraft-cos = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
@@ -20,7 +20,7 @@ craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "7c33613
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Updates: looking for releases, checking and installing them.
-ripplet-update = "2.4.2"
+ripplet-update = "2.4.3"
 
 # GPUI and the PDF engine are slow unoptimised; keep debug builds smooth.
 [profile.dev.package."*"]
@@ -45,8 +45,8 @@ vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a976
 
 [dev-dependencies]
 # Headless windows, for the tests that run the whole app.
-ripplet = { version = "2.4.2", features = ["test-support"] }
-ripplet-update = { version = "2.4.2", features = ["test-support"] }
+ripplet = { version = "2.4.3", features = ["test-support"] }
+ripplet-update = { version = "2.4.3", features = ["test-support"] }
 gpui = { version = "0.3", features = ["test-support"] }
 
 [build-dependencies]

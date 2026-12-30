@@ -15,6 +15,7 @@
 
 mod a11y;
 mod actions;
+mod aloud;
 mod annot;
 #[cfg(test)]
 mod app_tests;
@@ -185,6 +186,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         ocr::watch_active(ws);
         content::init();
         reading::init(ws);
+        aloud::init(ws);
         links::init();
         content::watch_active(ws);
         snapshot::init();
@@ -336,6 +338,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(marks::dialogs())
                 .child(content::dialogs())
                 .child(search::dialogs(ws))
+                .child(aloud::dialog())
                 .child(jobs::dialog())
                 .child(measure::dialog())
                 .child(compare::dialogs())

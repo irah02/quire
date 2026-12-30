@@ -2235,3 +2235,110 @@ fn results_made_from_an_older_version_are_refused(cx: &mut TestAppContext) {
     q.run("file.revert", json!({}));
     assert_eq!(kept(), 0, "nothing of what was discarded is kept");
 }
+
+// ---- Read Aloud -----------------------------------------------------------
+
+#[gpui::test]
+fn reading_aloud_marks_each_word_and_goes_through_the_document(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud");
+    let doc = q.open("field-guide.pdf");
+    assert_eq!(q.run("aloud.toggle", json!({}))["playing"], true);
+    assert!(voice.playing() && q.cx.debug_bounds("aloud-bar").is_some());
+    voice.hears(0, 0);
+    voice.hears(0, 1);
+    let (page, sentence, word) = marked(doc).unwrap();
+    println!("{:?}", voice.said());
+    assert_eq!(page, 0);
+    assert_eq!(voice.said()[0].split(' ').nth(1), Some(word.as_str()));
+    assert!(sentence.contains(&word));
+
+    // It is given more before it runs out, across pages, to the very end.
+    let mut heard = 0;
+    while crate::aloud::is_open(doc) {
+        heard += 1;
+        let given = voice.said().len();
+        voice.hears(given - 1, 0);
+        if voice.said().len() == given {
+            // The last ones, or pages without text.
+            voice.finishes();
+        }
+        assert!(heard < 5_000, "it ends");
+    }
+    let last = doc.pages.get_untracked().len() - 1;
+    let end = crate::text::ensure_pages_sync(doc, &[last]).unwrap()[0].plain_text();
+    let end = end.split_whitespace().last().unwrap().to_string();
+    assert!(voice.said().last().unwrap().ends_with(&end), "{:?} {end}", voice.said().last());
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("aloud-bar").is_none() && marked(doc).is_none());
+}
+
+#[gpui::test]
+fn reading_aloud_goes_on_from_the_word_that_is_clicked(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-click");
+    let doc = q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    voice.hears(1, 0);
+    let text = crate::text::ensure_pages_sync(doc, &[0]).unwrap().remove(0);
+    let middle = (text.glyphs.len() / 2..).find(|&i| !text.glyphs[i].text.trim().is_empty()).unwrap();
+    let (first, last) = text.word_at(middle).unwrap();
+    let word = text.text_of(first..last + 1);
+    let r = text.glyphs[middle].rect;
+    let at = on_page(&mut q, doc, 0, (r[0] + r[2]) / 2., (r[1] + r[3]) / 2.);
+    click_at(&mut q, at, 1);
+    voice.hears(0, 0);
+    let (_, _, marked_word) = marked(doc).unwrap();
+    assert!(marked_word.contains(word.trim()), "{marked_word} {word}");
+
+    // Another voice or speed starts over at that word, not at the beginning.
+    q.run("aloud.settings", json!({ "voice": "bf_emma", "speed": 1.5 }));
+    assert_eq!(voice.settings(), "bf_emma 1.5");
+    voice.hears(0, 0);
+    assert_eq!(marked(doc).unwrap().2, marked_word);
+    assert!(q.try_run("aloud.settings", json!({ "voice": "nobody" })).is_err());
+
+    let before = marked(doc).unwrap().1;
+    q.run("aloud.next", json!({}));
+    voice.hears(0, 0);
+    let next = marked(doc).unwrap().1;
+    q.run("aloud.previous", json!({}));
+    voice.hears(0, 0);
+    assert_ne!(before, next);
+    assert_ne!(marked(doc).unwrap().1, next);
+}
+
+#[gpui::test]
+fn reading_aloud_pauses_out_of_sight_and_stops_with_its_document(cx: &mut TestAppContext) {
+    use crate::aloud::tests::StandIn;
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-tabs");
+    let doc = q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    q.run("aloud.toggle", json!({}));
+    assert!(!voice.playing() && crate::aloud::is_open(doc), "paused");
+    q.run("aloud.toggle", json!({}));
+    let other = q.open("form.pdf");
+    assert!(!voice.playing() && crate::aloud::is_open(doc) && !crate::aloud::is_open(other));
+    q.run("aloud.toggle", json!({}));
+    assert!(voice.playing() && crate::aloud::is_open(other), "one document at a time");
+    voice.fails("No sound");
+    settle(q.cx);
+    assert!(!crate::aloud::is_open(other));
+}
+
+#[gpui::test]
+fn the_voice_is_only_fetched_when_told_to(cx: &mut TestAppContext) {
+    let mut q = start(cx, "aloud-offer");
+    let doc = q.open("field-guide.pdf");
+    assert!(q.try_run("aloud.toggle", json!({})).unwrap_err().contains("aloud.download"));
+    q.choose("aloud.toggle", Args::new()).unwrap();
+    assert!(q.cx.debug_bounds("aloud-offer-yes").is_some());
+    click(q.cx, "aloud-offer-no");
+    assert!(!crate::aloud::is_open(doc));
+    assert!(!q.dir.join("data/voice").exists());
+}

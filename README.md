@@ -28,6 +28,8 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Comments and markup.** Notes, highlights, underlines, strike-outs, shapes, lines, arrows,
   clouds, free text, callouts, ink and attachments, threaded replies and statuses. The eraser
   rubs out ink and removes the highlights it crosses.
+* **Read Aloud.** A natural voice reads to you and marks each word as you hear it; click a word to go on
+  from there. It runs on your own computer, after one download that Quire asks about first. English only.
 * **Scan & OCR, compare, standards, export.** Recognize text in scanned pages (searchable or
   editable), compare two versions of a document word by word and visually, check and convert to
   PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
@@ -115,7 +117,7 @@ Prebuilt binaries are on the [releases page](https://github.com/irah02/quire/rel
 ## Build
 
 Quire needs Rust 1.100 or later and, on Linux, the usual GPUI dependencies (Wayland or X11,
-Vulkan, fontconfig, xkbcommon).
+Vulkan, fontconfig, xkbcommon) and ALSA for sound.
 
 ```sh
 git clone https://github.com/irah02/quire && cd quire
@@ -153,6 +155,10 @@ independent app with its own interface, and the PdfCraft project does not mainta
 
 The interface is set in [Instrument Sans](https://github.com/Instrument/instrument-sans), under the
 [SIL Open Font License](assets/fonts/OFL.txt).
+
+Read Aloud speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), and knows how words are
+said from [Misaki](https://github.com/hexgrad/misaki) (Apache-2.0) and
+[voice-g2p](https://github.com/rgbkrk/voicers) (MIT); see [`voice/`](voice/README.md).
 
 Quire is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT License](LICENSE-MIT), at your option.

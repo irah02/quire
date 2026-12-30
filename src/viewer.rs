@@ -902,14 +902,18 @@ pub(crate) fn rotate_rect(rect: [f32; 4], page_w: f32, page_h: f32, rotation: u1
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
-/// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
-/// vertically when it was outside the view.
-pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
-    let Some(l) = layout(doc) else {
-        doc.go_to.set(Some(page));
-        return;
-    };
-    let Some(r) = l.rects.get(page).copied() else { return };
+/// Whether `rect_in_points` on `page` can be seen.
+pub fn in_view(doc: Doc, page: usize, rect_in_points: [f32; 4]) -> bool {
+    let Some((l, [x0, y0, x1, y1])) = place_of(doc, page, rect_in_points) else { return false };
+    let (sx, sy) = doc.scroll.get_untracked();
+    let (vw, vh) = l.viewport;
+    x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh
+}
+
+/// The layout, and where in it `rect_in_points` on `page` is.
+fn place_of(doc: Doc, page: usize, rect_in_points: [f32; 4]) -> Option<(Layout, [f32; 4])> {
+    let l = layout(doc)?;
+    let r = l.rects.get(page).copied()?;
     let rect = doc
         .pages
         .with_untracked(|pages| {
@@ -917,12 +921,21 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
         })
         .unwrap_or(rect_in_points);
     let zoom = l.zoom;
-    let (x0, y0) = (r[0] + rect[0] * zoom, r[1] + rect[1] * zoom);
-    let (x1, y1) = (r[0] + rect[2] * zoom, r[1] + rect[3] * zoom);
-    let (sx, sy) = doc.scroll.get_untracked();
+    let at = [r[0] + rect[0] * zoom, r[1] + rect[1] * zoom, r[0] + rect[2] * zoom, r[1] + rect[3] * zoom];
+    Some((l, at))
+}
+
+/// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
+/// vertically when it was outside the view.
+pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
+    if layout(doc).is_none() {
+        doc.go_to.set(Some(page));
+        return;
+    }
+    let Some((l, [x0, y0, x1, y1])) = place_of(doc, page, rect_in_points) else { return };
+    let (sx, _) = doc.scroll.get_untracked();
     let (vw, vh) = l.viewport;
-    let visible = x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh;
-    if !visible {
+    if !in_view(doc, page, rect_in_points) {
         let max = l.max_scroll();
         let ny = ((y0 + y1) / 2. - vh / 2.).clamp(0., max.1);
         let nx = if x0 < sx || x1 > sx + vw {
@@ -984,6 +997,7 @@ fn render(
     let tool = view::state().tool.get();
     let _rulers = view::state().rulers.get();
     let selection = doc.selection.get();
+    let spoken = crate::aloud::spot(doc);
     let annotations = doc.annotations.get();
     let selected_annot = doc.selected_annot.get();
     let fields = doc.forms.get();
@@ -1462,6 +1476,15 @@ fn render(
                 if mode == DragMode::Passage && !crate::board::drop_at(doc, e.position) {
                     selection::clear(doc);
                 }
+                // A click, not a drag: read on from that word.
+                if mode == DragMode::Select
+                    && tool_now == view::Tool::Select
+                    && crate::aloud::is_open(doc)
+                    && let Some(s) = doc.selection.get_untracked()
+                    && s.anchor == s.head
+                {
+                    crate::aloud::jump(s.anchor);
+                }
                 if mode == DragMode::MarqueeZoom {
                     let rect = MARQUEE.with(|m| m.borrow_mut().take());
                     if let Some(mut r) = rect {
@@ -1754,6 +1777,7 @@ fn render(
                         highlight_fields,
                         focused_field,
                         tool == view::Tool::EditText,
+                        spoken.clone(),
                     );
                     update_cursor(
                         window,
@@ -1793,6 +1817,7 @@ fn render(
             command::menu_item("edit.copy"),
             command::menu_item("edit.select-all"),
             command::menu_item("find.selection"),
+            command::menu_item("aloud.selection"),
         ]
     })
     .fill();
@@ -1810,6 +1835,7 @@ fn render(
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
         .child(crate::edit_text::overlay(doc, &layout, (sx, sy), window))
         .child(crate::find::bar(doc))
+        .child(crate::aloud::bar(doc))
         .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
         .child(crate::links::overlay(doc, &layout, (sx, sy)))
         .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::overlay(doc)));
@@ -1983,6 +2009,7 @@ fn paint_pages(
     highlight_fields: bool,
     focused_field: Option<(usize, usize)>,
     edit_text_active: bool,
+    spoken: Option<crate::aloud::Spot>,
 ) {
     let id = doc.id;
     let device = window.scale_factor();
@@ -2052,6 +2079,20 @@ fn paint_pages(
                     layout.rotation,
                     (info.width, info.height),
                     selection_color,
+                );
+            }
+            if let Some(spot) = &spoken {
+                let size = (info.width, info.height);
+                crate::aloud::paint(
+                    window,
+                    doc,
+                    spot,
+                    i,
+                    painted,
+                    layout.zoom,
+                    layout.rotation,
+                    size,
+                    accent,
                 );
             }
             annot::paint_selection(

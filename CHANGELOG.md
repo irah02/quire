@@ -3,6 +3,16 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## 0.6.0
+
+### Read Aloud
+
+- **Quire reads to you**, with a natural voice that runs on your own computer. The sentence and the word
+  you hear are marked on the page. Click a word to go on from there, choose who reads and how fast, or
+  skip a sentence. View > Read Aloud, or Ctrl+Shift+U.
+- The voice is downloaded once, 174 MB, and only if you say yes. What you read never leaves your
+  computer. English only, for now.
+
 ## 0.5.2
 
 ### Safer

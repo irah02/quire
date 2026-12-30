@@ -203,6 +203,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                     ],
                 ),
                 Sep,
+                Cmd("aloud.toggle"),
                 Cmd("view.read-mode"),
                 Cmd("view.full-screen"),
                 Submenu(

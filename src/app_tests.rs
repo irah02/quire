@@ -2441,3 +2441,39 @@ fn pages_are_not_read_without_a_screen_reader(cx: &mut TestAppContext) {
     settle(q.cx);
     assert_eq!(crate::reader::kept(), 0);
 }
+
+// ---- Recognizing text -----------------------------------------------------
+
+/// Reads the sample scan with Quire's own engine, as on a computer without
+/// Tesseract. Needs its files: `QUIRE_OCR=folder`, which CI sets.
+#[gpui::test]
+fn a_scan_is_read_without_any_other_program(cx: &mut TestAppContext) {
+    use crate::ocr_files::tests::TESSERACT;
+    TESSERACT.set(Some(false));
+    let mut q = start(cx, "ocr-fresh");
+    q.open("scan-sample.pdf");
+    q.choose("ocr.recognize", Args::new()).unwrap();
+    settle(q.cx);
+    click(q.cx, "ocr-recognize-go");
+    // It asks first, and nothing is fetched if the answer is no.
+    assert!(ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+    click(q.cx, "ocr-offer-no");
+    assert!(!ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+    if std::env::var_os("QUIRE_OCR").is_none() {
+        eprintln!("QUIRE_OCR isn't set: the scan is not read");
+        return;
+    }
+    q.choose("ocr.recognize", Args::new().with("page", 1)).unwrap();
+    settle(q.cx);
+    click(q.cx, "ocr-offer-yes");
+    let mut text = String::new();
+    for _ in 0..3000 {
+        settle(q.cx);
+        text = q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap_or_default().to_string();
+        if !text.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(text.contains("The quick brown fox jumps over the lazy dog"), "{text}");
+}

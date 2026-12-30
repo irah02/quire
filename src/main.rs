@@ -48,6 +48,7 @@ mod marks;
 mod measure;
 mod menubar;
 mod ocr;
+mod ocr_files;
 mod optimize;
 mod organize;
 mod overwrite;
@@ -184,6 +185,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         compare::init(ws);
         carry_dialog::init();
         ocr::init(ws);
+        ocr_files::init(ws);
         ocr::watch_active(ws);
         content::init();
         reading::init(ws);
@@ -349,6 +351,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(carry_dialog::dialog())
                 .child(board::overlay())
                 .child(ocr::dialogs())
+                .child(ocr_files::dialog())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())
                 .child(standards::dialog())

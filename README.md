@@ -160,5 +160,8 @@ Read Aloud speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apac
 said from [Misaki](https://github.com/hexgrad/misaki) (Apache-2.0) and
 [voice-g2p](https://github.com/rgbkrk/voicers) (MIT); see [`voice/`](voice/README.md).
 
+Recognize Text reads with [ocrs](https://github.com/robertknight/ocrs) by Robert Knight; its models (CC BY-SA 4.0) are
+downloaded when they are first needed.
+
 Quire is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT License](LICENSE-MIT), at your option.

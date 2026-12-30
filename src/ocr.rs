@@ -505,6 +505,8 @@ struct RecognitionInput {
     corrections: Option<Vec<Correction>>,
     output_mode: OutputMode,
     out: Option<PathBuf>,
+    /// Where the files of Quire's own engine are.
+    models: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -602,6 +604,7 @@ fn run_recognition(ctx: &jobs::JobCtx, input: RecognitionInput) -> Result<OcrWor
         let px: Vec<f32> = region.iter().map(|v| (f64::from(*v) * scale) as f32).collect();
         job.settings.region = Some([px[0], px[1], px[2], px[3]]);
     }
+    crate::ocr_files::load(input.models.as_deref())?;
     let recognizers = ocr::recognizers(&job.settings)?;
     let total = job.pages.len();
     let found = job.run(&recognizers, |done, _| {
@@ -675,6 +678,9 @@ fn start_recognize_job(
     settings: OcrSettings,
     region_view: Option<[f32; 4]>,
 ) -> CommandResult {
+    let again = pages.clone();
+    let go = move |settings| start_recognize_job(ws, doc, again, settings, region_view);
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     if let Some(reason) = doc.read_only.get_untracked() {
         return Err(reason);
     }
@@ -691,10 +697,12 @@ fn start_recognize_job(
     let slot: Arc<Mutex<Option<OcrWorkerResult>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
+    let models = crate::ocr_files::folder().ok();
     jobs::run(
         "Recognizing text…",
         move |ctx| {
             let input = RecognitionInput {
+                models,
                 name,
                 bytes,
                 password,
@@ -747,6 +755,11 @@ fn start_recognize_job(
     )
 }
 
+/// Goes on once the user has answered.
+fn asking() -> CommandResult {
+    Ok(json!({ "asking": true }))
+}
+
 fn recognize_command(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
     let has_args = args.opt::<Value>("pages")?.is_some()
@@ -784,6 +797,9 @@ fn start_editable_recognition(
     region_view: Option<[f32; 4]>,
     out: Option<PathBuf>,
 ) -> CommandResult {
+    let (again, to) = (pages.clone(), out.clone());
+    let go = move |settings| start_editable_recognition(ws, doc, again, settings, region_view, to);
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     if !doc.security.get_untracked().permissions.copying {
         return Err("This document doesn't allow copying text and images".to_string());
     }
@@ -801,10 +817,12 @@ fn start_editable_recognition(
     let slot: Arc<Mutex<Option<OcrWorkerResult>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
+    let models = crate::ocr_files::folder().ok();
     jobs::run(
         "Recognizing text…",
         move |ctx| {
             let input = RecognitionInput {
+                models,
                 name,
                 bytes,
                 password,
@@ -1139,6 +1157,9 @@ fn start_batch_job(
     if folder.as_os_str().is_empty() {
         return Err("Choose an output folder".to_string());
     }
+    let (again, to) = (paths.clone(), folder.clone());
+    let go = move |settings| start_batch_job(ws, again, to, settings);
+    let Some(settings) = crate::ocr_files::ready(settings, None, go)? else { return asking() };
     let names: Vec<String> = paths
         .iter()
         .map(|p| {
@@ -1177,11 +1198,13 @@ fn start_batch_job(
         ));
     }
     let total_files = paths.len();
+    let models = crate::ocr_files::folder().ok();
     jobs::run(
         "Recognizing text in multiple files…",
         move |ctx| {
             std::fs::create_dir_all(&folder)
                 .map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;
+            crate::ocr_files::load(models.as_deref())?;
             let recognizers = ocr::recognizers(&settings)?;
             let mut files = Vec::new();
             let (mut ok, mut skipped_files, mut words) = (0usize, 0usize, 0usize);
@@ -2404,6 +2427,23 @@ fn start_correct_job(
     out: Option<PathBuf>,
     open_verify: bool,
 ) -> CommandResult {
+    let again = (pages.clone(), corrections.clone(), action.clone(), out.clone());
+    let go = move |settings| {
+        let (pages, corrections, action, out) = again;
+        start_correct_job(
+            ws,
+            doc,
+            pages,
+            settings,
+            corrections,
+            retain,
+            action,
+            output_mode,
+            out,
+            open_verify,
+        )
+    };
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     let apply = corrections.is_some() || action.as_deref() == Some("apply");
     let searchable = output_mode == OutputMode::Searchable;
     if searchable
@@ -2432,10 +2472,12 @@ fn start_correct_job(
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
     let settings_for_review = settings.clone();
+    let models = crate::ocr_files::folder().ok();
     jobs::run(
         "Recognizing text…",
         move |ctx| {
             let input = RecognitionInput {
+                models,
                 name,
                 bytes,
                 password,
@@ -2526,10 +2568,12 @@ fn finish_correct_editable(
     let slot: Arc<Mutex<Option<OcrWorkerResult>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
+    let models = crate::ocr_files::folder().ok();
     jobs::run(
         "Recognizing text…",
         move |ctx| {
             let input = RecognitionInput {
+                models,
                 name,
                 bytes,
                 password,
@@ -2863,7 +2907,7 @@ fn recognize_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
     .map(|(c, n)| (c.to_string(), SharedString::from(n)))
     .collect();
     let engines: Vec<(String, SharedString)> =
-        [("auto", "Automatic"), ("tesseract", "Tesseract"), ("ocrs", "Built-in (ocrs)")]
+        [("auto", "Automatic"), ("tesseract", "Tesseract"), ("ocrs", "Built-in (English)")]
             .into_iter()
             .map(|(c, n)| (c.to_string(), SharedString::from(n)))
             .collect();

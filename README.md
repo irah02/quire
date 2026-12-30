@@ -33,7 +33,11 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Scan & OCR, compare, standards, export.** Recognize text in scanned pages (searchable or
   editable), compare two versions of a document word by word and visually, check and convert to
   PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
-* **Forms.** Fill forms, detect blank fields in a flat document, and author fields by hand.
+* **Forms.** Fill forms with the mouse or the keyboard, detect blank fields in a flat document, and author
+  fields by hand. Buttons work, and a switch in Preferences turns the scripts in documents off.
+* **Screen readers.** They read the document as well as the buttons: headings, lists, tables and picture
+  descriptions where the PDF has them, and paragraphs in reading order where it doesn't.
+* **Printing.** Choose a printer, both sides, black and white, and fit pages to its paper.
 * **Find.** Ctrl+F searches the whole document as you type. Text is extracted on a background
   thread, every match is highlighted and the current one is scrolled into view. Match case and
   whole words are options.
@@ -51,7 +55,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   them up. Each card's source leads back to where you read it. Keep as many boards as you like.
 * **Updates itself.** Quire looks for a new version once a day, says what's new, and installs it when
   you agree, after checking its signature. Help → Check for Updates Automatically turns that off;
-  it is the only thing Quire goes online for by itself.
+  it is the only thing Quire goes online for by itself. The voice (174 MB) and the files for recognizing
+  text (12 MB) are downloaded once, when you first need them and say yes.
 * **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
@@ -81,7 +86,20 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
 
-Quire is young; more of the engine's capabilities are still to come.
+### What it can't do yet
+
+* Text you add to a page, a form or a comment can only use Western European letters. Chinese, Japanese, Arabic
+  and others can be read, searched and copied, but not written.
+* Read Aloud speaks English only. Recognizing text in other languages than English needs
+  [Tesseract](https://github.com/tesseract-ocr/tesseract).
+* Opening Word, Excel and PowerPoint files needs [LibreOffice](https://www.libreoffice.org).
+* Printing has been tested with a stand-in for a printer, not with many real ones. There is no print preview and no
+  booklet printing. On Linux it needs CUPS (`lp`).
+* Redaction refuses a few files with content it can't clean safely, and says so, instead of leaving something behind.
+* Quire is developed on Linux. On macOS and Windows, automated tests check every change; if something looks wrong
+  there, please [open an issue](https://github.com/irah02/quire/issues).
+
+[docs/FEATURES.md](docs/FEATURES.md) compares it with PdfCraft command by command.
 
 ## Performance
 

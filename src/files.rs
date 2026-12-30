@@ -615,10 +615,11 @@ pub fn revert_document(doc: Doc) -> Result<Value, String> {
 /// confirmation in a modal when the document has unsaved changes.
 pub fn revert_command(ws: Workspace, _args: &Args) -> Result<Value, String> {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
-    if !doc.dirty.get_untracked() {
-        let value = revert_document(doc)?;
+    if !doc.dirty.get_untracked() && !crate::doc::has_open_edits(doc) {
         toast::info("The document is already as saved");
-        return Ok(value);
+        return Ok(
+            json!({ "reverted": false, "name": doc.name.get_untracked(), "pages": doc.page_count(), "dirty": false }),
+        );
     }
     if command::from_automation() {
         let value = revert_document(doc)?;

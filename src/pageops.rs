@@ -388,11 +388,11 @@ fn range_text(pages: &[usize]) -> String {
     parts.join(", ")
 }
 
-/// Parses a page range field, defaulting to the document's targets when blank.
+/// Parses a page range field; blank means all pages, as the field says.
 fn parse_range(doc: Doc, text: &str) -> Result<Vec<usize>, String> {
     let pages = doc.pages.get_untracked();
     if text.trim().is_empty() {
-        return Ok(default_targets(doc));
+        return Ok((0..pages.len()).collect());
     }
     doc::parse_page_range_text(&pages, text)
 }
@@ -1266,7 +1266,7 @@ fn command_rotate_dialog(ws: Workspace, args: &Args) -> CommandResult {
 fn open_rotate(doc: Doc) {
     let Some(ui) = try_ui() else { return };
     let targets = default_targets(doc);
-    let pages = if targets.len() > 1 || doc.selected.get_untracked().is_empty() {
+    let pages = if doc.selected.with_untracked(|s| s.is_empty()) {
         (0..doc.page_count()).collect::<Vec<_>>()
     } else {
         targets

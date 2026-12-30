@@ -792,7 +792,7 @@ fn press_button(doc: Doc, name: &str) -> Result<(), String> {
         Action::Named(what) => {
             match what.as_str() {
                 "Print" => command::trigger("file.print", Args::new()),
-                "SaveAs" => command::trigger("file.save_as", Args::new()),
+                "SaveAs" => command::trigger("file.save-as", Args::new()),
                 "NextPage" => viewer::show_page(doc, (page + 1).min(last)),
                 "PrevPage" => viewer::show_page(doc, page.saturating_sub(1)),
                 "FirstPage" => viewer::show_page(doc, 0),

@@ -44,6 +44,14 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
   field asks for its picture.
 - A form field for several lines takes several lines. Text a field refuses stays, to be put right.
 - The Fields panel shows dots for a password field.
+- Save As works for signed documents, and their signatures stay valid.
+- Revert no longer clears undo when there is nothing to revert, and doesn't claim to have worked after a crash was
+  recovered from.
+- The Delete key deletes pages only when some are selected. It used to delete the page being read.
+- Several selected pages can be dragged together, and Rotate Pages turns the selected ones. An empty Pages field means
+  all pages, as it says.
+- Combining files says why one was left out.
+- A file opened by a relative path is found again after an update or a crash.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

@@ -317,7 +317,8 @@ fn confirm_blank(ws: Workspace, ui: Ui) {
             .trim()
             .parse::<usize>()
             .map_err(|_| "Enter how many pages to create".to_string())?;
-        if ui.blank_landscape.get_untracked() {
+        // Listed papers are upright; a size typed in may be either way.
+        if ui.blank_landscape.get_untracked() != (width > height) {
             std::mem::swap(&mut width, &mut height);
         }
         validate_blank(width, height, pages)?;
@@ -422,7 +423,7 @@ fn parse_blank_args(args: &Args) -> Result<(f64, f64, usize), String> {
         Some("portrait") | None => args.opt::<bool>("landscape")?.unwrap_or(false),
         Some(other) => return Err(format!("Unknown orientation `{other}` (use portrait or landscape)")),
     };
-    if landscape {
+    if landscape && h > w {
         std::mem::swap(&mut w, &mut h);
     }
     validate_blank(w, h, pages as usize)?;
@@ -699,15 +700,17 @@ pub fn start_create_multiple(ws: Workspace, paths: Vec<PathBuf>) -> CommandResul
                             converted += 1;
                             return Some(Ok((stem(&name).to_string(), pdf, None)));
                         }
-                        Err(_) => refused.push(name),
+                        Err(error) => refused.push(format!("{name} ({error})")),
                     }
                 }
             });
             let bytes = match session.combine_each::<_, CombineStop>(sources) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
-                    return Err("None of those files can be made into a PDF; use PDFs, images or .txt files"
-                        .to_string());
+                    return Err(format!(
+                        "None of those files can be made into a PDF: {}",
+                        refused.join(", ")
+                    ));
                 }
                 Err(CombineStop::Read(message)) => return Err(message),
                 Err(CombineStop::Build(error)) => return Err(error.to_string()),

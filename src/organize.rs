@@ -702,6 +702,7 @@ pub fn view(doc: Doc) -> Component {
         let drag_pages = signal(Option::<Vec<usize>>::None);
         let drag_start = signal(Option::<(f32, f32)>::None);
         let drag_moved = signal(false);
+        let pressed = signal(None);
         let drag_gap = signal(Option::<usize>::None);
         let revealed = signal(Option::<usize>::None);
         let state = GridState {
@@ -712,6 +713,7 @@ pub fn view(doc: Doc) -> Component {
             drag_pages,
             drag_start,
             drag_moved,
+            pressed,
             drag_gap,
             revealed,
         };
@@ -782,6 +784,8 @@ struct GridState {
     drag_pages: Signal<Option<Vec<usize>>>,
     drag_start: Signal<Option<(f32, f32)>>,
     drag_moved: Signal<bool>,
+    /// The selected page under the pointer when it was pressed.
+    pressed: Signal<Option<usize>>,
     drag_gap: Signal<Option<usize>>,
     revealed: Signal<Option<usize>>,
 }
@@ -913,7 +917,12 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
                     doc.select_anchor.set(Some(i));
                     doc.current.set(i);
                 } else {
-                    doc.selected.set(BTreeSet::from([i]));
+                    // One of several selected: they may be about to be
+                    // dragged. Released where it is, it is selected alone.
+                    if !doc.selected.with_untracked(|s| s.contains(&i)) {
+                        doc.selected.set(BTreeSet::from([i]));
+                    }
+                    state.pressed.set(Some(i));
                     doc.select_anchor.set(Some(i));
                     doc.current.set(i);
                 }
@@ -945,6 +954,10 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
                 let moved = state.drag_moved.get_untracked();
                 let pages = state.drag_pages.get_untracked();
                 let gap = state.drag_gap.get_untracked();
+                if let Some(i) = state.pressed.get_untracked().filter(|_| !moved) {
+                    doc.selected.set(BTreeSet::from([i]));
+                }
+                state.pressed.set(None);
                 state.drag_pages.set(None);
                 state.drag_start.set(None);
                 state.drag_moved.set(false);

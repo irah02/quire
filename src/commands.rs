@@ -445,9 +445,21 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("pages.delete", "Delete Pages")
             .category("Pages")
             .description("Delete the selected pages, keeping at least one page")
+            .enabled_when(move || doc_editable(ws))
+            .run_with(move |_| with_doc(ws, organize::delete)),
+    );
+    // The key alone never deletes the page being read: it may have been meant
+    // for a comment that wasn't selected after all.
+    command::register(
+        Command::new("pages.delete-selected", "Delete Selected Pages")
+            .category("Pages")
             .keys("delete")
             .yield_to_text_input()
-            .enabled_when(move || doc_editable(ws))
+            .hide_from_palette()
+            .no_automation()
+            .enabled_when(move || {
+                doc_editable(ws) && ws.doc().is_some_and(|d| d.selected.with(|s| !s.is_empty()))
+            })
             .run_with(move |_| with_doc(ws, organize::delete)),
     );
     command::register(

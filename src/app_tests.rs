@@ -771,6 +771,11 @@ fn a_signed_file_keeps_its_signature_when_a_comment_is_added(cx: &mut TestAppCon
     assert!(after.starts_with(&before) && after.len() > before.len(), "added after the signed part");
     let entry = open(&to).signatures.get_untracked()[0].clone();
     assert_ne!(entry.status_name(), "invalid", "{:?}", entry.details);
+    // Under another name too.
+    let copy = q.dir.join("copy.pdf");
+    q.run("file.save-as", json!({ "path": copy }));
+    let entry = open(&copy).signatures.get_untracked()[0].clone();
+    assert_ne!(entry.status_name(), "invalid", "{:?}", entry.details);
 }
 
 #[gpui::test]
@@ -2670,4 +2675,51 @@ fn buttons_in_a_form_do_what_they_say(cx: &mut TestAppContext) {
     assert!(field(doc, "name").value.concat().is_empty());
     let failed = press_field(&mut q, doc, "broken").unwrap_err();
     assert!(failed.contains("script failed"), "{failed}");
+}
+
+#[gpui::test]
+fn delete_leaves_the_page_being_read_alone(cx: &mut TestAppContext) {
+    let mut q = start(cx, "delete-key");
+    let doc = q.open("field-guide.pdf");
+    let pages = doc.page_count();
+    press(q.cx, "delete");
+    assert_eq!(doc.page_count(), pages, "nothing was selected");
+    doc.selected.set([1].into());
+    press(q.cx, "delete");
+    assert_eq!(doc.page_count(), pages - 1);
+}
+
+#[gpui::test]
+fn page_dialogs_take_the_pages_they_show(cx: &mut TestAppContext) {
+    let mut q = start(cx, "rotate-pages");
+    let doc = q.open("field-guide.pdf");
+    doc.selected.set([1, 2].into());
+    q.choose("page.rotate_dialog", Args::new()).unwrap();
+    click(q.cx, "rotate-ok");
+    let turned: Vec<usize> =
+        doc.pages.with_untracked(|p| (0..p.len()).filter(|&i| p[i].rotation != 0).collect());
+    assert_eq!(turned, [1, 2]);
+}
+
+#[gpui::test]
+fn reverting_says_what_it_did(cx: &mut TestAppContext) {
+    let mut q = start(cx, "revert-honest");
+    let doc = q.open("field-guide.pdf");
+    q.run("page.rotate_dialog", json!({ "pages": [1], "degrees": 90 }));
+    q.run("file.save", json!({}));
+    assert_eq!(q.run("file.revert", json!({}))["reverted"], false);
+    assert!(doc.undo.with_untracked(Option::is_some), "nothing was lost");
+    // Brought back after a crash: there is no saved version to go back to.
+    let path = doc.path.get_untracked().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let back = Doc::open_recovered("back.pdf".into(), bytes, path.to_str(), None).ok().unwrap();
+    assert!(back.revert().unwrap_err().contains("close it without saving"));
+    back.close();
+}
+
+#[gpui::test]
+fn a_file_opened_from_here_has_its_whole_path(_: &mut TestAppContext) {
+    let doc = Doc::open_with_password(Path::new("samples/form.pdf"), None).ok().unwrap();
+    assert!(doc.path.get_untracked().unwrap().is_absolute());
+    doc.close();
 }

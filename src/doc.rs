@@ -234,6 +234,8 @@ pub struct Doc {
 impl Doc {
     /// Opens a file, optionally with a password (user or owner).
     pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+        // Whatever folder Quire is in later, after an update or a crash.
+        let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         // Before reading: a change in between then counts as one.
         let stamp = FileStamp::of(path);
         let bytes = std::fs::read(path)
@@ -545,6 +547,14 @@ impl Doc {
     /// the undo history. Not available for a document with no engine editor
     /// (such as a restricted one).
     pub fn revert(&self) -> Result<(), String> {
+        // Brought back after a crash, its beginning is what was brought back.
+        if self.path.with_untracked(Option::is_some) && self.stamp().is_none() {
+            return Err(
+                "This document was restored with its unsaved changes. To go back to the saved file, \
+                        close it without saving and open the file again"
+                    .to_string(),
+            );
+        }
         let result = with_session(|s| s.revert(self.id)).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -559,13 +569,18 @@ impl Doc {
     /// appends the edits to the original bytes, which stay untouched.
     pub fn save(&self, path: Option<&Path>) -> Result<PathBuf, String> {
         let path = match path {
-            Some(p) => p.to_path_buf(),
+            Some(p) => std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()),
             None => self.path.get_untracked().ok_or("The document has no file yet; use Save As")?,
         };
         let same_file = self.path.get_untracked().as_deref() == Some(path.as_path());
-        let bytes =
-            with_session(|s| if same_file { s.save_bytes(self.id) } else { s.save_full_bytes(self.id) })
-                .map_err(|e| e.to_string())?;
+        // A signed document is only ever added to, also in another file: that
+        // keeps its signatures valid. One that can't be edited is copied.
+        let read_only = self.read_only.with_untracked(Option::is_some);
+        let bytes = with_session(|s| {
+            let as_is = read_only || s.get(self.id).is_some_and(|d| d.is_signed());
+            if same_file || as_is { s.save_bytes(self.id) } else { s.save_full_bytes(self.id) }
+        })
+        .map_err(|e| e.to_string())?;
         // Before the file there is replaced: what was written must open again.
         with_session(|s| s.check_save(self.id, &bytes)).map_err(|e| e.to_string())?;
         write_atomically(&path, &bytes)?;

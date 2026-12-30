@@ -56,6 +56,11 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - Of several attachments with one name, the one chosen is opened or saved. More types of attachment that could run a
   program are only ever saved.
 - The question before trusting a signer says when that also trusts everyone the signer issues certificates to.
+- Preferences has a switch for the scripts in documents. What they say is shown, and what they print is in the
+  JavaScript console.
+- Required form fields that are still empty have a red outline. Tab starts at the first field of the page you are on.
+- Highlighting of form fields is remembered.
+- Preparing a form: small fields can be moved, a Time field takes times, and a currency keeps its space.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

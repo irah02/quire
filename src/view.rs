@@ -213,6 +213,8 @@ pub struct ViewState {
     pub full_screen: Signal<bool>,
     /// Whether form fields are highlighted on the page.
     pub highlight_fields: Signal<bool>,
+    /// Whether documents may run their scripts.
+    pub scripts: Signal<bool>,
 }
 
 impl ViewState {
@@ -339,8 +341,13 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         tool: signal(Tool::Select),
         read_mode: signal(false),
         full_screen: signal(false),
-        highlight_fields: signal(false),
+        highlight_fields: persisted("highlight_fields", false),
+        scripts: persisted("document_scripts", true),
     };
+    effect(move || {
+        let on = state.scripts.get();
+        crate::doc::with_session(|s| s.set_javascript(on));
+    });
     STATE.with(|s| *s.borrow_mut() = Some(state));
     GO_DIALOG.with(|d| {
         *d.borrow_mut() = Some(GoDialog {
@@ -798,6 +805,14 @@ fn preferences_body() -> impl IntoElement {
         .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges"))
         .child(checkbox("prefs-highlight-fields", s.highlight_fields, "Highlight form fields"))
         .child(checkbox("prefs-read-mode", s.read_mode, "Read mode"))
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
+                .pt_1()
+                .child("Documents"),
+        )
+        .child(checkbox("prefs-scripts", s.scripts, "Let documents run their scripts (forms that calculate)"))
         .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(format!(
             "Current: {} pages, {} theme, gaps {} · rulers {}",
             if gaps { "gapped" } else { "touching" },

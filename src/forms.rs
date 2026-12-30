@@ -685,11 +685,16 @@ pub fn tab_move(doc: Doc, forward: bool, window: &mut Window, cx: &mut ripplet::
         .get_untracked()
         .filter(|f| f.doc == doc.id)
         .and_then(|f| order.iter().position(|&(field, widget)| field == f.field && widget == f.widget));
+    // From nowhere, begin on the page being read.
+    let here = doc.current.get_untracked();
+    let page_of = |&(field, widget): &(usize, usize)| {
+        doc.forms.with_untracked(|f| f.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page))
+    };
     let next = match current {
         Some(i) if forward => (i + 1) % order.len(),
         Some(i) => (i + order.len() - 1) % order.len(),
-        None if forward => 0,
-        None => order.len() - 1,
+        None if forward => order.iter().position(|w| page_of(w) >= Some(here)).unwrap_or(0),
+        None => order.iter().rposition(|w| page_of(w) <= Some(here)).unwrap_or(order.len() - 1),
     };
     let (field, widget) = order[next];
     if let Err(err) = focus_widget(doc, field, widget, false, window, cx) {
@@ -1215,7 +1220,7 @@ fn text_editor_overlay(
                 .autofocus()
                 .bare()
                 .text_size(size)
-                .placeholder(field.name.clone())
+                .placeholder(field.tooltip.clone().unwrap_or_else(|| field.name.clone()))
                 .on_submit(move |text| {
                     state.draft.set(text);
                     if let Err(err) = commit_draft(doc_for_enter) {
@@ -1374,6 +1379,7 @@ pub fn paint_fields(
     focused: Option<(usize, usize)>,
     accent: Hsla,
 ) {
+    let missing: Hsla = ripplet::gpui::rgb(0xe5484d).into();
     let origin = page_bounds.origin;
     for (fi, field) in fields.iter().enumerate() {
         for (wi, widget) in field.widgets.iter().enumerate() {
@@ -1405,6 +1411,12 @@ pub fn paint_fields(
                     fill(bounds, accent.opacity(alpha))
                         .border_widths(px(1.))
                         .border_color(accent.opacity(0.6)),
+                );
+            }
+            // Still to be filled in.
+            if field.required && !is_focused && field.value.concat().is_empty() {
+                window.paint_quad(
+                    fill(bounds, accent.opacity(0.)).border_widths(px(1.5)).border_color(missing),
                 );
             }
         }

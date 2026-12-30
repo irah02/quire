@@ -2759,3 +2759,52 @@ fn attachments_with_one_name_are_told_apart(cx: &mut TestAppContext) {
     saved.sort();
     assert_eq!(saved, ["first", "second"]);
 }
+
+#[gpui::test]
+fn a_documents_scripts_speak_and_can_be_turned_off(cx: &mut TestAppContext) {
+    let mut q = start(cx, "scripts");
+    let doc = q.open("field-guide.pdf");
+    for (name, x) in [("age", 72.), ("go", 200.)] {
+        let kind = match name {
+            "go" => pdfcraft_engine::NewField::Button { caption: "Go".into() },
+            _ => pdfcraft_engine::NewField::Text { multiline: false },
+        };
+        let rect = [x, 500., x + 90., 520.];
+        doc.apply(Edit::AddField { page: 0, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    let script = |name: &str, event: &str, script: &str| Edit::SetFieldScript {
+        name: name.into(),
+        event: event.into(),
+        script: Some(script.into()),
+    };
+    doc.apply(script("age", "validate", "console.println('checked ' + event.value);")).unwrap();
+    doc.apply(script("go", "mouse_up", "this.getField('age').value = '7';")).unwrap();
+    q.run("form.set", json!({ "name": "age", "value": "42" }));
+    let lines = q.run("tools.js_console", json!({}))["log_lines"].clone();
+    assert_eq!(lines, 1, "what the script printed");
+
+    crate::view::state().scripts.set(false);
+    settle(q.cx);
+    let off = press_field(&mut q, doc, "go").unwrap_err();
+    assert!(off.contains("scripts are off"), "{off}");
+    assert_eq!(field(doc, "age").value, ["42"]);
+    crate::view::state().scripts.set(true);
+    settle(q.cx);
+}
+
+#[gpui::test]
+fn tab_starts_on_the_page_being_read(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-tab");
+    let doc = q.open("field-guide.pdf");
+    for (name, page) in [("one", 0), ("three", 2)] {
+        let kind = pdfcraft_engine::NewField::Text { multiline: false };
+        let rect = [72., 500., 200., 520.];
+        doc.apply(Edit::AddField { page, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    doc.current.set(2);
+    q.cx.update(|window, cx| crate::forms::tab_move(doc, true, window, cx));
+    settle(q.cx);
+    q.cx.simulate_input("here");
+    crate::forms::page_clicked(doc);
+    assert_eq!(field(doc, "three").value, ["here"]);
+}

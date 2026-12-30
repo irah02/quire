@@ -254,6 +254,7 @@ impl Doc {
         let doc = Doc::track(id, name);
         doc.path.set(Some(path.to_path_buf()));
         doc.set_stamp(stamp);
+        crate::scripts::report(doc);
         Ok(doc)
     }
 
@@ -518,6 +519,7 @@ impl Doc {
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();
+        crate::scripts::report(*self);
         result
     }
 

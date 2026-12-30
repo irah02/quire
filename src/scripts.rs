@@ -40,6 +40,8 @@ struct Ui {
 }
 
 thread_local! {
+    /// The document the console log is about.
+    static LOG_OF: std::cell::Cell<Option<DocId>> = const { std::cell::Cell::new(None) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
 }
@@ -101,8 +103,31 @@ pub fn forget(doc: DocId) {
     }
 }
 
+/// The log is about one document at a time: another's starts empty.
+fn show_log_of(ui: Ui, doc: Option<DocId>) {
+    if LOG_OF.replace(doc) != doc {
+        ui.log.set(Vec::new());
+    }
+}
+
+/// Shows what the scripts of `doc` said by themselves, as it opened or was
+/// edited: messages as notices, the rest in the console.
+pub fn report(doc: Doc) {
+    let Some(ui) = try_ui() else { return };
+    let said = with_session(|s| s.take_js_output(doc.id));
+    for alert in &said.alerts {
+        toast::info(format!("{} says: {}", doc.name.get_untracked(), alert.text));
+    }
+    let errors = said.errors.iter().map(|e| format!("Error: {e}"));
+    let lines: Vec<String> = said.console.iter().cloned().chain(errors).collect();
+    if !lines.is_empty() {
+        untrack(|| append_log(ui, Some(doc.id), lines));
+    }
+}
+
 /// Adds lines to the console log, keeping it bounded.
-fn append_log(ui: Ui, lines: impl IntoIterator<Item = String>) {
+fn append_log(ui: Ui, doc: Option<DocId>, lines: impl IntoIterator<Item = String>) {
+    show_log_of(ui, doc);
     let mut log = ui.log.get_untracked();
     log.extend(lines);
     if log.len() > MAX_LOG_LINES {
@@ -180,7 +205,7 @@ fn execute(doc: Doc, script: &str, target: Option<&str>) -> Result<Value, String
     }
     let requests = handle_requests(doc, &outcome);
     if let Some(ui) = try_ui() {
-        append_log(ui, lines);
+        append_log(ui, Some(doc.id), lines);
     }
     let alerts: Vec<Value> =
         outcome.alerts.iter().map(|m| json!({"title": m.title, "text": m.text})).collect();
@@ -214,7 +239,7 @@ pub fn press_button(doc: Doc, script: &str, field: &str) -> Result<(), String> {
 fn run_console_ui(ui: Ui) {
     let Some(doc) = ui.doc.get_untracked().or_else(|| WORKSPACE.with(|w| w.borrow().and_then(|ws| ws.doc())))
     else {
-        append_log(ui, ["Error: No document is open".to_string()]);
+        append_log(ui, None, ["Error: No document is open".to_string()]);
         return;
     };
     let script = ui.input.get_untracked();
@@ -223,7 +248,7 @@ fn run_console_ui(ui: Ui) {
     }
     ui.doc.set(Some(doc));
     if let Err(error) = execute(doc, &script, None) {
-        append_log(ui, [format!("Error: {error}")]);
+        append_log(ui, Some(doc.id), [format!("Error: {error}")]);
     }
 }
 
@@ -561,6 +586,9 @@ fn docjs_body(ui: Ui) -> impl IntoElement {
 /// The `tools.js_console` command.
 fn js_console_command(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    if let Some(ui) = try_ui() {
+        untrack(|| show_log_of(ui, Some(doc.id)));
+    }
     let clear = args.opt::<bool>("clear")?.unwrap_or(false);
     if clear && let Some(ui) = try_ui() {
         untrack(|| ui.log.set(Vec::new()));

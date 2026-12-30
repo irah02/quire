@@ -3423,6 +3423,9 @@ fn command_properties(ws: Workspace, args: &Args) -> CommandResult {
                 None if !command::from_automation() && !fields.is_empty() => {
                     (fields[0].name.clone(), new_name)
                 }
+                None if fields.is_empty() => {
+                    return Err("This document has no form fields".to_string());
+                }
                 None => return Err("Pass field/name to choose a form field".to_string()),
             }
         }

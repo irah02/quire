@@ -841,8 +841,8 @@ fn action_from_args(args: &Args, pages: &[PageInfo], current: usize) -> Result<O
         };
         return Ok(Some(LinkAction::Page { page: target, zoom }));
     }
-    if let Some(value) = args.opt::<Value>("zoom")? {
-        let _ = parse_zoom_arg(&value)?;
+    if args.opt::<Value>("zoom")?.is_some() {
+        return Err("zoom needs to_page: the page it is for".to_string());
     }
     Ok(None)
 }
@@ -1403,8 +1403,11 @@ fn command_link(ws: Workspace, args: &Args) -> CommandResult {
                 || args.opt::<Value>("dashed")?.is_some()
                 || args.opt::<Value>("underline")?.is_some();
             let new_style = if style {
-                let _ = style_from_args(args, LinkStyle::default())?;
-                Some(style_from_args(args, LinkStyle::default())?)
+                // What isn't given stays as it is.
+                let now = with_document(doc.id, |d| {
+                    d.links().iter().find(|l| l.page == page && l.index == index).map(|l| l.style)
+                });
+                Some(style_from_args(args, now.flatten().unwrap_or_default())?)
             } else {
                 None
             };

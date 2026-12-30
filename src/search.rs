@@ -169,6 +169,17 @@ fn skipped_json(plan: &Replacement) -> Value {
     Value::Object(map)
 }
 
+/// How many matches were left alone, and why: "3 skipped: the font can't draw it".
+fn skipped_words(plan: &Replacement) -> String {
+    let whys: Vec<String> = plan
+        .skipped
+        .iter()
+        .filter(|(_, n)| **n > 0)
+        .map(|(why, n)| format!("{n} skipped: {}", why.wording()))
+        .collect();
+    whys.join("; ")
+}
+
 fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandResult {
     ensure_editable(doc)?;
     if request.find.trim().is_empty() {
@@ -317,10 +328,10 @@ fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandRes
                     "Replaced {} match(es) on {} page(s){}",
                     plan.replaced,
                     plan.pages.len(),
-                    if skipped > 0 { format!("; {skipped} skipped") } else { String::new() }
+                    if skipped > 0 { format!("; {}", skipped_words(&plan)) } else { String::new() }
                 ));
             } else if skipped > 0 {
-                toast::info(format!("Nothing replaced; {skipped} match(es) skipped"));
+                toast::info(format!("Nothing replaced; {}", skipped_words(&plan)));
             } else {
                 toast::info("No matches to replace");
             }

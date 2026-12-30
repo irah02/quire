@@ -825,7 +825,8 @@ fn convert_body(ui: Ui) -> impl IntoElement {
             div()
                 .text_size(t.scaled(12.))
                 .text_color(t.muted)
-                .child("Convert colours by the standard device formulas; profiles are not applied."),
+                .child("Convert colours by the standard device formulas; profiles are not applied. Gradients and patterns keep \
+                     their colours."),
         )
         .child(label_row(
             "Convert to",

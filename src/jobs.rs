@@ -275,7 +275,7 @@ pub fn finish(ws: Workspace, result: Result<Outcome, String>) -> Result<Value, S
             map.insert("path".into(), json!(doc.path.get_untracked().map(|p| p.display().to_string())));
         }
         toast::success(new.message);
-    } else if let Some(message) = message {
+    } else if let Some(message) = message.filter(|m| !m.is_empty()) {
         toast::success(message);
     }
     Ok(value)

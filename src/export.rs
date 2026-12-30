@@ -783,7 +783,11 @@ pub fn start_export_all_images(
                 ctx.progress(0.1 + 0.9 * (index + 1) as f32 / count.max(1) as f32);
             }
             ctx.progress(1.0);
-            let mut message = format!("Exported {count} {}", if count == 1 { "image" } else { "images" });
+            let mut message = match count {
+                0 => "There are no pictures to export on these pages".to_string(),
+                1 => "Exported 1 image".to_string(),
+                _ => format!("Exported {count} images"),
+            };
             if !extracted.skipped.is_empty() {
                 message.push_str(&format!(
                     " ({} not exported: {})",

@@ -2477,3 +2477,41 @@ fn a_scan_is_read_without_any_other_program(cx: &mut TestAppContext) {
     }
     assert!(text.contains("The quick brown fox jumps over the lazy dog"), "{text}");
 }
+
+#[gpui::test]
+fn changing_one_thing_about_a_link_keeps_the_rest(cx: &mut TestAppContext) {
+    let mut q = start(cx, "link-style");
+    let doc = q.open("field-guide.pdf");
+    let place = json!({ "page": 1, "rect": [100, 60, 200, 80], "url": "https://example.org/", "visible": true, "width": 3 });
+    q.run("edit.link", place);
+    let link = |q: &mut Quire| {
+        let all = q.run("edit.link", json!({ "action": "list" }));
+        all["links"].as_array().unwrap().iter().find(|l| l["url"] == "https://example.org/").unwrap().clone()
+    };
+    let index = link(&mut q)["index"].clone();
+    q.run("edit.link", json!({ "action": "edit", "page": 1, "index": index, "color": "#ff0000" }));
+    let after = link(&mut q);
+    assert_eq!((&after["width"], &after["visible"]), (&json!(3.0), &json!(true)), "{after}");
+    assert_eq!(doc.page_count(), 6);
+}
+
+/// Messages say what happened, also when it was nothing.
+#[gpui::test]
+fn no_message_is_empty_or_claims_too_much(cx: &mut TestAppContext) {
+    let mut q = start(cx, "messages");
+    let said = |q: &mut Quire, id: &str, args: Value| {
+        for t in ripplet::toast::current() {
+            ripplet::toast::dismiss(t.id);
+        }
+        q.run(id, args);
+        ripplet::toast::current().iter().map(|t| t.message.to_string()).collect::<Vec<_>>()
+    };
+    q.open("field-guide.pdf");
+    let links = said(&mut q, "edit.links_from_urls", json!({}));
+    assert!(links.len() == 1 && links[0].starts_with("No unlinked"), "{links:?}");
+    let dir = q.dir.join("pictures");
+    let none = said(&mut q, "export.all_images", json!({ "dir": dir }));
+    assert_eq!(none, ["There are no pictures to export on these pages"]);
+    let replaced = said(&mut q, "edit.replace", json!({ "find": "the", "replace": "日本", "all": true }));
+    assert!(replaced[0].contains("skipped: the "), "it says why: {replaced:?}");
+}

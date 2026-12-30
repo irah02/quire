@@ -24,6 +24,10 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - **Recognize Text works without Tesseract.** Quire's own engine never had the files it reads with, so on most
   computers it only gave an error. It now offers to download them the first time, 12 MB, and works offline after
   that. It reads English; for a language it can't read, it says that Tesseract is needed instead of guessing.
+- Find and Replace says why it left matches alone, such as a font that can't draw the new text.
+- Converting colours says beforehand that gradients and patterns keep theirs.
+- Some searches ended with an empty green message.
+- Changing one thing about a link by command no longer resets its colour and width.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

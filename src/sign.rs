@@ -1214,6 +1214,9 @@ fn command_trust(ws: Workspace, args: &Args) -> CommandResult {
         }
         certs.extend(loaded);
     }
+    if certs.is_empty() && !command::from_automation() {
+        return Err("Open the Signatures panel and choose Trust Signer on a signature".to_string());
+    }
     if certs.is_empty() {
         return Err("pass field (a signature to trust) or certificate (a .pem/.cer file)".to_string());
     }

@@ -117,6 +117,16 @@ fn list_json(doc: Doc) -> Value {
     })
 }
 
+/// The attachment a command is about: by its place in the list, from 1, as
+/// several can have one name, or by name or document-level key.
+fn wanted(list: &[AttachmentInfo], args: &Args) -> Result<usize, String> {
+    match args.opt::<usize>("index")? {
+        Some(at) if (1..=list.len()).contains(&at) => Ok(at - 1),
+        Some(at) => Err(format!("There is no attachment {at}: the document has {}", list.len())),
+        None => find_index(list, &args.get::<String>("name")?),
+    }
+}
+
 /// Finds an attachment by its name or document-level key.
 fn find_index(list: &[AttachmentInfo], name: &str) -> Result<usize, String> {
     if let Some(index) = list.iter().position(|a| a.key.as_deref() == Some(name) || a.name == name) {
@@ -154,6 +164,7 @@ const RUNNABLE: &[&str] = &[
     "appref-ms",
     "bash",
     "bat",
+    "chm",
     "cmd",
     "com",
     "command",
@@ -163,9 +174,11 @@ const RUNNABLE: &[&str] = &[
     "desktop",
     "dmg",
     "exe",
+    "fileloc",
     "flatpakref",
     "gadget",
     "hta",
+    "inetloc",
     "inf",
     "jar",
     "jnlp",
@@ -184,6 +197,8 @@ const RUNNABLE: &[&str] = &[
     "ps1",
     "py",
     "pyw",
+    "pyz",
+    "pyzw",
     "rb",
     "reg",
     "rpm",
@@ -206,6 +221,7 @@ const RUNNABLE: &[&str] = &[
     "ws",
     "wsf",
     "wsh",
+    "xll",
     "zsh",
 ];
 
@@ -457,7 +473,7 @@ fn attachment_row(index: usize, attachment: &AttachmentInfo) -> ripplet::gpui::S
                         )
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            command::trigger("attachments.open", Args::new().with("name", open_name.clone()));
+                            command::trigger("attachments.open", Args::new().with("index", index + 1));
                         }),
                     ),
                 )
@@ -471,7 +487,7 @@ fn attachment_row(index: usize, attachment: &AttachmentInfo) -> ripplet::gpui::S
                         )
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            command::trigger("attachments.save", Args::new().with("name", save_name.clone()));
+                            command::trigger("attachments.save", Args::new().with("index", index + 1));
                         }),
                     ),
                 ),
@@ -496,14 +512,17 @@ pub fn register_commands(ws: Workspace) {
         Command::new("attachments.open", "Open Attachment")
             .category("Document")
             .description("Write an embedded file to a temporary file and open it with the default app")
-            .param(Param::string("name", "The attachment's name or key"))
+            .param(Param::string("name", "The attachment's name or key").optional())
+            .param(
+                Param::integer("index", "Its place in the list, from 1, when several have one name")
+                    .optional(),
+            )
             .hide_from_palette()
             .enabled_when(move || ws.doc().is_some())
             .run_with(move |args| {
-                let name: String = args.get("name")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
                 let list = doc.attachments.get_untracked();
-                let index = find_index(&list, &name)?;
+                let index = wanted(&list, args)?;
                 start_open(ws, doc, index)
             }),
     );
@@ -511,18 +530,21 @@ pub fn register_commands(ws: Workspace) {
         Command::new("attachments.save", "Save Attachment")
             .category("Document")
             .description("Save an embedded file to a path; asks for the path interactively when left out")
-            .param(Param::string("name", "The attachment's name or key"))
+            .param(Param::string("name", "The attachment's name or key").optional())
+            .param(
+                Param::integer("index", "Its place in the list, from 1, when several have one name")
+                    .optional(),
+            )
             .param(
                 Param::string("path", "Where to save the file (asks in a dialog when left out)").optional(),
             )
             .hide_from_palette()
             .enabled_when(move || ws.doc().is_some())
             .run_with(move |args| {
-                let name: String = args.get("name")?;
                 let path = args.opt::<String>("path")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
                 let list = doc.attachments.get_untracked();
-                let index = find_index(&list, &name)?;
+                let index = wanted(&list, args)?;
                 if let Some(path) = path {
                     if path.trim().is_empty() {
                         return Err("Choose a path to save the attachment to".to_string());

@@ -130,7 +130,8 @@ impl SecurityInfo {
             None if encrypted => (None, false, false, PermissionsInfo::default(), "unknown".to_string()),
             None => (None, false, false, PermissionsInfo::all(), "unencrypted".to_string()),
         };
-        let restricted = encrypted && !owner && !permissions.all_allowed();
+        // Not by protection that was just added: that is for others.
+        let restricted = encrypted && !owner && !pending && !permissions.all_allowed();
         Self {
             encrypted,
             method,
@@ -774,12 +775,22 @@ fn confirm_protect(dialog: ProtectDialog) {
         protection.copy = false;
         protection.accessibility = true;
     }
-    if algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
+    let no_low = algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low;
+    if no_low {
         protection.printing = Printing::None;
     }
+    let owner = protection.permissions_password.clone();
     match doc.apply(Edit::Protect(protection)) {
         Ok(()) => {
             close_protect(dialog);
+            if let Some(owner) = owner {
+                doc.keep_owner_password(&owner);
+            }
+            if no_low {
+                toast::info(
+                    "40-bit protection can't allow only low-resolution printing, so it forbids printing",
+                );
+            }
             toast::success("Password protection will be applied when you save");
         }
         Err(e) => {
@@ -1130,7 +1141,11 @@ pub fn protect_command(doc: Doc, args: &Args) -> Result<Value, String> {
     if protection.algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
         protection.printing = Printing::None;
     }
+    let owner = protection.permissions_password.clone();
     doc.apply(Edit::Protect(protection))?;
+    if let Some(owner) = owner {
+        doc.keep_owner_password(&owner);
+    }
     let mut security = snapshot_json(doc);
     if let Some(obj) = security.as_object_mut() {
         obj.insert("pending".into(), json!(true));

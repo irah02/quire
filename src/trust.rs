@@ -118,6 +118,7 @@ pub fn short(text: &str, most: usize) -> String {
 fn question(state: State) -> impl IntoElement {
     let t = use_theme();
     let certs = ASKED.with_borrow(|c| c.iter().map(details).collect::<Vec<_>>());
+    let issues = ASKED.with_borrow(|c| c.iter().any(|c| c.is_ca));
     div()
         .w(px(520.))
         .flex()
@@ -128,6 +129,12 @@ fn question(state: State) -> impl IntoElement {
              any name, so first compare the SHA-256 fingerprint with one you got from the signer some \
              other way.",
         ))
+        .when(issues, |d| {
+            d.child(div().text_size(t.scaled(13.)).font_weight(ripplet::gpui::FontWeight::MEDIUM).child(
+                "This certificate can issue others. Trusting it also trusts everyone it issues one to, \
+                 under any name.",
+            ))
+        })
         .children(certs)
         .child(
             div()

@@ -27,6 +27,8 @@ thread_local! {
     static ROOTS: RefCell<HashMap<DocId, Root>> = RefCell::new(HashMap::new());
     /// Each document's file, as it was when Quire last read or wrote it.
     static ON_DISK: RefCell<HashMap<DocId, FileStamp>> = RefCell::new(HashMap::new());
+    /// The passwords given to lift documents' restrictions.
+    static OWNERS: RefCell<HashMap<DocId, String>> = RefCell::new(HashMap::new());
 }
 
 /// Runs `f` with the engine's session.
@@ -523,8 +525,22 @@ impl Doc {
     /// lifting its restrictions for this session. Not an undoable edit.
     pub fn unlock(&self, password: &str) -> Result<(), String> {
         let result = with_session(|s| s.unlock(self.id, password)).map_err(|e| e.to_string());
+        if result.is_ok() {
+            self.keep_owner_password(password);
+        }
         self.sync();
         result
+    }
+
+    /// Keeps the password that lifts the document's restrictions while it is
+    /// open, for work done on a copy of it in another thread.
+    pub fn keep_owner_password(&self, password: &str) {
+        OWNERS.with(|o| o.borrow_mut().insert(self.id, password.to_string()));
+    }
+
+    /// The password [`keep_owner_password`](Self::keep_owner_password) kept.
+    pub fn owner_password(&self) -> Option<String> {
+        OWNERS.with(|o| o.borrow().get(&self.id).cloned())
     }
 
     /// Reverses the last edit.
@@ -615,6 +631,7 @@ impl Doc {
     /// Closes the document and frees its signals.
     pub fn close(&self) {
         crate::recovery::forget(self.id);
+        OWNERS.with(|o| o.borrow_mut().remove(&self.id));
         with_session(|s| s.close(self.id));
         crate::pages::forget(self.id);
         crate::find::forget(self.id);

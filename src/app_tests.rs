@@ -2723,3 +2723,39 @@ fn a_file_opened_from_here_has_its_whole_path(_: &mut TestAppContext) {
     assert!(doc.path.get_untracked().unwrap().is_absolute());
     doc.close();
 }
+
+#[gpui::test]
+fn a_document_can_be_signed_once_its_restrictions_are_lifted(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign-unlocked");
+    let doc = q.open("field-guide.pdf");
+    let locked = q.dir.join("locked.pdf");
+    q.run("document.protect", json!({ "permissions_password": "owner", "changes": "none" }));
+    assert!(!doc.security.get_untracked().restricted, "it doesn't restrict who protected it");
+    q.run("file.save-as", json!({ "path": locked }));
+    q.run("file.close", json!({}));
+    q.run("file.open", json!({ "path": locked }));
+    let to = q.dir.join("signed.pdf");
+    assert!(q.try_run("sign.digital", signing("quire-test", &to)).is_err(), "restricted");
+    q.run("document.unlock", json!({ "password": "owner" }));
+    assert_eq!(q.run("sign.digital", signing("quire-test", &to))["signed"], true);
+}
+
+#[gpui::test]
+fn attachments_with_one_name_are_told_apart(cx: &mut TestAppContext) {
+    let mut q = start(cx, "attachments-twins");
+    q.open("field-guide.pdf");
+    for text in ["first", "second"] {
+        let folder = q.dir.join(text);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), text).unwrap();
+        q.run("edit.attach", json!({ "path": folder.join("notes.txt") }));
+    }
+    let mut saved = Vec::new();
+    for at in [1, 2] {
+        let to = q.dir.join(format!("{at}.txt"));
+        q.run("attachments.save", json!({ "index": at, "path": to }));
+        saved.push(std::fs::read_to_string(&to).unwrap());
+    }
+    saved.sort();
+    assert_eq!(saved, ["first", "second"]);
+}

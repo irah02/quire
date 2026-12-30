@@ -935,6 +935,7 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
     }
     let (bytes, doc_password) =
         doc::working_source(doc_id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let owner_password = doc.owner_password();
     let date = with_session(|s| s.signing_date());
     let doc_name = doc.name.get_untracked();
     let output = request.output.clone();
@@ -977,8 +978,12 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
             let mut session = Session::new();
             // Its scripts have run where it is open.
             session.set_javascript(false);
-            let opened = session
-                .open(doc_name, None, bytes.clone(), doc_password.as_deref())
+            // With the password that lifts its restrictions, if one was given
+            // and still is the one: signing may be among them.
+            let as_owner = owner_password
+                .and_then(|owner| session.open(doc_name.clone(), None, bytes.clone(), Some(&owner)).ok());
+            let opened = as_owner
+                .map_or_else(|| session.open(doc_name, None, bytes.clone(), doc_password.as_deref()), Ok)
                 .map_err(|e| format!("Couldn't open the document for signing: {e}"))?;
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());

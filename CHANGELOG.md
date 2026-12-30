@@ -52,6 +52,10 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
   all pages, as it says.
 - Combining files says why one was left out.
 - A file opened by a relative path is found again after an update or a crash.
+- A document whose restrictions were lifted with its password can be signed.
+- Of several attachments with one name, the one chosen is opened or saved. More types of attachment that could run a
+  program are only ever saved.
+- The question before trusting a signer says when that also trusts everyone the signer issues certificates to.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

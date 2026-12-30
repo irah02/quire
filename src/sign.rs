@@ -868,7 +868,7 @@ fn confirm_dialog(ui: Ui) {
         page: target.page,
         rect: target.rect,
         field: target.field.clone(),
-        certify: target.certify,
+        certify: target.certify.map(|_| ui.permission.get_untracked()),
         reason: trim_opt(Some(ui.reason.get_untracked())),
         location: trim_opt(Some(ui.location.get_untracked())),
         contact: trim_opt(Some(ui.contact.get_untracked())),

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pdfcraft_engine::actions::{self, Action, Step};
+use pdfcraft_engine::ocr::{EngineChoice, OcrSettings};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
@@ -355,6 +356,16 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
     if files.is_empty() {
         return Err("Choose at least one PDF file or a folder with PDF files".to_string());
     }
+    let reads = action.steps.contains(&Step::RecognizeText);
+    if reads {
+        let (again, inputs, to) = (action.clone(), files.clone(), output.clone());
+        let settings = OcrSettings { engine: EngineChoice::Ocrs, ..OcrSettings::default() };
+        let go = move |_| start_action(ws, again, inputs, to);
+        if crate::ocr_files::ready(settings, None, go)?.is_none() {
+            return Ok(json!({ "asking": true }));
+        }
+    }
+    let models = crate::ocr_files::folder().ok();
     let action_name = action.name.clone();
     let total = files.len();
     let javascript = crate::doc::with_session(|s| s.javascript());
@@ -362,6 +373,9 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
     jobs::run(
         format!("Running {action_name}…"),
         move |ctx| {
+            if reads {
+                crate::ocr_files::load(models.as_deref())?;
+            }
             std::fs::create_dir_all(&output)
                 .map_err(|e| format!("Couldn't create {}: {e}", output.display()))?;
             let mut done = 0usize;
@@ -435,6 +449,8 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     if done == 1 { "" } else { "s" }
                 )
             };
+            // The first reason is said; all are in the result.
+            let trouble = errors.first().map(|first| format!("{message}. {first}"));
             Ok(Outcome {
                 value: json!({
                     "action": action_name,
@@ -443,12 +459,19 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     "failed": failed,
                     "files": results,
                     "errors": errors,
+                    "trouble": trouble,
                 }),
                 open: None,
-                toast: Some(message),
+                toast: trouble.is_none().then_some(message),
             })
         },
-        move |result| jobs::finish(ws, result),
+        move |result| {
+            let value = jobs::finish(ws, result)?;
+            if let Some(trouble) = value["trouble"].as_str() {
+                toast::error(trouble.to_string());
+            }
+            Ok(value)
+        },
     )
 }
 

@@ -83,6 +83,7 @@ mod view;
 mod viewer;
 mod wordcount;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -97,7 +98,7 @@ use crate::view::use_theme;
 
 fn main() {
     bench::launched();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
     let files: Arc<Vec<PathBuf>> =
         Arc::new(pdf_args(args.into_iter()).into_iter().map(PathBuf::from).collect());
@@ -111,6 +112,11 @@ fn main() {
         .font(include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf"))
         .font_family("Instrument Sans")
         .automation(true)
+        .on_open_files(|files| {
+            for file in files {
+                command::trigger("file.open", Args::new().with("path", file));
+            }
+        })
         .remember_window()
         .run(move || {
             let files = files.clone();
@@ -142,16 +148,16 @@ fn outside_the_app() -> Result<(), String> {
 
 /// The files to open: arguments that aren't automation flags (or a `--run`
 /// command and its JSON arguments).
-fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
+fn pdf_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut files = Vec::new();
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         if arg == "--run" {
             args.next();
-            if args.peek().is_some_and(|a| a.trim_start().starts_with('{')) {
+            if args.peek().is_some_and(|a| a.to_string_lossy().trim_start().starts_with('{')) {
                 args.next();
             }
-        } else if !arg.starts_with("--") {
+        } else if !arg.to_string_lossy().starts_with("--") {
             files.push(arg);
         }
     }
@@ -222,8 +228,11 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         edit_text::init();
         edit_text::watch_active(ws);
         redact::init();
+        redact::watch_active(ws);
         sanitize::init();
+        sanitize::watch_active(ws);
         print::init();
+        print::watch_active(ws);
         forms::init();
         forms_author::init();
         forms_author::watch_active(ws);

@@ -538,15 +538,17 @@ fn restore_body(state: State) -> impl IntoElement {
         .child(
             div()
                 .flex()
-                .justify_end()
+                // Drawn from the right: Tab, and Enter at once, start at the answer that
+                // loses nothing.
+                .flex_row_reverse()
                 .gap_2()
-                .child(
-                    button("recovery-discard", "Discard", Variant::Ghost)
-                        .on_click(|_, _, _| command::trigger("recovery.discard", Args::new())),
-                )
                 .child(
                     button("recovery-restore", "Restore", Variant::Primary)
                         .on_click(|_, _, _| command::trigger("recovery.restore", Args::new())),
+                )
+                .child(
+                    button("recovery-discard", "Discard", Variant::Ghost)
+                        .on_click(|_, _, _| command::trigger("recovery.discard", Args::new())),
                 ),
         )
 }

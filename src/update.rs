@@ -37,7 +37,7 @@ pub fn init(ws: Workspace, cx: &mut ripplet::gpui::App) {
 /// Whether an agent or script runs this Quire: it isn't asked anything, and
 /// doesn't go online by itself.
 fn driven() -> bool {
-    std::env::args().any(|a| matches!(a.as_str(), "--run" | "--mcp" | "--json"))
+    std::env::args_os().any(|a| matches!(a.to_str(), Some("--run" | "--mcp" | "--json")))
 }
 
 /// The updater. Only once [`init`] has run.

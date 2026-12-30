@@ -28,6 +28,18 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - Converting colours says beforehand that gradients and patterns keep theirs.
 - Some searches ended with an empty green message.
 - Changing one thing about a link by command no longer resets its colour and width.
+- **In "Save changes?" and "Restore Unsaved Documents", pressing Enter at once threw the work away**, as the keyboard
+  started on that button. It now saves, and restores.
+- On a Mac, a PDF opened from Finder or with "Open With" started Quire without the PDF.
+- On a new Windows, Quire could fail to start because of a missing `VCRUNTIME140.dll`. It no longer needs it.
+- A file whose name isn't valid Unicode no longer ends Quire at start.
+- Redacting whole pages also removes what a page's crop hides. It stayed in the file before. Find text and redact also
+  looks in hidden comments, and names pages it couldn't read to the end.
+- Certifying uses the "Permitted actions" you choose. It always allowed filling in forms.
+- Closing a document with its Print, Sanitize or redaction dialog open could end Quire.
+- Printing with "Fit" fits the paper in the printer. Before, a larger document was cut off, or refused on Windows.
+- Export to Text never replaces a file that is already there.
+- The Action Wizard can recognize text without having done it elsewhere first, and says why a file failed.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

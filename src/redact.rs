@@ -172,6 +172,24 @@ pub fn init() {
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
+/// Closes the dialogs here when another document is in front, or none: they
+/// would mark or change that one.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    let before = std::cell::Cell::new(ws.active.get_untracked());
+    effect(move || {
+        let active = ws.active.get();
+        if before.replace(active) != active {
+            untrack(|| {
+                for open in [ui.confirm_open, ui.pages_open, ui.search_open] {
+                    open.set(false);
+                }
+                PENDING_APPLY.with(|p| p.borrow_mut().take());
+            });
+        }
+    });
+}
+
 fn prefs() -> RedactPrefs {
     PREFS.with(|p| p.borrow().clone())
 }
@@ -780,12 +798,18 @@ fn mark_pages(doc: Doc, pages: &[usize]) -> Result<Value, String> {
     if infos.is_empty() {
         return Err("The document has no pages".to_string());
     }
+    // All of the page, with what a crop hides: that is in the file too.
+    let boxes = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
     let mut edits = Vec::new();
     let mut marked = Vec::new();
     for &page in pages {
         let Some(info) = infos.get(page) else { continue };
-        let c = info.crop;
-        let quad = rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+        let mut c = info.crop.map(f64::from);
+        if let Some(b) = boxes.get(page) {
+            let m = b[0]; // The media box.
+            c = [c[0].min(m[0]), c[1].min(m[1]), c[2].max(m[2]), c[3].max(m[3])];
+        }
+        let quad = rect_quad(c);
         edits.push(mark_edit(page, vec![quad], None));
         marked.push(page + 1);
     }
@@ -1009,6 +1033,7 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     // Also in hidden layers: they are in the file, for anyone to show.
     let layers = doc.layers.get_untracked();
     config.layers = Arc::new(layers.iter().map(|l| (l.id.0 as i32, i32::from(l.id.1), true)).collect());
+    config.hide_comments = false;
     let (source, _) =
         crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let infos = doc.pages.get_untracked().clone();
@@ -1038,6 +1063,9 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
                     unread.push(page);
                     continue;
                 };
+                if text.truncated {
+                    unread.push(page);
+                }
                 let hits = match &spec_work {
                     SearchSpec::Phrase { text: needle, case_sensitive, whole_words } => {
                         text.find_opts(needle, *case_sensitive, *whole_words)

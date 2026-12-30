@@ -430,7 +430,7 @@ fn confirm_text(ws: Workspace, ui: Ui) {
             return Err("Choose an output folder".to_string());
         }
         let stem = file_stem(&doc.name.get_untracked());
-        let path = PathBuf::from(dir).join(format!("{stem}.txt"));
+        let path = crate::files::free_path(Path::new(&dir), &format!("{stem}.txt"))?;
         start_export_text(ws, doc, pages, path)?;
         Ok(())
     })();

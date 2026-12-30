@@ -74,6 +74,19 @@ pub fn init() {
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
+/// Closes the dialog when another document is in front, or none.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || ui.doc.get_untracked().map(|d| d.id),
+        move || {
+            ui.open.set(false);
+            ui.doc.set(None);
+        },
+    );
+}
+
 /// Opens the Print dialog for `doc`.
 pub fn open(doc: Doc) {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
@@ -166,7 +179,12 @@ fn print_document(
         copies: u32::try_from(copies).unwrap_or(1),
         collate: true,
         duplex: None,
-        scaling: spool::Scaling::Exact,
+        // "Fit" is to the paper in the printer, which may not be the one
+        // guessed from the first page.
+        scaling: match size {
+            PrintSize::Fit => spool::Scaling::ShrinkToFit,
+            PrintSize::Actual => spool::Scaling::Exact,
+        },
         grayscale: false,
         grey_pages: false,
         title: doc.name.get_untracked(),

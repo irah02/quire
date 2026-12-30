@@ -2515,3 +2515,72 @@ fn no_message_is_empty_or_claims_too_much(cx: &mut TestAppContext) {
     let replaced = said(&mut q, "edit.replace", json!({ "find": "the", "replace": "日本", "all": true }));
     assert!(replaced[0].contains("skipped: the "), "it says why: {replaced:?}");
 }
+
+// ---- Found by the audit before 0.6 ----------------------------------------
+
+#[gpui::test]
+fn dialogs_about_a_document_close_with_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs-close");
+    for id in ["file.print", "document.sanitize", "redact.pages", "redact.search"] {
+        q.open("field-guide.pdf");
+        q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(ripplet::testing::exists(q.cx, "modal"), "{id}");
+        q.run("file.close", json!({}));
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id}");
+    }
+    q.open("field-guide.pdf");
+    q.run("redact.pages", json!({ "pages": [2] }));
+    q.choose("redact.apply", Args::new()).unwrap();
+    assert!(ripplet::testing::exists(q.cx, "modal"));
+    q.ws.docs.get_untracked()[0].dirty.set(false);
+    q.run("file.close", json!({}));
+    assert!(!ripplet::testing::exists(q.cx, "modal"));
+}
+
+#[gpui::test]
+fn redacting_a_page_also_removes_what_its_crop_hides(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact-crop");
+    let doc = q.open("compare-old.pdf");
+    let text =
+        |q: &mut Quire| q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap().trim().to_string();
+    assert!(text(&mut q).contains("Project"));
+    // Nothing of the text is left in view.
+    q.run("page.crop", json!({ "pages": [1], "margins": [0, 0, 0, 780] }));
+    q.run("redact.pages", json!({ "pages": [1] }));
+    q.run("redact.apply", json!({}));
+    q.run("page.crop", json!({ "pages": [1], "remove": true }));
+    assert_eq!(text(&mut q), "", "gone from the file");
+    assert_eq!(doc.page_count(), 1);
+}
+
+#[gpui::test]
+fn exporting_text_from_the_dialog_never_replaces_a_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "export-text-twice");
+    q.open("field-guide.pdf");
+    let mine = q.dir.join("field-guide.txt");
+    std::fs::write(&mine, "mine").unwrap();
+    q.choose("export.text", Args::new()).unwrap();
+    click(q.cx, "export-text-ok");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(
+        std::fs::read_dir(&q.dir)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "txt"))
+            .count(),
+        2
+    );
+}
+
+/// Without the files to read with, the wizard asks for them; it doesn't fail
+/// on every scan.
+#[gpui::test]
+fn the_wizard_asks_for_text_recognition_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "wizard-ocr");
+    let scans = q.dir.join("scans");
+    std::fs::create_dir_all(&scans).unwrap();
+    std::fs::copy(q.copy("scan-sample.pdf"), scans.join("scan.pdf")).unwrap();
+    let args = Args::new().with("input", &scans).with("output", q.dir.join("out"));
+    q.choose("actions.optimize_scans", args).unwrap();
+    assert!(ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+}

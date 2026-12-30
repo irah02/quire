@@ -233,29 +233,54 @@ pub struct Doc {
     pub signatures: Signal<Arc<Vec<crate::sign::SignatureEntry>>>,
 }
 
-impl Doc {
-    /// Opens a file, optionally with a password (user or owner).
-    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+/// A file read and prepared, which can happen on any thread, but not shown yet.
+pub struct ReadFile {
+    path: PathBuf,
+    name: String,
+    stamp: Option<FileStamp>,
+    prepared: pdfcraft_engine::PreparedDocument,
+}
+
+impl ReadFile {
+    pub fn read(
+        context: &pdfcraft_engine::OpenContext,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<Self, OpenFailure> {
         // Whatever folder Quire is in later, after an update or a crash.
-        let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         // Before reading: a change in between then counts as one.
-        let stamp = FileStamp::of(path);
-        let bytes = std::fs::read(path)
+        let stamp = FileStamp::of(&path);
+        let bytes = std::fs::read(&path)
             .map_err(|e| OpenFailure::Other(format!("Couldn't read {}: {e}", path.display())))?;
         let name =
             path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let file = Some(path.display().to_string());
-        let id =
-            with_session(|s| s.open(name.clone(), file, Arc::new(bytes), password)).map_err(|e| match e {
+        let prepared =
+            context.prepare_open(name.clone(), file, Arc::new(bytes), password).map_err(|e| match e {
                 OpenError::NeedsPassword => OpenFailure::NeedsPassword,
                 OpenError::WrongPassword => OpenFailure::WrongPassword,
                 other => OpenFailure::Other(format!("Couldn't open {name}: {other}")),
             })?;
-        let doc = Doc::track(id, name);
-        doc.path.set(Some(path.to_path_buf()));
-        doc.set_stamp(stamp);
+        Ok(ReadFile { path, name, stamp, prepared })
+    }
+}
+
+impl Doc {
+    /// Opens a file, optionally with a password (user or owner).
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+        let context = with_session(|s| s.open_context());
+        ReadFile::read(&context, path, password).map(Doc::open_read)
+    }
+
+    /// Shows a file that has been read.
+    fn open_read(file: ReadFile) -> Doc {
+        let id = with_session(|s| s.commit_open(file.prepared));
+        let doc = Doc::track(id, file.name);
+        doc.path.set(Some(file.path));
+        doc.set_stamp(file.stamp);
         crate::scripts::report(doc);
-        Ok(doc)
+        doc
     }
 
     /// The document's file as Quire last read or wrote it.
@@ -1107,7 +1132,20 @@ impl Workspace {
             );
             return Ok(doc);
         }
-        let doc = Doc::open_with_password(path, password)?;
+        Ok(self.show(Doc::open_with_password(path, password)?, path))
+    }
+
+    /// Shows a file read in the background, or the document it is open as by now.
+    pub fn show_read(&self, file: ReadFile) -> Doc {
+        let path = file.path.clone();
+        if let Some(doc) = self.opened(&path) {
+            self.active.set(Some(doc.id));
+            return doc;
+        }
+        self.show(Doc::open_read(file), &path)
+    }
+
+    fn show(&self, doc: Doc, path: &Path) -> Doc {
         crate::reading::resume(doc, path);
         self.add(doc);
         crate::home::record_opened(
@@ -1116,7 +1154,7 @@ impl Workspace {
             std::fs::metadata(path).map_or(0, |m| m.len()),
         );
         crate::covers::remember(doc, path);
-        Ok(doc)
+        doc
     }
 
     /// Closes a document and shows its neighbour.

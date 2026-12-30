@@ -162,6 +162,10 @@ pub fn open_recent(ws: Workspace, index: i64) -> CommandResult {
     if !path.is_file() {
         return Err(format!("Couldn't open {}: the file is missing", entry.name));
     }
+    if !command::from_automation() && security::is_large(&path) {
+        security::open_path(ws, &path);
+        return Ok(json!({ "opening": true, "path": entry.path }));
+    }
     match ws.open_path_with_password(&path, None) {
         Ok(doc) => Ok(json!({
             "name": doc.name.get_untracked(),

@@ -8,6 +8,7 @@
 //! open with an error so it can be retried.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use pdfcraft_engine::{Algorithm, Changes, DocId, Document, Edit, Printing, Protection};
@@ -16,7 +17,7 @@ use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, OpenFailure, Workspace};
+use crate::doc::{Doc, OpenFailure, ReadFile, Workspace};
 use crate::view::use_theme;
 
 /// One permission bit of the opening password, as Document Properties shows
@@ -266,10 +267,51 @@ pub fn notice_bar(ws: Workspace) -> AnyElement {
 // Opening files with passwords
 // ===========================================================================
 
+/// Files up to this many bytes are opened at once.
+const READ_AT_ONCE: u64 = 4 << 20;
+
 /// Opens `path`, showing the password prompt when the file needs a password.
+/// A large file is read in the background, so that the window goes on working.
 pub fn open_path(ws: Workspace, path: &Path) {
-    match ws.open_path_with_password(path, None) {
-        Ok(_) => {}
+    if !is_large(path) || ws.opened(path).is_some() {
+        return open_path_now(ws, path);
+    }
+    let path = path.to_path_buf();
+    // Asked for twice, it is still read once.
+    if !READING.with(|r| r.borrow_mut().insert(path.clone())) {
+        return;
+    }
+    let context = crate::doc::with_session(|s| s.open_context());
+    let of = path.clone();
+    let done = channel(move |read: Result<ReadFile, OpenFailure>| {
+        READING.with(|r| r.borrow_mut().remove(&of));
+        opened(ws, &of, read.map(|file| _ = ws.show_read(file)));
+    });
+    let from = path.clone();
+    let reader = std::thread::Builder::new().name("quire-open".into()).spawn(move || {
+        done.send(ReadFile::read(&context, &from, None));
+    });
+    if reader.is_err() {
+        READING.with(|r| r.borrow_mut().remove(&path));
+        open_path_now(ws, &path);
+    }
+}
+
+/// Opens `path` before going on, for what needs the document next.
+pub fn open_path_now(ws: Workspace, path: &Path) {
+    opened(ws, path, ws.open_path_with_password(path, None).map(|_| ()));
+}
+
+/// Whether a file takes long enough to read that the window shouldn't wait.
+pub fn is_large(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > READ_AT_ONCE)
+}
+
+/// Asks for the password of a file that needs one, and says why another
+/// couldn't be opened.
+fn opened(ws: Workspace, path: &Path, result: Result<(), OpenFailure>) {
+    match result {
+        Ok(()) => {}
         Err(OpenFailure::NeedsPassword | OpenFailure::WrongPassword) => {
             prompt_open(ws, path.to_path_buf());
         }
@@ -317,6 +359,8 @@ struct PasswordPrompt {
 thread_local! {
     static PROMPT: RefCell<Option<PasswordPrompt>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
+    /// Files being read in the background.
+    static READING: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// Protected files waiting for their password, oldest first.
     static PENDING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }

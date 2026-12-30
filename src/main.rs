@@ -258,7 +258,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         panes::init(ws, side);
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
-        commands::open_paths(ws, files.iter().cloned());
+        for file in files.iter() {
+            security::open_path_now(ws, file);
+        }
         reading::keep_layout(false);
         menubar::install(cx, ws);
         recovery::start_autosave(ws);

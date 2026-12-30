@@ -2871,3 +2871,45 @@ fn dropdowns_work_from_the_keyboard(cx: &mut TestAppContext) {
     press(q.cx, "escape");
     assert_eq!(field(doc, "pick").picked, [2], "Escape chooses nothing");
 }
+
+/// A large file is read in the background, once, and then shown.
+#[gpui::test]
+fn large_files_open_in_the_background(cx: &mut TestAppContext) {
+    let mut q = start(cx, "open-large");
+    q.cx.executor().allow_parking();
+    let ws = q.ws;
+    // Filled up after its end, which PDF readers allow.
+    let large = |q: &mut Quire, sample: &str, name: &str| {
+        let path = q.dir.join(name);
+        let mut bytes = std::fs::read(q.copy(sample)).unwrap();
+        bytes.resize(5 << 20, b'\n');
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let wait = |q: &mut Quire, done: &dyn Fn(&mut Quire) -> bool| {
+        for _ in 0..500 {
+            settle(q.cx);
+            if done(q) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it took too long");
+    };
+    let path = large(&mut q, "field-guide.pdf", "large.pdf");
+    for _ in 0..2 {
+        q.cx.update(|_, _| crate::security::open_path(ws, &path));
+    }
+    assert!(ws.doc().is_none(), "the window doesn't wait");
+    wait(&mut q, &|_| ws.doc().is_some());
+    let doc = ws.doc().unwrap();
+    assert_eq!(doc.path.get_untracked(), Some(path));
+    assert!(!doc.changed_on_disk() && !doc.dirty.get_untracked());
+    assert_eq!(ws.docs.with_untracked(|d| d.len()), 1);
+
+    let broken = q.dir.join("broken.pdf");
+    std::fs::write(&broken, vec![b'x'; 5 << 20]).unwrap();
+    q.cx.update(|_, _| crate::security::open_path(ws, &broken));
+    settle(q.cx);
+    assert_eq!(ws.docs.with_untracked(|d| d.len()), 1, "a file that isn't a PDF opens nothing");
+}

@@ -68,6 +68,7 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - A field whose font lacks a character you typed says so, instead of only showing a question mark.
 - Turning a page while a paragraph is being edited no longer throws away what was typed.
 - After redacting, Quire says when some text couldn't be read and so wasn't searched for elsewhere.
+- Quire goes on working while it opens a large file.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

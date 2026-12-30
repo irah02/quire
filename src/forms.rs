@@ -8,16 +8,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use pdfcraft_engine::form_scripts::Actions;
-use pdfcraft_engine::{DocId, Document, Edit, FieldValue, FormFieldKind, field_flags};
-use ripplet::command::{self, Command, CommandResult, Param};
+use pdfcraft_engine::{DocId, Document, Edit, FieldChange, FieldValue, FormFieldKind, field_flags};
+use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::gpui::{Bounds, Hsla, KeyBinding, Pixels, Window, fill, point, px, size, uniform_list};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, PageInfo, Workspace};
+use crate::doc::{Doc, PageInfo, Workspace, with_document};
 use crate::sidebar::{FIELDS, panel_frame};
 use crate::view::{self, use_theme};
 use crate::viewer::{self, Layout};
@@ -253,6 +254,10 @@ pub fn snapshot(doc: &Document) -> Vec<FormFieldInfo> {
                     .unwrap_or_default(),
                 FormKind::PushButton => f.widgets.iter().find_map(|w| w.caption.clone()).unwrap_or_default(),
                 FormKind::Signature => String::new(),
+                // Dots, as on the page.
+                FormKind::Text if f.has(field_flags::PASSWORD) => {
+                    "•".repeat(f.value.first().map_or(0, |v| v.chars().count()))
+                }
                 _ => f.display_value(),
             };
             FormFieldInfo {
@@ -605,7 +610,9 @@ pub fn page_clicked(doc: Doc) {
         return;
     }
     if let Err(err) = commit_draft(doc) {
+        // What was typed stays, to be put right.
         toast::error(err);
+        return;
     }
     if ui.focus.get_untracked().as_ref() == Some(&focus) {
         batch(|| {
@@ -740,6 +747,99 @@ pub fn key_pressed(doc: Doc, key: &str) -> bool {
     }
 }
 
+/// Does what a push button of the document says.
+fn press_button(doc: Doc, name: &str) -> Result<(), String> {
+    use pdfcraft_engine::form_scripts::ButtonAction as Action;
+    let action =
+        with_document(doc.id, |d| d.form.iter().find(|f| f.name == name).and_then(|f| f.button.clone()))
+            .flatten();
+    let Some(action) = action else { return Ok(()) };
+    let page = doc.current.get_untracked();
+    let last = doc.page_count().saturating_sub(1);
+    // Fields are listed by name, or by the part of it that several share.
+    let listed = |fields: &[String], name: &str| {
+        fields.iter().any(|f| name == f || name.strip_prefix(f.as_str()).is_some_and(|r| r.starts_with('.')))
+    };
+    let names = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
+        doc.forms.with_untracked(|all| all.iter().filter(|f| keep(&f.name)).map(|f| f.name.clone()).collect())
+    };
+    match action {
+        Action::Reset { fields, exclude } => {
+            let names = (!fields.is_empty()).then(|| names(&|n| listed(&fields, n) != exclude));
+            doc.apply(Edit::ResetForm { names })
+        }
+        Action::ShowHide { fields, hide } => {
+            let changes: Vec<_> = names(&|n| listed(&fields, n))
+                .into_iter()
+                .map(|name| FieldChange { name, display: Some(i32::from(hide)), ..Default::default() })
+                .collect();
+            if changes.is_empty() {
+                return Ok(());
+            }
+            doc.apply(Edit::Batch {
+                label: if hide { "Hide a field" } else { "Show a field" }.into(),
+                edits: vec![Edit::ApplyScriptChanges { changes }],
+            })
+        }
+        Action::SetLayers { changes, preserve_rb } => {
+            crate::layers::set_states(doc, &changes, preserve_rb);
+            Ok(())
+        }
+        Action::GoTo(to) => {
+            viewer::show_page(doc, to.min(last));
+            Ok(())
+        }
+        Action::Named(what) => {
+            match what.as_str() {
+                "Print" => command::trigger("file.print", Args::new()),
+                "SaveAs" => command::trigger("file.save_as", Args::new()),
+                "NextPage" => viewer::show_page(doc, (page + 1).min(last)),
+                "PrevPage" => viewer::show_page(doc, page.saturating_sub(1)),
+                "FirstPage" => viewer::show_page(doc, 0),
+                "LastPage" => viewer::show_page(doc, last),
+                other => return Err(format!("Quire doesn't know what this button does: {other}")),
+            }
+            Ok(())
+        }
+        Action::Uri(address) => crate::links::follow_address(doc, &address),
+        Action::Alert(message) => {
+            toast::info(message);
+            Ok(())
+        }
+        Action::Submit(address) => {
+            toast::info(format!(
+                "This button sends the form to {address}. Quire doesn't send forms: save the document and send it yourself"
+            ));
+            Ok(())
+        }
+        Action::ImportIcon => {
+            choose_picture(doc, name.to_string());
+            Ok(())
+        }
+        Action::Script(script) => crate::scripts::press_button(doc, &script, name),
+    }
+}
+
+/// Asks for the picture an image field shows.
+fn choose_picture(doc: Doc, name: String) {
+    if let Some(reason) = doc.read_only.get_untracked() {
+        toast::error(reason);
+        return;
+    }
+    spawn_local(async move {
+        let options = ripplet::dialogs::OpenDialog::files().prompt("Choose Picture");
+        let Some(path) = crate::doc::ask_open(doc, options).await.and_then(|p| p.into_iter().next()) else {
+            return;
+        };
+        let read = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()));
+        let set = read.and_then(|image| doc.apply(Edit::SetFieldImage { name, image: Arc::new(image) }));
+        if let Err(e) = set {
+            toast::error(e);
+        }
+    })
+    .detach();
+}
+
 /// The value a click or Space on a check box or radio widget stores.
 fn toggle_value(field: &FormFieldInfo, widget_index: usize) -> Option<FieldValue> {
     let widget = field.widgets.get(widget_index)?;
@@ -777,7 +877,11 @@ pub fn press_widget(
     let Some(widget) = field.widgets.get(widget_index).cloned() else {
         return Ok(());
     };
-    if matches!(field.kind, FormKind::PushButton | FormKind::Signature) {
+    if field.kind == FormKind::PushButton {
+        page_clicked(doc);
+        return press_button(doc, &field.name);
+    }
+    if field.kind == FormKind::Signature {
         page_clicked(doc);
         return Ok(());
     }
@@ -1042,7 +1146,10 @@ fn text_editor_overlay(
     let state = ui();
     let w = (rect[2] - rect[0]).max(12.0);
     let h = (rect[3] - rect[1]).max(14.0);
-    let size = (h * 0.62).clamp(8.0, 24.0);
+    // Of several lines, the height says nothing about the size of the text.
+    let size = if field.multiline { t.scaled(13.) } else { px((h * 0.62).clamp(8.0, 24.0)) };
+    let key =
+        SharedString::from(format!("form-input-{}-{}-{}-{serial}", doc.id.0, focus.field, focus.widget));
     let focus_for_blur = focus.clone();
     let doc_for_tab = doc;
     let doc_for_shift = doc;
@@ -1061,7 +1168,7 @@ fn text_editor_overlay(
         .w(px(w))
         .h(px(h))
         .flex()
-        .items_center()
+        .when(!field.multiline, |d| d.items_center())
         .overflow_hidden()
         .rounded(px(2.))
         .border_1()
@@ -1092,24 +1199,31 @@ fn text_editor_overlay(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .child(
-            // A password field shows dots, as on the page.
-            (if field.password { text_input(state.draft).password() } else { text_input(state.draft) })
-                .key(SharedString::from(format!(
-                    "form-input-{}-{}-{}-{serial}",
-                    doc.id.0, focus.field, focus.widget
-                )))
+        .child(if field.multiline && !field.password {
+            // Enter starts a new line; Tab or a click elsewhere applies it.
+            text_area(state.draft)
+                .key(key)
                 .autofocus()
                 .bare()
-                .text_size(px(size))
+                .text_size(size)
+                .aria_label(field.name.clone())
+                .into_any_element()
+        } else {
+            // A password field shows dots, as on the page.
+            (if field.password { text_input(state.draft).password() } else { text_input(state.draft) })
+                .key(key)
+                .autofocus()
+                .bare()
+                .text_size(size)
                 .placeholder(field.name.clone())
                 .on_submit(move |text| {
                     state.draft.set(text);
                     if let Err(err) = commit_draft(doc_for_enter) {
                         toast::error(err);
                     }
-                }),
-        )
+                })
+                .into_any_element()
+        })
         .into_any_element()
 }
 

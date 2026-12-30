@@ -196,6 +196,21 @@ fn execute(doc: Doc, script: &str, target: Option<&str>) -> Result<Value, String
     }))
 }
 
+/// Runs the script of a button in the document, showing what it says.
+pub fn press_button(doc: Doc, script: &str, field: &str) -> Result<(), String> {
+    if !with_session(|s| s.javascript()) {
+        return Err("This button runs a script, and scripts are off".to_string());
+    }
+    let done = execute(doc, script, Some(field))?;
+    for alert in done["alerts"].as_array().into_iter().flatten() {
+        toast::info(alert["text"].as_str().unwrap_or_default().to_string());
+    }
+    match done["errors"].as_array().and_then(|e| e.first()).and_then(Value::as_str) {
+        Some(error) => Err(format!("This button's script failed: {error}")),
+        None => Ok(()),
+    }
+}
+
 fn run_console_ui(ui: Ui) {
     let Some(doc) = ui.doc.get_untracked().or_else(|| WORKSPACE.with(|w| w.borrow().and_then(|ws| ws.doc())))
     else {

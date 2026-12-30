@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use pdfcraft_engine::Edit;
 use ripplet::gpui::{self, TestAppContext, VisualTestContext};
 use ripplet::prelude::*;
 use ripplet::testing::{click, mount_app, press, settle};
@@ -2583,4 +2584,90 @@ fn the_wizard_asks_for_text_recognition_too(cx: &mut TestAppContext) {
     let args = Args::new().with("input", &scans).with("output", q.dir.join("out"));
     q.choose("actions.optimize_scans", args).unwrap();
     assert!(ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+}
+
+/// Presses a field of the form as a click on the page does.
+fn press_field(q: &mut Quire, doc: Doc, name: &str) -> Result<(), String> {
+    let at = doc.forms.with_untracked(|f| f.iter().position(|f| f.name == name)).unwrap();
+    let done = q.cx.update(|window, cx| crate::forms::press_widget(doc, at, 0, window, cx));
+    settle(q.cx);
+    done
+}
+
+fn field(doc: Doc, name: &str) -> crate::forms::FormFieldInfo {
+    doc.forms.with_untracked(|f| f.iter().find(|f| f.name == name).unwrap().clone())
+}
+
+#[gpui::test]
+fn a_multi_line_field_takes_several_lines(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-lines");
+    let doc = q.open("field-guide.pdf");
+    let add = Edit::AddField {
+        page: 0,
+        rect: [72., 500., 300., 600.],
+        kind: pdfcraft_engine::NewField::Text { multiline: true },
+        name: Some("address".into()),
+    };
+    doc.apply(add).unwrap();
+    press_field(&mut q, doc, "address").unwrap();
+    q.cx.simulate_input("1 High Street");
+    press(q.cx, "enter");
+    q.cx.simulate_input("Springfield");
+    crate::forms::page_clicked(doc);
+    assert_eq!(field(doc, "address").value, ["1 High Street\nSpringfield"]);
+}
+
+#[gpui::test]
+fn what_a_form_field_refuses_stays_to_be_put_right(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-refused");
+    let doc = q.open("field-guide.pdf");
+    let add = |name: &str, x: f64| Edit::AddField {
+        page: 0,
+        rect: [x, 500., x + 100., 520.],
+        kind: pdfcraft_engine::NewField::Text { multiline: false },
+        name: Some(name.into()),
+    };
+    doc.apply(add("code", 72.)).unwrap();
+    doc.apply(add("secret", 200.)).unwrap();
+    q.run("form.field.properties", json!({ "name": "code", "max_length": 4 }));
+    press_field(&mut q, doc, "code").unwrap();
+    q.cx.simulate_input("too long");
+    crate::forms::page_clicked(doc);
+    assert!(crate::forms::has_open_edit(doc), "still being typed");
+    crate::forms::blur(doc);
+    // A password is dots in the list of fields too.
+    q.run("form.field.properties", json!({ "name": "secret", "flags": { "password": true } }));
+    q.run("form.set", json!({ "name": "secret", "value": "hunter2" }));
+    assert_eq!(field(doc, "secret").display_value, "•••••••");
+}
+
+#[gpui::test]
+fn buttons_in_a_form_do_what_they_say(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-buttons");
+    let doc = q.open("field-guide.pdf");
+    let kinds = [
+        ("name", pdfcraft_engine::NewField::Text { multiline: false }),
+        ("clear", pdfcraft_engine::NewField::Button { caption: "Clear".into() }),
+        ("greet", pdfcraft_engine::NewField::Button { caption: "Greet".into() }),
+        ("broken", pdfcraft_engine::NewField::Button { caption: "Broken".into() }),
+    ];
+    for (i, (name, kind)) in kinds.into_iter().enumerate() {
+        let x = 72. + 100. * i as f64;
+        let rect = [x, 500., x + 90., 520.];
+        doc.apply(Edit::AddField { page: 0, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    for (name, script) in [
+        ("clear", "this.resetForm();"),
+        ("greet", "this.getField('name').value = 'Hello ' + (1 + 1);"),
+        ("broken", "nothing.here();"),
+    ] {
+        let script = Some(script.to_string());
+        doc.apply(Edit::SetFieldScript { name: name.into(), event: "mouse_up".into(), script }).unwrap();
+    }
+    press_field(&mut q, doc, "greet").unwrap();
+    assert_eq!(field(doc, "name").value, ["Hello 2"]);
+    press_field(&mut q, doc, "clear").unwrap();
+    assert!(field(doc, "name").value.concat().is_empty());
+    let failed = press_field(&mut q, doc, "broken").unwrap_err();
+    assert!(failed.contains("script failed"), "{failed}");
 }

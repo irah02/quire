@@ -40,6 +40,10 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - Printing with "Fit" fits the paper in the printer. Before, a larger document was cut off, or refused on Windows.
 - Export to Text never replaces a file that is already there.
 - The Action Wizard can recognize text without having done it elsewhere first, and says why a file failed.
+- Buttons in a form work: they clear it, turn pages, show and hide fields, open addresses and run their script. An image
+  field asks for its picture.
+- A form field for several lines takes several lines. Text a field refuses stays, to be put right.
+- The Fields panel shows dots for a password field.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

@@ -230,6 +230,13 @@ fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
     }
 }
 
+/// Opens an address a button of `doc` names, as a link to it would.
+pub fn follow_address(doc: Doc, address: &str) -> Result<(), String> {
+    let address = pdfcraft_engine::links::document_url(address)
+        .map_err(|_| format!("Quire doesn't open this kind of address: {address}"))?;
+    follow(doc, &Leads::Web(address))
+}
+
 /// Where an address really goes: "https://bank.example@evil.example/" to
 /// evil.example, which browsers are less clear about.
 fn site(address: &str) -> String {

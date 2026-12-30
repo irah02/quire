@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use pdfcraft_engine::Document;
-use pdfcraft_render::LayerItem;
+use pdfcraft_render::{LayerItem, LayerOp};
 use ripplet::command::{self, Command, Param};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
@@ -117,6 +117,24 @@ fn find_layer(layers: &[LayerInfo], name: &str) -> Result<usize, String> {
         .iter()
         .position(|layer| layer.name == name)
         .ok_or_else(|| format!("The document has no layer named \"{name}\""))
+}
+
+/// Switches layers as a button of the document says.
+pub fn set_states(doc: Doc, changes: &[(pdfcraft_engine::form_scripts::LayerOp, (u32, u16))], radio: bool) {
+    use pdfcraft_engine::form_scripts::LayerOp as Said;
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|(op, layer)| {
+            let op = match op {
+                Said::On => LayerOp::On,
+                Said::Off => LayerOp::Off,
+                Said::Toggle => LayerOp::Toggle,
+            };
+            (op, *layer)
+        })
+        .collect();
+    with_session(|s| s.set_layer_state(doc.id, &changes, radio));
+    doc.sync();
 }
 
 /// Shows or hides the layer named `name` for viewing. This updates the

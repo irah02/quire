@@ -1,0 +1,20 @@
+[package]
+name = "pdfcraft-fonts"
+description = "PdfCraft's font metrics and text encoding, with faces that can be added while the app runs"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# Its tests need fonts that aren't here; Quire's own cover the change.
+test = false
+doctest = false
+
+[dependencies]
+craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
+craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26", features = ["cos", "crypt", "filters", "fonts"] }
+pdfcraft-cos = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
+skrifa = "0.44"
+harfrust = "0.12"
+unicode-bidi = "0.3"

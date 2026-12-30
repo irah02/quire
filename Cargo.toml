@@ -35,6 +35,10 @@ debug = false
 
 # The engine's own patches (PdfCraft's workspace [patch], which doesn't
 # carry over to dependents), minus its egui/winit ones.
+# PdfCraft's crate, changed so that fonts can be added while Quire runs (see its src/craft.rs).
+[patch."https://github.com/storytold/pdfcraft"]
+pdfcraft-fonts = { path = "vendor/pdfcraft-fonts" }
+
 [patch.crates-io]
 # Until Ripplet 3.0 is published: take these two out before a release.
 ripplet = { git = "https://github.com/irah02/ripplet", branch = "ripplet-3.0" }

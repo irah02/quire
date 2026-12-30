@@ -2401,3 +2401,43 @@ fn note_and_place_are_kept(cx: &mut TestAppContext, tag: &str, close: impl FnOnc
     assert!(written.contains("Half a thought"), "{written}");
     assert!(written.contains("\"page\": 3"), "{written}");
 }
+
+// ---- Screen readers -------------------------------------------------------
+
+/// What a screen reader is told once the pages in view have been read.
+fn heard(q: &mut Quire) -> Vec<ripplet::testing::Spoken> {
+    for _ in 0..500 {
+        let all = ripplet::testing::screen_reader(q.cx);
+        if !all.iter().any(|s| s.value == "Reading the page…") {
+            return all;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the page was never read");
+}
+
+#[gpui::test]
+fn a_screen_reader_is_told_what_is_on_the_page(cx: &mut TestAppContext) {
+    let mut q = start(cx, "screen-reader");
+    q.open("field-guide.pdf");
+    q.run("go.page", json!({ "page": 2 }));
+    let all = heard(&mut q);
+    let is = |role: &str, name: &str| all.iter().any(|s| s.role == role && s.name == name);
+    assert!(is("Tab", "field-guide.pdf") && is("Document", "field-guide.pdf"));
+    assert!(is("Heading", "1. What a ripple is") && is("Status", "Page 2 of 6"));
+    let text = |start: &str| all.iter().any(|s| s.value.starts_with(start));
+    assert!(text("Page 2 of 6") && text("Drop a pebble into still water"));
+    let unnamed: Vec<_> = all.iter().filter(|s| s.clickable && s.name.is_empty()).collect();
+    assert!(unnamed.is_empty(), "{unnamed:#?}");
+    // A scan says what to do about it.
+    q.open("scan-sample.pdf");
+    assert!(heard(&mut q).iter().any(|s| s.value.contains("Recognize Text")));
+}
+
+#[gpui::test]
+fn pages_are_not_read_without_a_screen_reader(cx: &mut TestAppContext) {
+    let mut q = start(cx, "no-screen-reader");
+    q.open("field-guide.pdf");
+    settle(q.cx);
+    assert_eq!(crate::reader::kept(), 0);
+}

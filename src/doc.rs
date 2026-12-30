@@ -613,6 +613,7 @@ impl Doc {
         crate::scripts::forget(self.id);
         crate::sign::forget(self.id);
         crate::viewer::forget(self.id);
+        crate::reader::forget(self.id);
         crate::aloud::forget(self.id);
         self.set_stamp(None);
         // Disposal runs after the current update, so views still reading

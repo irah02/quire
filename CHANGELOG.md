@@ -13,6 +13,12 @@ window show.
 - The voice is downloaded once, 174 MB, and only if you say yes. What you read never leaves your
   computer. English only, for now.
 
+### Screen readers
+
+Screen readers now read the document, not only the buttons around it: headings, lists, tables and picture
+descriptions as a tagged PDF has them, and paragraphs in reading order in one without tags. On a page with no text,
+such as a scan, they say how to make it readable. Tabs, messages and the command palette are read out too.
+
 ### Fixed
 
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and

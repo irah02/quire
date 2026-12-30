@@ -582,6 +582,21 @@ pub fn open_at(doc: Doc, page: usize, down: f32) {
     doc.go_to.set(Some(page));
 }
 
+/// Where the pages' area is in the window.
+pub fn origin() -> (f32, f32) {
+    ORIGIN.with(|o| *o.borrow())
+}
+
+/// The pages any part of which is on screen.
+pub fn pages_in_view(layout: &Layout, scroll: (f32, f32)) -> Vec<usize> {
+    let (w, h) = layout.viewport;
+    let on = |r: &[f32; 4]| {
+        let (x, y) = (r[0] - scroll.0, r[1] - scroll.1);
+        x < w && y < h && x + r[2] > 0. && y + r[3] > 0.
+    };
+    (0..layout.rects.len()).filter(|p| on(&layout.rects[*p])).collect()
+}
+
 /// The page at the top of the view and how far down it that is, as a share of
 /// its height; `None` before the document has been shown.
 pub fn place(doc: Doc) -> Option<(usize, f32)> {
@@ -1582,6 +1597,8 @@ fn render(
     let canvas_layout = layout.clone();
     let area = drag_area("page-view-drag", on_drag)
         .debug_selector(|| "page-view".into())
+        .role(ripplet::gpui::Role::Document)
+        .a11y_synthetic_children(crate::reader::describe(doc, &layout, (sx, sy), window))
         .key_context("PageView")
         .track_focus(&focus)
         .size_full()

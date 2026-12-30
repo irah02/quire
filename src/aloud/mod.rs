@@ -5,7 +5,7 @@
 //! This module gives it the next ones in time, follows along on the page, and
 //! has the controls.
 
-mod script;
+pub mod script;
 #[cfg(test)]
 pub mod tests;
 

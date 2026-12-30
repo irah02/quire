@@ -58,6 +58,7 @@ mod prepress;
 mod print;
 mod properties;
 mod quickbar;
+mod reader;
 mod reading;
 mod recovery;
 mod redact;
@@ -242,6 +243,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         find::bind_keys(cx);
         commands::register(ws, side);
         board::init(cx);
+        reader::init(ws);
         panes::init(ws, side);
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
@@ -552,6 +554,7 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
         .id(("doc-tab", id.0 as usize))
         .debug_selector(move || selector.clone())
         .role(Role::Tab)
+        .aria_label(if dirty { format!("{name}, unsaved") } else { name.clone() })
         .aria_selected(on)
         .flex()
         .items_center()

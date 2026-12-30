@@ -25,6 +25,10 @@ impl Sentence {
             _ => 0..0,
         }
     }
+
+    pub fn text(&self) -> String {
+        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Longer sentences are split at a comma or, failing that, a space: the
@@ -48,8 +52,31 @@ struct Mark<'a> {
 }
 
 pub fn sentences(page: &PageText) -> Vec<Sentence> {
-    let marks: Vec<Mark> = page
-        .glyphs
+    split(&marks(page))
+}
+
+/// The page's paragraphs and headings, each whole.
+pub fn paragraphs(page: &PageText) -> Vec<Sentence> {
+    let (words, breaks) = words(&marks(page));
+    let mut out = Vec::new();
+    let mut now = Vec::new();
+    for (word, starts) in words.into_iter().zip(breaks) {
+        if starts {
+            finish(&mut out, &mut now);
+        }
+        now.push(word);
+    }
+    finish(&mut out, &mut now);
+    out
+}
+
+/// These glyphs as they are read.
+pub fn text(page: &PageText, glyphs: &Range<usize>) -> String {
+    Sentence { words: words(&marks(page)[glyphs.clone()]).0 }.text()
+}
+
+fn marks(page: &PageText) -> Vec<Mark<'_>> {
+    page.glyphs
         .iter()
         .enumerate()
         .map(|(i, g)| Mark {
@@ -58,8 +85,7 @@ pub fn sentences(page: &PageText) -> Vec<Sentence> {
             space: page.space_before.get(i).copied().unwrap_or(false),
             at: g.rect,
         })
-        .collect();
-    split(&marks)
+        .collect()
 }
 
 fn split(marks: &[Mark]) -> Vec<Sentence> {
@@ -105,7 +131,9 @@ fn words(marks: &[Mark]) -> (Vec<Word>, Vec<bool>) {
     let mut new_block = true;
     for (i, m) in marks.iter().enumerate() {
         let blank = m.text.trim().is_empty();
-        if i > 0 && marks[i - 1].line != m.line {
+        if open && large_first_letter(marks, i) {
+            // Goes on: "D", as tall as three lines, and "rop a pebble".
+        } else if i > 0 && marks[i - 1].line != m.line {
             let block = starts_block(marks, i);
             // A word cut at the end of a line is said as one.
             let cut = !block && open && !blank && words.last().is_some_and(|w| hyphenated(&w.text));
@@ -133,6 +161,42 @@ fn words(marks: &[Mark]) -> (Vec<Word>, Vec<bool>) {
         }
     }
     (words, breaks)
+}
+
+/// Whether the word that `i` goes on with began with a letter as tall as
+/// several lines, standing before it.
+fn large_first_letter(marks: &[Mark], i: usize) -> bool {
+    let Some(first) = i.checked_sub(1).map(|i| &marks[i]) else { return false };
+    let next = &marks[i];
+    let height = |m: &Mark| m.at[3] - m.at[1];
+    let alone = i < 2 || marks[i - 2].line != first.line;
+    let beside = next.at[0] >= first.at[0] && next.at[0] - first.at[2] < height(next);
+    let level = next.at[1] < first.at[3] && next.at[3] > first.at[1];
+    if first.line == next.line
+        || !(alone && beside && level)
+        || height(first) < height(next) * 1.5
+        || !first.text.chars().all(char::is_uppercase)
+        || !next.text.starts_with(char::is_lowercase)
+    {
+        return false;
+    }
+    // "A" and "I" are words too, so only before what is none.
+    let rest: String = marks[i..]
+        .iter()
+        .enumerate()
+        .take_while(|(n, m)| m.line == next.line && (*n == 0 || !m.space) && !m.text.trim().is_empty())
+        .map(|(_, m)| m.text)
+        .collect();
+    const AFTER_A: &[&str] = &[
+        "n", "nd", "s", "t", "ll", "ny", "re", "fter", "gain", "lso", "lthough", "lways", "mong", "bout",
+        "cross",
+    ];
+    const AFTER_I: &[&str] = &["n", "t", "ts", "f", "s", "nside", "nstead", "magine", "nto", "t’s", "t's"];
+    match first.text {
+        "A" => AFTER_A.contains(&rest.as_str()),
+        "I" => AFTER_I.contains(&rest.as_str()),
+        _ => true,
+    }
 }
 
 fn hyphenated(word: &str) -> bool {
@@ -237,6 +301,22 @@ mod tests {
             read(&["The distur-", "bance is well-", "Known here"]),
             ["The disturbance is well- Known here"]
         );
+    }
+
+    #[test]
+    fn a_large_first_letter_belongs_to_its_word() {
+        let page = |first: &'static str, rest: &'static str| {
+            let mut marks = vec![Mark { text: first, line: 0, space: false, at: [0., 0., 20., 30.] }];
+            for (i, _) in rest.char_indices().filter(|(_, c)| *c != ' ') {
+                let x = 22. + i as f32 * 5.;
+                let space = i > 0 && rest.as_bytes()[i - 1] == b' ';
+                marks.push(Mark { text: &rest[i..i + 1], line: 1, space, at: [x, 2., x + 5., 12.] });
+            }
+            split(&marks).iter().map(Sentence::text).collect::<Vec<_>>().join(" | ")
+        };
+        assert_eq!(page("D", "rop a pebble"), "Drop a pebble");
+        assert_eq!(page("A", "nd then"), "And then");
+        assert_eq!(page("A", "ripple carries"), "A | ripple carries");
     }
 
     #[test]

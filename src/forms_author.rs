@@ -2345,6 +2345,15 @@ fn calc_snapshot(doc: &pdfcraft_engine::Document, doc_id: DocId) -> CalcSnapshot
     }
 }
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    crate::doc::close_with_document(
+        ws,
+        || CALC_SNAPSHOT.with(|s| s.borrow().as_ref().map(|s| s.doc)),
+        close_calc,
+    );
+}
+
 fn open_calc_dialog(doc: Doc) {
     let Some(snapshot) = with_document(doc.id, |d| calc_snapshot(d, doc.id)) else {
         toast::error("No document is open");
@@ -2715,6 +2724,7 @@ fn start_detect(ws: Workspace, doc: Doc, pages: Vec<usize>) -> CommandResult {
     let name = doc.name.get_untracked();
     let existing: Vec<String> = doc.forms.get_untracked().iter().map(|f| f.name.clone()).collect();
     let doc_id = doc.id;
+    let source = bytes.clone();
     let total = pages.len().max(1);
     let slot: Arc<Mutex<Option<Vec<DetectedField>>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
@@ -2758,9 +2768,7 @@ fn start_detect(ws: Workspace, doc: Doc, pages: Vec<usize>) -> CommandResult {
         },
         move |result| {
             let _ = jobs::finish(ws, result)?;
-            if with_document(doc_id, |_| ()).is_none() {
-                return Err("The document is no longer open".to_string());
-            }
+            doc::ensure_unchanged(doc_id, &source)?;
             let found = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
             if found.is_empty() {
                 toast::info("No form fields were detected");
@@ -4245,7 +4253,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                     return Err("Pass path or paths to import form data from automation".to_string());
                 }
                 spawn_local(async move {
-                    if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Import data")).await {
+                    if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().multiple().prompt("Import data")).await {
                         match import_data_paths(doc, &paths) {
                             Ok(value) => {
                                 let count = value
@@ -4309,7 +4317,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 let dir = default_dir(Some(doc));
                 let name = format!("{}.{ext}", file_stem(&doc.name.get_untracked()));
                 spawn_local(async move {
-                    if let Some(path) = dialogs::save(&dir, Some(&name)).await {
+                    if let Some(path) = crate::doc::ask_save(doc, &dir, &name).await {
                         let format = parse_data_format(None, Some(&path)).unwrap_or(format);
                         if let Err(err) = start_export_data(ws, doc, path, format, comments, fields) {
                             toast::error(err);

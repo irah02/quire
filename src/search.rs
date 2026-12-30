@@ -387,7 +387,7 @@ fn apply_replace_dialog(ui: Ui) {
 // ===========================================================================
 
 /// Collects PDF files in `folder` (or the single file when `folder` is a PDF).
-fn collect_pdfs(folder: &Path, recursive: bool) -> Result<Vec<PathBuf>, String> {
+fn collect_pdfs(folder: &Path, recursive: bool, stop: &dyn Fn() -> bool) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     let meta = std::fs::metadata(folder).map_err(|e| format!("Couldn't read {}: {e}", folder.display()))?;
     if meta.is_file() {
@@ -401,6 +401,9 @@ fn collect_pdfs(folder: &Path, recursive: bool) -> Result<Vec<PathBuf>, String> 
     }
     let mut stack = vec![(folder.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
+        if stop() {
+            return Err(CANCELLED.to_string());
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
         paths.sort();
@@ -447,10 +450,6 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
         return Err("Choose a folder to search".to_string());
     }
     let folder_path = PathBuf::from(folder.trim());
-    let files = collect_pdfs(&folder_path, recursive)?;
-    if files.is_empty() {
-        return Err(format!("No PDF files were found in {}", folder_path.display()));
-    }
     let ui = ui();
     let query_work = query.clone();
     let limit = limit.clamp(1, MAX_SEARCH_MATCHES);
@@ -462,7 +461,7 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
     let interactive = !command::from_automation();
     batch(|| {
         untrack(|| {
-            ui.adv_status.set(format!("Searching {} file(s)…", files.len()));
+            ui.adv_status.set("Searching…".to_string());
             ui.adv_error.set(String::new());
             if interactive {
                 ui.adv_query.set(query.clone());
@@ -474,6 +473,11 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
     jobs::run(
         "Searching PDFs…",
         move |ctx| {
+            // Here, as walking through a large or remote folder takes long.
+            let files = collect_pdfs(&folder_path, recursive, &|| ctx.cancelled())?;
+            if files.is_empty() {
+                return Err(format!("No PDF files were found in {}", folder_path.display()));
+            }
             let total_files = files.len().max(1);
             let mut hits = Vec::new();
             let mut errors = Vec::new();
@@ -567,7 +571,13 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
             Ok(Outcome { value: json!({}), open: None, toast: None })
         },
         move |result| {
-            let _ = jobs::finish(ws, result)?;
+            if let Err(error) = jobs::finish(ws, result) {
+                if let Some(ui) = try_ui() {
+                    ui.adv_status.set(String::new());
+                    ui.adv_error.set(error.clone());
+                }
+                return Err(error);
+            }
             let work = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or(SearchWork {
                 hits: Vec::new(),
                 files: 0,

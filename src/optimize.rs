@@ -219,6 +219,13 @@ fn start_optimize(
     if let Some(reason) = doc.read_only.get_untracked() {
         return Err(reason);
     }
+    // Written behind the open document's back, it would seem changed by another program.
+    if let (Some(to), Some(own)) = (&path, doc.path.get_untracked())
+        && let (Ok(to), Ok(own)) = (to.canonicalize(), own.canonicalize())
+        && to == own
+    {
+        return Err("That is the open document's own file; choose another path".to_string());
+    }
     let before_bytes =
         with_document(doc.id, |d| d.bytes.len()).ok_or_else(|| "No document is open".to_string())?;
     let job = with_session(|session| session.optimize_job(doc.id, &settings, &discard))
@@ -355,6 +362,19 @@ pub fn init() {
 
 fn try_ui() -> Option<Ui> {
     UI.with(|slot| *slot.borrow())
+}
+
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = try_ui() else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || ui.doc.get_untracked().map(|d| d.id),
+        move || {
+            ui.advanced_open.set(false);
+            ui.doc.set(None);
+        },
+    );
 }
 
 fn open_advanced(doc: Doc) {

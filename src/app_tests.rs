@@ -511,6 +511,8 @@ fn nothing_is_copied_from_a_document_that_forbids_it(cx: &mut TestAppContext) {
         q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None)),
         q.cx.update(|_, _| crate::board::add_area(doc, 0, [10., 10., 90., 90.])),
         q.try_run("comment.export", json!({ "path": q.dir.join("out.xfdf") })),
+        q.try_run("text.get", json!({ "all": true })),
+        q.try_run("edit.column_select", json!({ "page": 1, "rect": [0, 0, 500, 500] })),
     ];
     for result in refused {
         assert!(result.as_ref().is_err_and(|e| e.contains("doesn't allow copying")), "{result:?}");
@@ -725,8 +727,24 @@ fn a_signature_is_valid_once_trusted_and_broken_by_a_change(cx: &mut TestAppCont
     let entry = read(&to);
     assert!(entry.signed && entry.visible && entry.status_name() == "unknown");
     assert_eq!((entry.page, entry.reason.as_deref()), (Some(0), Some("Checked")));
+    // A person is shown the fingerprint first.
+    q.choose("sign.trust", Args::new().with("field", entry.field.clone())).unwrap();
+    click(q.cx, "trust-cancel");
+    assert_eq!(read(&to).status_name(), "unknown");
+    q.choose("sign.trust", Args::new().with("field", entry.field.clone())).unwrap();
+    click(q.cx, "trust-confirm");
+    settle(q.cx);
+    assert_eq!(read(&to).status_name(), "valid");
+    // And can take it back.
+    q.choose("sign.trusted", Args::new()).unwrap();
+    click(q.cx, "untrust-0");
+    settle(q.cx);
+    assert_eq!(read(&to).status_name(), "unknown");
+    click(q.cx, "trusted-close");
     q.run("sign.trust", json!({ "field": entry.field }));
     assert_eq!(read(&to).status_name(), "valid");
+    let listed = q.run("sign.trusted", json!({}));
+    assert_eq!(listed["trusted"].as_array().unwrap().len(), 1, "{listed}");
 
     // One changed letter in the signed part.
     let mut bytes = std::fs::read(&to).unwrap();
@@ -870,6 +888,23 @@ fn numbered_copies_never_replace_a_file(cx: &mut TestAppContext) {
     assert!(out.join("compare-old.pdf").is_file());
     let error = number(json!([source]), &out).unwrap_err();
     assert!(error.contains("already exists"), "{error}");
+}
+
+#[gpui::test]
+fn splitting_and_exporting_never_replace_a_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "no-replacing");
+    q.open("compare-old.pdf");
+    let out = q.dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    for (theirs, id, args) in [
+        ("compare-old-part-01.pdf", "file.split", json!({ "dir": out, "every": 1 })),
+        ("compare-old_page_1.png", "export.image", json!({ "dir": out, "dpi": 36, "format": "png" })),
+    ] {
+        std::fs::write(out.join(theirs), "theirs").unwrap();
+        let done = q.run(id, args);
+        assert!(done["files"].to_string().contains(" (2)."), "{done}");
+        assert_eq!(std::fs::read(out.join(theirs)).unwrap(), b"theirs");
+    }
 }
 
 #[gpui::test]
@@ -1167,6 +1202,15 @@ fn clicking_a_link_goes_there_and_previous_view_comes_back(cx: &mut TestAppConte
     assert_eq!(doc.current.get_untracked(), 2);
     q.run("view.previous_view", json!({}));
     assert_eq!((doc.current.get_untracked(), doc.scroll.get_untracked()), (0, before));
+
+    // A web address is asked about, with the site it really leads to.
+    let web = on_page(&mut q, doc, 0, 150., 110.);
+    q.cx.simulate_click(web, gpui::Modifiers::default());
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "link-open"));
+    press(q.cx, "escape");
+    settle(q.cx);
+    assert!(!ripplet::testing::exists(q.cx, "link-open"));
 
     // Dragging from a link selects text instead.
     let to = on_page(&mut q, doc, 0, 190., 200.);
@@ -2122,4 +2166,72 @@ fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
         press(q.cx, "escape");
         assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
     }
+}
+
+// ---- Dialogs and pickers that outlive their document ------------------------
+
+#[gpui::test]
+fn dialogs_close_with_their_document(cx: &mut TestAppContext) {
+    let mut q = start(cx, "stale-dialogs");
+    let opens = [
+        "edit.header_footer",
+        "export.image",
+        "protect.password",
+        "optimize.advanced",
+        "pages.move-to",
+        "page.number",
+    ];
+    for id in opens {
+        q.open("field-guide.pdf");
+        q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        q.run("file.close", json!({}));
+        assert!(q.ws.doc().is_none(), "{id}");
+        // Drawn again, and answered: neither may touch what is gone.
+        q.cx.update(|window, _| window.refresh());
+        press(q.cx, "enter");
+        settle(q.cx);
+    }
+}
+
+#[gpui::test]
+fn a_picker_answered_after_the_document_closed_does_nothing(cx: &mut TestAppContext) {
+    let mut q = start(cx, "stale-picker");
+    let data = q.copy("field-guide.pdf");
+    for id in ["page.replace", "form.import_data", "pages.insert-from-file", "comment.import"] {
+        q.open("field-guide.pdf");
+        q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(q.cx.did_prompt_for_paths(), "{id} asks for a file");
+        q.run("file.close", json!({}));
+        let data = data.clone();
+        q.cx.simulate_path_prompt_response(move |_| Some(vec![data]));
+        settle(q.cx);
+        assert!(q.ws.doc().is_none());
+    }
+    q.open("field-guide.pdf");
+    q.choose("file.save-as", Args::new()).unwrap();
+    q.run("file.close", json!({}));
+    let to = q.dir.join("late.pdf");
+    let answer = to.clone();
+    q.cx.simulate_new_path_selection(move |_| Some(answer));
+    settle(q.cx);
+    assert!(!to.exists());
+}
+
+#[gpui::test]
+fn results_made_from_an_older_version_are_refused(cx: &mut TestAppContext) {
+    let mut q = start(cx, "stale-results");
+    let doc = q.open("field-guide.pdf");
+    let before = bytes(doc);
+    assert!(crate::doc::ensure_unchanged(doc.id, &before).is_ok());
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [100, 100], "text": "New" }));
+    assert!(crate::doc::ensure_unchanged(doc.id, &before).is_err());
+    let recovery = q.dir.join("data").join("recovery");
+    let kept = || {
+        let files = std::fs::read_dir(&recovery).unwrap().map(|e| e.unwrap().path());
+        files.filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"%PDF"))).count()
+    };
+    crate::recovery::snapshot(q.ws).unwrap();
+    assert_eq!(kept(), 1);
+    q.run("file.revert", json!({}));
+    assert_eq!(kept(), 0, "nothing of what was discarded is kept");
 }

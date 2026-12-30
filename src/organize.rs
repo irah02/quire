@@ -488,6 +488,19 @@ fn move_dialog() -> Option<MoveDialog> {
     MOVE_DIALOG.with(|d| *d.borrow())
 }
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: crate::doc::Workspace) {
+    let Some(dialog) = move_dialog() else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || dialog.doc.get_untracked().map(|d| d.id),
+        move || {
+            dialog.open.set(false);
+            dialog.doc.set(None);
+        },
+    );
+}
+
 /// Asks for a destination page for `pages.move-to` when it is run from a
 /// menu or the palette without a `to` argument.
 pub fn prompt_move_to(doc: Doc) {

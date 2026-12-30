@@ -172,6 +172,7 @@ fn start_verify(ws: Workspace, doc: Doc, level: Level, converted: bool) -> Comma
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
     let doc_id = doc.id;
+    let source = bytes.clone();
     let level_idx = level_index(level);
     let level_label = level.label();
     let slot: Arc<Mutex<Option<VerifyOutcome>>> = Arc::new(Mutex::new(None));
@@ -206,6 +207,7 @@ fn start_verify(ws: Workspace, doc: Doc, level: Level, converted: bool) -> Comma
         },
         move |result| {
             let _ = jobs::finish(ws, result)?;
+            doc::ensure_unchanged(doc_id, &source)?;
             let outcome = slot_finish
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

@@ -548,6 +548,10 @@ impl Doc {
         let result = with_session(|s| s.revert(self.id)).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
+        if result.is_ok() {
+            // Not to be offered again after a crash.
+            crate::recovery::forget(self.id);
+        }
         result
     }
 
@@ -851,6 +855,46 @@ impl WorkerCopy {
         }
         Ok((session, id))
     }
+}
+
+/// Asks for files to use in `doc`: none if it was closed while the picker was
+/// open, as its signals are gone then.
+pub async fn ask_open(doc: Doc, options: ripplet::dialogs::OpenDialog) -> Option<Vec<PathBuf>> {
+    let paths = ripplet::dialogs::open(options).await?;
+    still_open(doc).then_some(paths)
+}
+
+/// Asks where to save something of `doc`: nowhere if it was closed while the
+/// picker was open.
+pub async fn ask_save(doc: Doc, folder: impl AsRef<Path>, name: &str) -> Option<PathBuf> {
+    let path = ripplet::dialogs::save(folder, Some(name)).await?;
+    still_open(doc).then_some(path)
+}
+
+fn still_open(doc: Doc) -> bool {
+    let open = with_document(doc.id, |_| ()).is_some();
+    if !open {
+        ripplet::toast::error("The document was closed in the meantime");
+    }
+    open
+}
+
+/// Runs `close` when the document a dialog is about (`of`) is no longer the
+/// one in front: a dialog left open would change another document, or one
+/// that is gone.
+pub fn close_with_document(
+    ws: Workspace,
+    of: impl Fn() -> Option<DocId> + 'static,
+    close: impl Fn() + 'static,
+) {
+    effect(move || {
+        let active = ws.active.get();
+        untrack(|| {
+            if of().is_some_and(|id| Some(id) != active) {
+                close();
+            }
+        });
+    });
 }
 
 /// An error when `id` was edited or closed since `bytes` were its working

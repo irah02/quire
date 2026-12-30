@@ -371,7 +371,7 @@ impl Layout {
 
     /// The page at a point in content coordinates, if any (two-up aware).
     pub fn page_at_point(&self, x: f32, y: f32) -> Option<usize> {
-        self.rects.iter().position(|r| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
+        page_at_point_fast(self, x, y)
     }
 
     /// The scroll that puts the top of `page` (its whole row in two-up near

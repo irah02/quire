@@ -937,7 +937,7 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
         doc::working_source(doc_id).ok_or_else(|| "The document is no longer open".to_string())?;
     let date = with_session(|s| s.signing_date());
     let doc_name = doc.name.get_untracked();
-    let finish_request = request.clone();
+    let output = request.output.clone();
     let slot: Arc<Mutex<Option<WorkerSigned>>> = Arc::new(Mutex::new(None));
     let work_slot = slot.clone();
     let finish_slot = slot.clone();
@@ -1010,10 +1010,10 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 if doc::with_document(doc_id, |_| ()).is_none() {
                     return Err(format!(
                         "The document was closed; the signed copy was saved to {}",
-                        finish_request.output.display()
+                        output.display()
                     ));
                 }
-                doc.mark_signed(signed.bytes.clone(), &finish_request.output)?;
+                doc.mark_signed(signed.bytes.clone(), &output)?;
                 if let Some(side) = sidebar() {
                     side.panel.set(Some(sidebar::SIGNATURES));
                 }
@@ -1031,8 +1031,8 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 let value = json!({
                     "signed": true,
                     "saved": true,
-                    "path": finish_request.output.display().to_string(),
-                    "output": finish_request.output.display().to_string(),
+                    "path": output.display().to_string(),
+                    "output": output.display().to_string(),
                     "signer": signed.signer,
                     "field": entry.map(|e| e.field.clone()).or_else(|| signed.target_field.clone()),
                     "page": entry.and_then(|e| e.page).map(|p| p + 1).unwrap_or(signed.page + 1),
@@ -1046,7 +1046,7 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                     close_dialog(ui);
                 }
                 if !command::from_automation() {
-                    toast::success(format!("Signed and saved to {}", finish_request.output.display()));
+                    toast::success(format!("Signed and saved to {}", output.display()));
                 }
                 Ok(value)
             })();
@@ -1164,7 +1164,7 @@ fn save_trusted(certs: &[Certificate]) -> Result<(), String> {
 
 /// Adds certificates to the session's trust store, saves them, revalidates
 /// every open document and syncs its signatures into signals.
-fn trust_certificates(ws: Workspace, certs: Vec<Certificate>) -> Result<(usize, usize), String> {
+pub fn trust_certificates(ws: Workspace, certs: Vec<Certificate>) -> Result<(usize, usize), String> {
     let mut trusted = with_session(|s| s.trusted_certificates().to_vec());
     let mut added = 0usize;
     for cert in certs {
@@ -1174,14 +1174,20 @@ fn trust_certificates(ws: Workspace, certs: Vec<Certificate>) -> Result<(usize, 
         }
     }
     if added > 0 {
-        save_trusted(&trusted)?;
-        with_session(|s| s.set_trusted_certificates(trusted.clone()));
-        let docs = ws.docs.get_untracked();
-        for doc in &docs {
-            doc.sync();
-        }
+        set_trusted(ws, trusted.clone())?;
     }
     Ok((added, trusted.len()))
+}
+
+/// Replaces the trusted certificates, saves them and checks every open
+/// document's signatures again.
+pub fn set_trusted(ws: Workspace, certs: Vec<Certificate>) -> Result<(), String> {
+    save_trusted(&certs)?;
+    with_session(|s| s.set_trusted_certificates(certs));
+    for doc in ws.docs.get_untracked() {
+        doc.sync();
+    }
+    Ok(())
 }
 
 fn command_trust(ws: Workspace, args: &Args) -> CommandResult {
@@ -1211,10 +1217,11 @@ fn command_trust(ws: Workspace, args: &Args) -> CommandResult {
     if certs.is_empty() {
         return Err("pass field (a signature to trust) or certificate (a .pem/.cer file)".to_string());
     }
-    let (added, total) = trust_certificates(ws, certs)?;
     if !command::from_automation() {
-        toast::success(format!("Trusted {added} certificate{}", if added == 1 { "" } else { "s" }));
+        crate::trust::ask(certs);
+        return Ok(json!({ "prompted": true }));
     }
+    let (added, total) = trust_certificates(ws, certs)?;
     let entries = doc.signatures.get_untracked();
     let mut value = summary_json(&entries);
     if let Some(obj) = value.as_object_mut() {
@@ -1243,6 +1250,10 @@ pub fn panel(doc: Doc) -> Component {
                 .child(
                     icon_button("signatures-validate", Icon::RefreshCw, "Validate all signatures", false)
                         .on_click(|_, _, _| command::trigger("sign.validate", Args::new())),
+                )
+                .child(
+                    icon_button("signatures-trusted", Icon::ShieldCheck, "Trusted signers…", false)
+                        .on_click(|_, _, _| command::trigger("sign.trusted", Args::new())),
                 );
             let body: AnyElement = if entries.is_empty() {
                 div()
@@ -1443,7 +1454,7 @@ fn signature_card(doc: Doc, index: usize, entry: &SignatureEntry) -> AnyElement 
     } else if entry.status == SigStatus::Unknown && entry.certificate.is_some() {
         let field = entry.field.clone();
         card = card.child(
-            button(SharedString::from(format!("trust-signer-{index}")), "Trust Signer", Variant::Ghost)
+            button(SharedString::from(format!("trust-signer-{index}")), "Trust Signer…", Variant::Ghost)
                 .on_click(move |_, _, _| {
                     command::trigger("sign.trust", Args::new().with("field", field.clone()));
                 }),

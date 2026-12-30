@@ -238,7 +238,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         .unwrap_or_else(|| PathBuf::from("."));
                     let name = doc.name.get_untracked();
                     spawn_local(async move {
-                        if let Some(path) = dialogs::save(dir, Some(&name)).await {
+                        if let Some(path) = crate::doc::ask_save(doc, dir, &name).await {
                             match doc.save(Some(&path)) {
                                 Ok(p) => toast::success(format!("Saved {}", p.display())),
                                 Err(e) => toast::error(e),
@@ -470,7 +470,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         return organize::insert_from_file(doc, std::path::Path::new(&path));
                     }
                     spawn_local(async move {
-                        if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Insert")).await
+                        if let Some(paths) =
+                            crate::doc::ask_open(doc, OpenDialog::files().prompt("Insert")).await
                             && let Some(path) = paths.first()
                             && let Err(e) = organize::insert_from_file(doc, path)
                         {
@@ -1445,6 +1446,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 };
                 let rect = parse_rect(args.opt::<serde_json::Value>("rect")?)?;
                 with_doc(ws, |doc| {
+                    crate::export::ensure_copying(doc)?;
                     let pages = doc.pages.get_untracked();
                     let total = pages.len();
                     if total == 0 {
@@ -1699,7 +1701,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         "light": view::state().light.get_untracked(),
                         "tool": view::tool().as_str(),
                         "has_selection": doc.selection.get_untracked().is_some(),
-                        "selected_text": if doc.selection.get_untracked().is_some() {
+                        "selected_text": if doc.selection.get_untracked().is_some()
+                            && crate::export::ensure_copying(doc).is_ok()
+                        {
                             selection::selected_text(doc)
                         } else {
                             None
@@ -1751,6 +1755,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
     // ---- Fill & Sign and digital signatures --------------------------------
     fillsign::register_commands(ws);
     crate::sign::register_commands(ws, side);
+    crate::trust::register_commands(ws);
 
     // ---- Redaction, sanitize, print and optimize --------------------------
     redact::register_commands(ws);

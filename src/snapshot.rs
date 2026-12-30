@@ -386,6 +386,7 @@ pub fn register_commands(ws: Workspace) {
                     }
                     return Ok(value);
                 };
+                crate::export::ensure_copying(doc)?;
                 let page = page_from_args(doc, args)?;
                 let texts = crate::text::ensure_pages_sync(doc, &[page])?;
                 let text = &texts[0];

@@ -369,6 +369,21 @@ fn all_images_body(ws: Workspace, ui: Ui) -> impl IntoElement {
 // Dialog actions
 // ===========================================================================
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = ui() else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || ui.doc.get_untracked().map(|d| d.id),
+        move || {
+            for open in [ui.image_open, ui.text_open, ui.all_open] {
+                open.set(false);
+            }
+            ui.doc.set(None);
+        },
+    );
+}
+
 /// Opens the dialog for `kind` over `doc`.
 pub fn open_dialog(doc: Doc, kind: ExportKind) {
     let Some(ui) = ui() else { return };
@@ -565,6 +580,14 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::doc::write_atomically(path, bytes)
 }
 
+/// Writes a file under this name or, if that is taken, the next free one, and
+/// returns the name.
+fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let path = crate::files::free_path(dir, name)?;
+    write_file(&path, bytes)?;
+    Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+}
+
 /// An error if the document's author doesn't allow taking its content out.
 pub(crate) fn ensure_copying(doc: Doc) -> Result<(), String> {
     let allowed = with_document(doc.id, |d| d.allows_copying())
@@ -615,8 +638,7 @@ fn start_export_image(
                     return Err(CANCELLED.to_string());
                 }
                 let file = format!("{stem}_page_{}.{}", page + 1, extension);
-                write_file(&dir.join(&file), &bytes)?;
-                files.push(file);
+                files.push(write_new(&dir, &file, &bytes)?);
                 done += 1;
                 ctx.progress(done as f32 / total as f32);
                 Ok(())
@@ -757,8 +779,7 @@ pub fn start_export_all_images(
                 }
                 let file =
                     pdfcraft_engine::export::image_file_name(&stem, image, index + 1, page_count, count);
-                write_file(&dir.join(&file), &image.data)?;
-                files.push(file);
+                files.push(write_new(&dir, &file, &image.data)?);
                 ctx.progress(0.1 + 0.9 * (index + 1) as f32 / count.max(1) as f32);
             }
             ctx.progress(1.0);
@@ -1019,7 +1040,7 @@ fn register_office(
                     let stem = file_stem(&doc.name.get_untracked());
                     let name = format!("{stem}.{}", kind.extension());
                     spawn_local(async move {
-                        if let Some(path) = dialogs::save(&folder, Some(&name)).await
+                        if let Some(path) = crate::doc::ask_save(doc, &folder, &name).await
                             && let Err(error) = start_export_office(ws, doc, kind, path)
                         {
                             toast::error(error);

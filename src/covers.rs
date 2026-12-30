@@ -137,6 +137,10 @@ pub fn remember(doc: Doc, path: &Path) {
     forget();
     spawn_local(async move {
         sleep(Duration::from_millis(if cfg!(test) { 0 } else { 1200 })).await;
+        // A copy saved elsewhere isn't on the home screen.
+        if !crate::home::is_recent(&path) {
+            return;
+        }
         // Read now, not before: it may have been closed again.
         let Some((bytes, config)) = doc::render_source(doc.id) else { return };
         // Usually the page is on the screen. Drawing it again takes reading

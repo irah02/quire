@@ -599,7 +599,7 @@ fn others(ws: Workspace, doc: Doc) -> Vec<(Doc, PathBuf)> {
 fn choose_file(ws: Workspace, doc: Doc, place_unsure: bool) {
     spawn_local(async move {
         let dialog = ripplet::dialogs::OpenDialog::files().prompt("Choose the Older Version");
-        if let Some(paths) = ripplet::dialogs::open(dialog).await
+        if let Some(paths) = crate::doc::ask_open(doc, dialog).await
             && let Some(path) = paths.first()
             && let Err(error) = start(ws, doc, path, None, place_unsure)
         {

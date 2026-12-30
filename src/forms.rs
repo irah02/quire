@@ -7,11 +7,12 @@
 //! the page re-renders from the engine's own appearance streams.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use pdfcraft_engine::form_scripts::Actions;
 use pdfcraft_engine::{DocId, Document, Edit, FieldValue, FormFieldKind, field_flags};
 use ripplet::command::{self, Command, CommandResult, Param};
-use ripplet::gpui::{Bounds, Hsla, KeyBinding, Pixels, Window, fill, point, px, size};
+use ripplet::gpui::{Bounds, Hsla, KeyBinding, Pixels, Window, fill, point, px, size, uniform_list};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 use serde_json::{Value, json};
@@ -881,19 +882,22 @@ pub fn fields_panel(doc: Doc) -> Component {
                     .id("fields-list")
                     .debug_selector(|| "fields-list".into())
                     .size_full()
-                    .overflow_y_scroll()
                     .p_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(fields.iter().enumerate().map(|(i, field)| {
-                        let page = field
-                            .widgets
-                            .iter()
-                            .find_map(|w| w.page)
-                            .map(|p| format!("p. {}", crate::doc::page_label(&pages, p)));
-                        field_row(doc, i, field, selected == Some(i), page).into_any_element()
-                    }))
+                    .child(
+                        uniform_list("fields-rows", fields.len(), move |range, _, _| {
+                            let row = |i: usize| {
+                                let field = &fields[i];
+                                let page = field
+                                    .widgets
+                                    .iter()
+                                    .find_map(|w| w.page)
+                                    .map(|p| format!("p. {}", crate::doc::page_label(&pages, p)));
+                                div().pb_0p5().child(field_row(doc, i, field, selected == Some(i), page))
+                            };
+                            range.map(row).collect::<Vec<_>>()
+                        })
+                        .h_full(),
+                    )
                     .into_any_element()
             };
             panel_frame(FIELDS, Some(header.into_any_element()), body)
@@ -1127,23 +1131,23 @@ fn dropdown_overlay(
     let y = if below + height > layout.viewport.1 { (rect[1] - height - 2.0).max(4.0) } else { below };
     let focus_out = focus.clone();
     let doc_out = doc;
-    let rows: Vec<AnyElement> = if field.options.is_empty() {
-        vec![
-            div()
-                .px_2()
-                .py_1()
-                .text_size(t.scaled(12.))
-                .text_color(t.muted)
-                .child("No options")
-                .into_any_element(),
-        ]
+    let rows: AnyElement = if field.options.is_empty() {
+        div()
+            .px_2()
+            .py_1()
+            .text_size(t.scaled(12.))
+            .text_color(t.muted)
+            .child("No options")
+            .into_any_element()
     } else {
-        field
-            .options
-            .iter()
-            .enumerate()
-            .map(|(i, (_, label))| {
-                let selected = field.picked.contains(&i) || field.selected.contains(&i);
+        // Only the rows in view: a document can hold any number of options.
+        let labels: Vec<String> = field.options.iter().map(|(_, label)| label.clone()).collect();
+        let picked: HashSet<usize> = field.picked.iter().chain(&field.selected).copied().collect();
+        let focus = focus.clone();
+        uniform_list("form-options", labels.len(), move |range, _, _| {
+            let row = |i: usize| {
+                let label = &labels[i];
+                let selected = picked.contains(&i);
                 let focus_pick = focus.clone();
                 let selector = format!("form-option-{i}");
                 div()
@@ -1172,8 +1176,11 @@ fn dropdown_overlay(
                     }))
                     .child(div().flex_1().min_w_0().truncate().text_size(t.scaled(12.)).child(label.clone()))
                     .into_any_element()
-            })
-            .collect()
+            };
+            range.map(row).collect::<Vec<_>>()
+        })
+        .h(px(height - 8.))
+        .into_any_element()
     };
     div()
         .id("form-dropdown")
@@ -1192,7 +1199,6 @@ fn dropdown_overlay(
         .border_color(t.border)
         .bg(t.surface)
         .shadow_lg()
-        .overflow_y_scroll()
         .on_mouse_down_out(move |_, _, _| {
             let ui = ui();
             if ui.focus.get_untracked().as_ref() != Some(&focus_out) {
@@ -1205,7 +1211,7 @@ fn dropdown_overlay(
             });
             let _ = doc_out;
         })
-        .children(rows)
+        .child(rows)
         .into_any_element()
 }
 

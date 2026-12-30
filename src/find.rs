@@ -292,6 +292,7 @@ fn begin_search(doc: Doc, generation: u64) {
         // drop their text so only the matches stay in memory.
         let mut renderer = spawn_background(async move { PageRenderer::new(bytes, config) }).await;
         let mut matches: Vec<FindMatch> = Vec::new();
+        let mut shown = 0;
         let mut page = 0;
         while page < total {
             if search_is_stale(doc, generation, look) {
@@ -319,6 +320,12 @@ fn begin_search(doc: Doc, generation: u64) {
             page = end;
             let searching = (page < total).then_some((page, total));
             let ui = ui();
+            // Showing them copies them all: with many, wait for a good part more.
+            if searching.is_some() && matches.len() <= shown + shown / 4 {
+                ui.searching.set(searching);
+                continue;
+            }
+            shown = matches.len();
             let existing = ui.matches.get_untracked();
             let had_matches = !existing.is_empty();
             let current = if had_matches { ui.current.get_untracked() } else { 0 };
@@ -510,7 +517,10 @@ pub fn show_with_query(doc: Doc, query: String) {
 
 /// Searches the selected page text in the find bar, returning the match
 /// count.
-pub fn search_selection(doc: Doc) -> Result<usize, String> {
+///
+/// Someone at the screen gets no count: the pages are read in the
+/// background, as for a typed search.
+pub fn search_selection(doc: Doc) -> Result<Option<usize>, String> {
     let selected =
         crate::selection::selected_text(doc).ok_or_else(|| "Select some text to find".to_string())?;
     let query = selected.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -521,8 +531,11 @@ pub fn search_selection(doc: Doc) -> Result<usize, String> {
     let case_sensitive = ui.case_sensitive.get_untracked();
     let whole_words = ui.whole_words.get_untracked();
     show_with_query(doc, query.clone());
+    if !ripplet::command::from_automation() {
+        return Ok(None);
+    }
     let matches = search_sync(doc, &query, case_sensitive, whole_words)?;
-    Ok(matches.len())
+    Ok(Some(matches.len()))
 }
 
 /// Closes the find bar and its highlights.

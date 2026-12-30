@@ -6,12 +6,14 @@
 //! in [`crate::content`].
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{DestView, Link, LinkTarget};
 use ripplet::gpui::{Bounds, FontWeight, Pixels, Task, Window, canvas, px};
 use ripplet::prelude::*;
+use ripplet::ui::{Variant, button};
 use serde_json::json;
 
 use crate::doc::{Doc, PageInfo, Workspace, with_document};
@@ -49,6 +51,9 @@ struct Hover {
 
 #[derive(Clone, Copy)]
 struct State {
+    asking: Signal<bool>,
+    /// The document with the link, and the address the question is about.
+    asked: Signal<Option<(DocId, String)>>,
     hover: Signal<Option<Hover>>,
     /// Whether the pointer has rested long enough for the preview.
     shown: Signal<bool>,
@@ -59,11 +64,18 @@ thread_local! {
     static TIMER: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
     /// The link pressed, and where.
     static PRESSED: RefCell<Option<(Leads, (f32, f32))>> = const { RefCell::new(None) };
+    /// The sites the user already went to, by document.
+    static ALLOWED: RefCell<HashSet<(DocId, String)>> = RefCell::new(HashSet::new());
 }
 
 /// Call once in the app's root component setup.
 pub fn init() {
-    STATE.set(Some(State { hover: signal(None), shown: signal(false) }));
+    STATE.set(Some(State {
+        asking: signal(false),
+        asked: signal(None),
+        hover: signal(None),
+        shown: signal(false),
+    }));
     on_cleanup(|| {
         STATE.set(None);
         let _ = TIMER.try_with(|t| t.borrow_mut().take());
@@ -108,13 +120,11 @@ fn dest_top(info: &PageInfo, view: &DestView) -> Option<f32> {
     Some(info.user_to_view(x, y)[1].clamp(0., info.height))
 }
 
+/// A link's page and index, its area in content coordinates, and its target.
+type Found = ((usize, usize), [f32; 4], Leads);
+
 /// The link at a content point, topmost first, and its area there.
-fn link_at(
-    doc: Doc,
-    layout: &Layout,
-    pages: &[PageInfo],
-    at: (f32, f32),
-) -> Option<((usize, usize), [f32; 4], Leads)> {
+fn link_at(doc: Doc, layout: &Layout, pages: &[PageInfo], at: (f32, f32)) -> Option<Found> {
     let page = layout.page_at_point(at.0, at.1)?;
     let info = pages.get(page)?;
     let [vx, vy] = crate::annot::content_to_view_point(layout, page, info, at.0, at.1)?;
@@ -134,19 +144,26 @@ fn link_at(
 /// Whether a click at a content point follows a link: comments and form
 /// fields over it come first.
 pub fn clickable(doc: Doc, layout: &Layout, pages: &[PageInfo], at: (f32, f32)) -> bool {
-    link_at(doc, layout, pages, at).is_some()
-        && crate::annot::annotation_at(doc, layout, pages, at.0, at.1).is_none()
-        && crate::forms::widget_at(doc, layout, pages, at.0, at.1).is_none()
+    clickable_link(doc, layout, pages, at).is_some()
+}
+
+fn clickable_link(doc: Doc, layout: &Layout, pages: &[PageInfo], at: (f32, f32)) -> Option<Found> {
+    link_at(doc, layout, pages, at).filter(|_| {
+        crate::annot::annotation_at(doc, layout, pages, at.0, at.1).is_none()
+            && crate::forms::widget_at(doc, layout, pages, at.0, at.1).is_none()
+    })
 }
 
 /// The pointer moved over the pages. `None`: it left them, or they moved.
 pub fn pointer_moved(doc: Doc, layout: &Layout, at: Option<(f32, f32)>) {
     let Some(state) = STATE.get() else { return };
     let pages = doc.pages.get_untracked();
-    let hover = at
-        .filter(|at| clickable(doc, layout, &pages, *at))
-        .and_then(|at| link_at(doc, layout, &pages, at))
-        .map(|(key, rect, leads)| Hover { doc: doc.id, key, rect, leads });
+    let hover = at.and_then(|at| clickable_link(doc, layout, &pages, at)).map(|(key, rect, leads)| Hover {
+        doc: doc.id,
+        key,
+        rect,
+        leads,
+    });
     if state.hover.with_untracked(|h| *h == hover) {
         return;
     }
@@ -169,10 +186,7 @@ pub fn pointer_moved(doc: Doc, layout: &Layout, at: Option<(f32, f32)>) {
 
 /// A press that may turn out to be a click on a link.
 pub fn pressed(doc: Doc, layout: &Layout, pages: &[PageInfo], at: (f32, f32)) {
-    let leads = clickable(doc, layout, pages, at)
-        .then(|| link_at(doc, layout, pages, at))
-        .flatten()
-        .map(|(_, _, leads)| (leads, at));
+    let leads = clickable_link(doc, layout, pages, at).map(|(_, _, leads)| (leads, at));
     PRESSED.with(|p| *p.borrow_mut() = leads);
 }
 
@@ -201,9 +215,72 @@ fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
             viewer::show_place(doc, *page, *top);
             Ok(())
         }
-        Leads::Web(address) => crate::files::open_address(address),
+        Leads::Web(address) => {
+            let known = ALLOWED.with_borrow(|a| a.contains(&(doc.id, site(address))));
+            match STATE.get().filter(|_| !known && !command::from_automation()) {
+                Some(state) => {
+                    state.asked.set(Some((doc.id, address.clone())));
+                    state.asking.set(true);
+                    Ok(())
+                }
+                None => crate::files::open_address(address),
+            }
+        }
         Leads::Nowhere(why) => Err(why.clone()),
     }
+}
+
+/// Where an address really goes: "https://bank.example@evil.example/" to
+/// evil.example, which browsers are less clear about.
+fn site(address: &str) -> String {
+    let Some((_, rest)) = address.split_once("://") else {
+        return address.split(['?', '#']).next().unwrap_or_default().to_string();
+    };
+    let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    host.rsplit('@').next().unwrap_or_default().to_lowercase()
+}
+
+/// A document can cover its pages with links nobody sees, so it doesn't get
+/// to open the browser by itself. Asked once for each site.
+pub fn dialog() -> AnyElement {
+    let Some(state) = STATE.get() else { return div().into_any_element() };
+    crate::view::dialog(state.asking, "Open this address?", move || {
+        let t = use_theme();
+        let (doc, address) = state.asked.get().unwrap_or((DocId(0), String::new()));
+        let open = address.clone();
+        div()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(t.scaled(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(crate::trust::short(&site(&address), 120)),
+            )
+            .child(
+                div().text_size(t.scaled(12.)).text_color(t.muted).child(crate::trust::short(&address, 300)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("link-cancel", "Cancel", Variant::Ghost)
+                            .on_click(move |_, _, _| state.asking.set(false)),
+                    )
+                    .child(button("link-open", "Open", Variant::Primary).on_click(move |_, _, _| {
+                        state.asking.set(false);
+                        ALLOWED.with_borrow_mut(|a| _ = a.insert((doc, site(&open))));
+                        if let Err(e) = crate::files::open_address(&open) {
+                            toast::error(e);
+                        }
+                    })),
+            )
+    })
+    .into_any_element()
 }
 
 /// The preview of the link under the pointer, over the page view.
@@ -271,6 +348,8 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> AnyElement {
                 .into_any_element()
         }
         Leads::Web(text) | Leads::Nowhere(text) => {
+            // A document's text: it can be megabytes long.
+            let text = crate::trust::short(&text, 200);
             place(card, PREVIEW.0, 30.).max_w(px(PREVIEW.0)).px_2().py_1().child(text).into_any_element()
         }
     }
@@ -312,4 +391,20 @@ pub fn register_commands(ws: Workspace) {
                 Ok(describe(link))
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_site_is_where_the_browser_goes() {
+        for (address, site) in [
+            ("https://Example.org/a?b", "example.org"),
+            ("https://bank.example@evil.example/", "evil.example"),
+            ("https://evil.example\\@bank.example/", "evil.example"),
+            ("http://a.example:8080#x", "a.example:8080"),
+            ("mailto:a@b.example?subject=x", "mailto:a@b.example"),
+        ] {
+            assert_eq!(super::site(address), site);
+        }
+    }
 }

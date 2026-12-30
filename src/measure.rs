@@ -187,6 +187,14 @@ pub fn leave_tool() {
 /// Drops a closed document's snap cache.
 pub fn forget(doc: DocId) {
     SNAPS.with(|s| s.borrow_mut().retain(|(id, _, _), _| *id != doc));
+    if let Some(ui) = try_ui()
+        && ui.draft.get_untracked().is_some_and(|d| d.doc == doc)
+    {
+        untrack(|| {
+            ui.draft.set(None);
+            ui.hover.set(None);
+        });
+    }
 }
 
 /// Units offered in the measuring toolbar, with units per PDF point.
@@ -712,7 +720,7 @@ pub fn toolbar(doc: Doc) -> Component {
             let page = doc.current.get();
             let scale_text =
                 page_scale.as_ref().map(|s| s.ratio.clone()).unwrap_or_else(|| "1 in = 1 in".to_string());
-            let reading_text = draft.as_ref().and_then(|d| {
+            let reading_text = draft.as_ref().filter(|d| d.doc == doc.id).and_then(|d| {
                 let pages = doc.pages.get_untracked();
                 let info = pages.get(d.page)?;
                 let (_, points) = draft_points_with_hover(ui, d.page)?;
@@ -1356,15 +1364,20 @@ fn export_command(ws: Workspace, args: &Args) -> CommandResult {
             .to_string();
         let name = format!("{stem}-measurements.csv");
         spawn_local(async move {
-            if let Some(path) = ripplet::dialogs::save(dir, Some(&name)).await {
-                let args = Args::new().with("out", path.display().to_string());
-                command::trigger("measure.export", args);
+            if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
+                && let Err(error) = start_export(ws, doc, path)
+            {
+                ripplet::toast::error(error);
             }
         })
         .detach();
         return Ok(json!({"prompted": true}));
     };
-    let out = PathBuf::from(out);
+    start_export(ws, doc, PathBuf::from(out))
+}
+
+/// Writes the measurements of `doc`, which need not be in front any more.
+fn start_export(ws: Workspace, doc: Doc, out: PathBuf) -> CommandResult {
     let Some((bytes, password)) = doc::working_source(doc.id) else {
         return Err("The document is no longer open".to_string());
     };

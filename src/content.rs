@@ -1338,7 +1338,8 @@ pub fn register_commands(ws: Workspace) {
                 let name = args.opt::<String>("name")?;
                 let description = args.opt::<String>("description")?;
                 spawn_local(async move {
-                    if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Attach")).await {
+                    if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Attach")).await
+                    {
                         for path in paths {
                             if let Err(error) =
                                 attach_path(doc, &path, name.as_deref(), description.as_deref())

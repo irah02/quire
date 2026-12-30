@@ -950,6 +950,12 @@ pub fn tags_panel(doc: Doc) -> Component {
         let list_state = ListHandle::new();
         // Keep the property fields in step with the selection and the document state.
         effect(move || {
+            // The selection is shared: while another document's panel is being
+            // swapped in, both would go on putting their own tag there.
+            let front = WORKSPACE.with(|w| *w.borrow()).and_then(|ws| ws.active.get());
+            if front != Some(doc.id) {
+                return;
+            }
             let _look = doc.look.get();
             let selected = ui.tag_selected.get();
             let cache = tags_for(doc);

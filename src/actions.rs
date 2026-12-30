@@ -325,25 +325,6 @@ fn remove_step(ui: Ui, index: usize) {
     }
 }
 
-/// A free destination path for `name` in `dir`, never overwriting an existing
-/// file (the search is bounded).
-fn unique_destination(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return Ok(candidate);
-    }
-    let path = Path::new(name);
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("pdf");
-    for n in 2..=10_000u32 {
-        let candidate = dir.join(format!("{stem} ({n}).{ext}"));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err(format!("No free file name for {name} in {}", dir.display()))
-}
-
 /// Lists the PDF files directly inside a folder, sorted by name.
 fn folder_pdfs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries =
@@ -413,7 +394,7 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                         if ctx.cancelled() {
                             return Err(CANCELLED.to_string());
                         }
-                        match unique_destination(&output, &name) {
+                        match crate::files::free_path(&output, &name) {
                             Ok(dest) => match crate::doc::write_atomically(&dest, result.bytes.as_slice()) {
                                 Ok(()) => {
                                     done += 1;
@@ -936,9 +917,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("quire-actions-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let first = unique_destination(&dir, "file.pdf").expect("first path");
+        let first = crate::files::free_path(&dir, "file.pdf").expect("first path");
         std::fs::write(&first, b"x").expect("write");
-        let second = unique_destination(&dir, "file.pdf").expect("second path");
+        let second = crate::files::free_path(&dir, "file.pdf").expect("second path");
         assert_ne!(first, second);
         assert!(!second.exists());
         let _ = std::fs::remove_dir_all(&dir);

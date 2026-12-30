@@ -457,6 +457,25 @@ pub fn prompt_split(doc: Doc, every: Option<i64>, before_selected: bool) {
     dialog.open.set(true);
 }
 
+/// A free destination path for `name` in `dir`, never overwriting an existing
+/// file (the search is bounded).
+pub fn free_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let candidate = dir.join(name);
+    if candidate.symlink_metadata().is_err() {
+        return Ok(candidate);
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("pdf");
+    for n in 2..=10_000u32 {
+        let candidate = dir.join(format!("{stem} ({n}).{ext}"));
+        if candidate.symlink_metadata().is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!("No free file name for {name} in {}", dir.display()))
+}
+
 /// Splits `doc` by `by` and writes the parts into `dir`.
 pub fn split_to_dir(ws: Workspace, doc: Doc, by: SplitBy, dir: &Path) -> Result<Value, String> {
     let stem = file_stem(&doc.name.get_untracked());
@@ -483,8 +502,8 @@ pub fn split_to_dir(ws: Workspace, doc: Doc, by: SplitBy, dir: &Path) -> Result<
             let total = parts.len();
             let mut files = Vec::with_capacity(total);
             for (i, (first, last, bytes)) in parts.into_iter().enumerate() {
-                let file = format!("{stem}-part-{:02}.pdf", i + 1);
-                let path = dir.join(&file);
+                let path = free_path(&dir, &format!("{stem}-part-{:02}.pdf", i + 1))?;
+                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 write_atomically(&path, &bytes)?;
                 files.push(json!({
                     "file": file,

@@ -12,7 +12,6 @@ use std::process::Stdio;
 use pdfcraft_engine::Document;
 use pdfcraft_render::AttachmentSource;
 use ripplet::command::{self, Command, Param};
-use ripplet::dialogs;
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 use serde_json::{Value, json};
@@ -341,7 +340,7 @@ fn prompt_save(ws: Workspace, doc: Doc, index: usize) {
         .unwrap_or_else(|| PathBuf::from("."));
     let file_name = safe_name(&attachment.name);
     spawn_local(async move {
-        if let Some(path) = dialogs::save(dir, Some(&file_name)).await
+        if let Some(path) = crate::doc::ask_save(doc, dir, &file_name).await
             && let Err(error) = start_save(ws, doc, index, path)
         {
             toast::error(error);

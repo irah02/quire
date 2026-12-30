@@ -8,6 +8,7 @@
 //! the normal open path, so passwords and failures behave the same way.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,6 +52,9 @@ struct State {
     recent: Signal<Vec<RecentEntry>>,
     /// Folders pinned to the home screen, as absolute paths.
     pinned: Signal<Vec<String>>,
+    /// Which of both are gone, looked up in the background: a folder on the
+    /// network may take long to answer.
+    missing: Signal<HashSet<String>>,
     catalogue_open: Signal<bool>,
     /// The home screen's size.
     room: ripplet::Measured,
@@ -79,6 +83,7 @@ pub fn init() {
     let state = State {
         recent,
         pinned,
+        missing: signal(HashSet::new()),
         catalogue_open: signal(false),
         room: measure(),
         query: signal(String::new()),
@@ -382,6 +387,19 @@ fn folder_label(path: &str) -> String {
 /// The home screen shown when no document is open.
 pub fn screen(ws: Workspace) -> Component {
     component(move || {
+        effect(move || {
+            let files: Vec<String> = state().recent.get().into_iter().map(|e| e.path).collect();
+            let folders = state().pinned.get();
+            spawn_local(async move {
+                let missing = spawn_background(async move {
+                    let files = files.into_iter().filter(|p| !Path::new(p).is_file());
+                    files.chain(folders.into_iter().filter(|p| !Path::new(p).is_dir())).collect()
+                })
+                .await;
+                state().missing.set(missing);
+            })
+            .detach();
+        });
         move |_, _| {
             let t = use_theme();
             let room = state().room;
@@ -614,7 +632,7 @@ fn pinned_section() -> impl IntoElement {
 
 fn pinned_row(path: String, index: usize) -> impl IntoElement {
     let t = use_theme();
-    let missing = !Path::new(&path).is_dir();
+    let missing = state().missing.with(|m| m.contains(&path));
     let label =
         Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let selector = format!("pinned-{index}");
@@ -713,7 +731,7 @@ fn recent_section() -> impl IntoElement {
 /// A recent file: the top of its first page, its name and when it was read.
 fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
     let t = use_theme();
-    let missing = !Path::new(&entry.path).is_file();
+    let missing = state().missing.with(|m| m.contains(&entry.path));
     let mut parts = Vec::new();
     if missing {
         parts.push("Missing".to_string());

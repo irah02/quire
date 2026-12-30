@@ -438,6 +438,7 @@ fn start_convert(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: ConvertCo
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
     let doc_id = doc.id;
+    let source = bytes.clone();
     let settings_worker = settings.clone();
     let settings_finish = settings.clone();
     let pages_finish = pages.clone();
@@ -474,6 +475,7 @@ fn start_convert(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: ConvertCo
             let Some(found) = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return Err("The colour count returned no result".to_string());
             };
+            doc::ensure_unchanged(doc_id, &source)?;
             let doc = ws
                 .docs
                 .with_untracked(|docs| docs.iter().find(|d| d.id == doc_id).copied())
@@ -612,6 +614,7 @@ fn start_hairlines(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: Hairlin
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
     let doc_id = doc.id;
+    let source = bytes.clone();
     let settings_worker = settings.clone();
     let settings_finish = settings.clone();
     let pages_worker = pages.clone();
@@ -648,6 +651,7 @@ fn start_hairlines(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: Hairlin
             let Some(found) = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return Err("The hairline count returned no result".to_string());
             };
+            doc::ensure_unchanged(doc_id, &source)?;
             let doc = ws
                 .docs
                 .with_untracked(|docs| docs.iter().find(|d| d.id == doc_id).copied())

@@ -1356,7 +1356,8 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             let page = draft.page;
             spawn_local(async move {
                 let Some(paths) =
-                    ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().prompt("Attach File")).await
+                    crate::doc::ask_open(doc, ripplet::dialogs::OpenDialog::files().prompt("Attach File"))
+                        .await
                 else {
                     return;
                 };
@@ -1479,39 +1480,32 @@ fn annot_json(a: &AnnotInfo, pages: &[PageInfo]) -> Value {
     })
 }
 
-/// Depth of `key` below `root` following `/IRT` parents, if it belongs to
-/// that thread. Returns `None` when the chain does not reach `root`.
-fn thread_depth(
-    parents: &HashMap<(usize, usize), (usize, usize)>,
-    root: (usize, usize),
-    key: (usize, usize),
-) -> Option<usize> {
-    let mut at = key;
-    for depth in 1..=64 {
-        let parent = *parents.get(&at)?;
-        if parent == root {
-            return Some(depth);
-        }
-        at = parent;
-    }
-    None
-}
-
 /// A map from each reply's key to its parent's key.
 fn parent_map(all: &[AnnotInfo]) -> HashMap<(usize, usize), (usize, usize)> {
     all.iter().filter_map(|a| a.parent.map(|p| (a.key(), p))).collect()
 }
 
-/// The replies of the comment at `root`, in listing order, with their depth.
-fn thread_replies(all: &[AnnotInfo], root: (usize, usize)) -> Vec<(&AnnotInfo, usize)> {
+/// The replies below each comment, by its key: in listing order, with their
+/// depth. All at once, as finding them takes a look at every annotation.
+fn threads(all: &[AnnotInfo]) -> HashMap<(usize, usize), Vec<(&AnnotInfo, usize)>> {
     let parents = parent_map(all);
-    let mut replies: Vec<(&AnnotInfo, usize)> = all
-        .iter()
-        .filter(|a| a.is_reply_shown())
-        .filter_map(|a| thread_depth(&parents, root, a.key()).map(|d| (a, d)))
-        .collect();
-    replies.sort_by_key(|(a, _)| (a.page, a.index));
-    replies
+    let mut replies: Vec<&AnnotInfo> = all.iter().filter(|a| a.is_reply_shown()).collect();
+    replies.sort_by_key(|a| (a.page, a.index));
+    let mut threads: HashMap<_, Vec<_>> = HashMap::new();
+    for reply in replies {
+        let mut at = reply.key();
+        // A damaged file may have replies that go round in a circle.
+        let mut above = Vec::new();
+        while let Some(&parent) = parents.get(&at)
+            && above.len() < 64
+            && !above.contains(&parent)
+        {
+            above.push(parent);
+            threads.entry(parent).or_default().push((reply, above.len()));
+            at = parent;
+        }
+    }
+    threads
 }
 
 /// Parses an annotation id: `"PAGE:INDEX"` (page from 1, index from 0),
@@ -1654,10 +1648,13 @@ fn command_list(ws: Workspace) -> CommandResult {
     let mut roots: Vec<&AnnotInfo> =
         annotations.iter().filter(|a| a.is_comment() && !a.is_group_member()).collect();
     roots.sort_by_key(|a| (a.page, a.index));
+    let mut replies_of = threads(&annotations);
     let threads: Vec<Value> = roots
         .into_iter()
         .map(|root| {
-            let replies: Vec<Value> = thread_replies(&annotations, root.key())
+            let replies: Vec<Value> = replies_of
+                .remove(&root.key())
+                .unwrap_or_default()
                 .into_iter()
                 .map(|(r, depth)| {
                     json!({
@@ -2258,7 +2255,7 @@ fn command_export(ws: Workspace, args: &Args) -> CommandResult {
         .map_or_else(|| doc.name.get_untracked(), |(stem, _)| stem.to_string());
     let name = format!("{stem}.{format_name}");
     spawn_local(async move {
-        if let Some(path) = ripplet::dialogs::save(dir, Some(&name)).await
+        if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(error) = start_comment_export(ws, doc, Some(path), format, format_name)
         {
             toast::error(error);
@@ -2324,9 +2321,11 @@ fn command_import(ws: Workspace, args: &Args) -> CommandResult {
         return Err("Pass path or paths to import comments from automation".to_string());
     }
     spawn_local(async move {
-        if let Some(paths) =
-            ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().multiple().prompt("Import Comments"))
-                .await
+        if let Some(paths) = crate::doc::ask_open(
+            doc,
+            ripplet::dialogs::OpenDialog::files().multiple().prompt("Import Comments"),
+        )
+        .await
             && let Err(error) = import_comment_paths(doc, &paths)
         {
             toast::error(error);
@@ -3101,22 +3100,51 @@ pub fn paint_draft(
 // Comments panel
 // ===========================================================================
 
+/// A row of the Comments panel.
+#[derive(Clone, PartialEq)]
+enum CommentRow {
+    /// The page the comments below are on, and its label.
+    Page(usize, String),
+    /// An annotation by its place in the document's list, and how deep in its
+    /// thread it is.
+    Comment(usize, usize),
+}
+
+fn comment_rows(annotations: &[AnnotInfo], pages: &[crate::doc::PageInfo]) -> Vec<CommentRow> {
+    let places: HashMap<_, _> = annotations.iter().enumerate().map(|(i, a)| (a.key(), i)).collect();
+    let threads = threads(annotations);
+    let mut comments: Vec<&AnnotInfo> =
+        annotations.iter().filter(|a| a.is_comment() && !a.is_group_member()).collect();
+    comments.sort_by_key(|a| (a.page, a.index));
+    let mut rows = Vec::new();
+    let mut last_page = None;
+    for a in comments {
+        if last_page != Some(a.page) {
+            last_page = Some(a.page);
+            rows.push(CommentRow::Page(a.page, crate::doc::page_label(pages, a.page)));
+        }
+        rows.push(CommentRow::Comment(places[&a.key()], 0));
+        for (reply, depth) in threads.get(&a.key()).into_iter().flatten() {
+            rows.push(CommentRow::Comment(places[&reply.key()], *depth));
+        }
+    }
+    rows
+}
+
 /// The Comments sidebar panel: top-level comments grouped by page, with
 /// their replies indented beneath them.
 pub fn comments_panel(doc: Doc) -> Component {
     component(move || {
+        let list = ripplet::ListHandle::new();
+        let rows = derived(move || comment_rows(&doc.annotations.get(), &doc.pages.get()));
         move |_, _| {
             let t = use_theme();
             let annotations = doc.annotations.get();
-            let pages = doc.pages.get();
             let selected = doc.selected_annot.get();
             let read_only = doc.read_only.get().is_some();
-            let mut comments: Vec<&AnnotInfo> =
-                annotations.iter().filter(|a| a.is_comment() && !a.is_group_member()).collect();
-            comments.sort_by_key(|a| (a.page, a.index));
-            let header =
-                div().text_size(t.scaled(11.)).text_color(t.muted).child(format!("{}", comments.len()));
-            let empty = comments.is_empty();
+            let count = rows.with(|r| r.iter().filter(|r| matches!(r, CommentRow::Comment(_, 0))).count());
+            let header = div().text_size(t.scaled(11.)).text_color(t.muted).child(format!("{count}"));
+            let empty = count == 0;
             let body: AnyElement = if empty {
                 div()
                     .id("comments-empty")
@@ -3135,46 +3163,34 @@ pub fn comments_panel(doc: Doc) -> Component {
                     )
                     .into_any_element()
             } else {
-                let mut rows: Vec<AnyElement> = Vec::new();
-                let mut last_page: Option<usize> = None;
-                for a in &comments {
-                    if last_page != Some(a.page) {
-                        last_page = Some(a.page);
-                        let label = crate::doc::page_label(&pages, a.page);
-                        rows.push(
-                            div()
-                                .id(("comments-page", a.page))
-                                .px_2()
-                                .pt_2()
-                                .pb_1()
-                                .text_size(t.scaled(11.))
-                                .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.muted)
-                                .child(format!("PAGE {label}"))
-                                .into_any_element(),
-                        );
-                    }
-                    rows.push(
-                        comment_card(doc, a, 0, selected == Some(a.key()), read_only).into_any_element(),
-                    );
-                    for (reply, depth) in thread_replies(&annotations, a.key()) {
-                        rows.push(
-                            comment_card(doc, reply, depth, selected == Some(reply.key()), read_only)
-                                .into_any_element(),
-                        );
-                    }
-                }
                 div()
                     .id("comments-list")
                     .debug_selector(|| "comments-list".into())
                     .size_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .pb_3()
-                    .children(rows)
+                    .child(
+                        variable_list(rows, &list, move |_, row: &CommentRow| {
+                            let body = match row {
+                                CommentRow::Page(page, label) => div()
+                                    .id(("comments-page", *page))
+                                    .px_2()
+                                    .pt_2()
+                                    .text_size(t.scaled(11.))
+                                    .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.muted)
+                                    .child(format!("PAGE {label}"))
+                                    .into_any_element(),
+                                CommentRow::Comment(at, depth) => match annotations.get(*at) {
+                                    Some(a) => {
+                                        comment_card(doc, a, *depth, selected == Some(a.key()), read_only)
+                                            .into_any_element()
+                                    }
+                                    None => div().into_any_element(),
+                                },
+                            };
+                            div().px_2().pb_1().child(body)
+                        })
+                        .size_full(),
+                    )
                     .into_any_element()
             };
             sidebar::panel_frame(sidebar::COMMENTS, Some(header.into_any_element()), body)

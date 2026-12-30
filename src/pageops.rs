@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use pdfcraft_engine::{BoxSpec, Edit, LabelStyle, PageBox, TabOrder};
 use ripplet::command::CommandResult;
-use ripplet::dialogs::{self, OpenDialog};
+use ripplet::dialogs::OpenDialog;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
@@ -1586,6 +1586,27 @@ fn apply_replace(
     }))
 }
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = try_ui() else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || ui.doc.get_untracked().map(|d| d.id),
+        move || {
+            for open in [ui.boxes_open, ui.number_open, ui.rotate_open, ui.props_open, ui.replace_open] {
+                open.set(false);
+            }
+            ui.doc.set(None);
+        },
+    );
+    // However it is closed, the file to take pages from isn't kept.
+    effect(move || {
+        if !ui.replace_open.get() {
+            REPLACE.with(|slot| *slot.borrow_mut() = None);
+        }
+    });
+}
+
 /// Opens the Replace Pages modal for `doc` with `source` already read.
 fn open_replace_modal(doc: Doc, source: ReplaceSource, pages: Vec<usize>) {
     let Some(ui) = try_ui() else { return };
@@ -1654,7 +1675,7 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
         return Err(format!("Pass path to replace pages {pages:?} from automation"));
     }
     spawn_local(async move {
-        if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Replace Pages")).await
+        if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Pages")).await
             && let Some(path) = paths.first()
         {
             match read_replace_source(path) {
@@ -1705,7 +1726,6 @@ fn confirm_replace(ui: Ui) {
     match result {
         Ok(_) => {
             ui.replace_open.set(false);
-            REPLACE.with(|slot| *slot.borrow_mut() = None);
             toast::success("Pages replaced");
         }
         Err(error) => ui.error.set(error),

@@ -74,6 +74,7 @@ mod snapshot;
 mod standards;
 mod text;
 mod toolstrip;
+mod trust;
 mod update;
 mod view;
 mod viewer;
@@ -170,10 +171,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         pages::init();
         find::init();
         organize::init();
+        organize::watch_active(ws);
         pageops::init();
+        pageops::watch_active(ws);
         files::init();
         jobs::init();
         marks::init(ws);
+        marks::watch_active(ws);
         measure::init_with_workspace(ws);
         compare::init(ws);
         carry_dialog::init();
@@ -188,7 +192,9 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         search::init(ws);
         create::init(ws);
         export::init();
+        export::watch_active(ws);
         optimize::init();
+        optimize::watch_active(ws);
         recovery::init();
         cx.on_app_quit(move |_| {
             files::take_back_all();
@@ -204,12 +210,14 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         }
         safety::init(ws);
         overwrite::init();
+        trust::init(ws);
         properties::init();
         properties::watch_active(ws);
         annot::init();
         quickbar::init();
         toolstrip::init();
         bookmarks::init();
+        bookmarks::watch_active(ws);
         annot::watch_active(ws);
         fillsign::init();
         fillsign::watch_active(ws);
@@ -222,6 +230,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         print::init();
         forms::init();
         forms_author::init();
+        forms_author::watch_active(ws);
         forms::bind_keys(cx);
         security::init(ws);
         security::watch_active(ws);
@@ -341,6 +350,8 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(help::dialogs())
                 .child(update::updater().dialogs())
                 .child(overwrite::dialog())
+                .child(links::dialog())
+                .child(trust::dialogs())
                 .child(command_palette())
                 .child(pages::finish())
         }

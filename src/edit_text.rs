@@ -23,7 +23,7 @@ use pdfcraft_engine::{
 };
 use pdfcraft_render::RenderedPage;
 use ripplet::command::{Command, CommandResult, Param};
-use ripplet::dialogs::{self, OpenDialog};
+use ripplet::dialogs::OpenDialog;
 use ripplet::gpui::{
     Bounds, Corners, CursorStyle, FontStyle, FontWeight, Hsla, Pixels, RenderImage, TextRun, Window, fill,
     hsla, point, px, size,
@@ -1922,14 +1922,20 @@ fn replace_image_file(doc: Doc, page: usize, index: usize, path: &Path) -> Resul
 }
 
 fn prompt_replace_image(doc: Doc, page: usize, index: usize) {
+    let look = doc.look.get_untracked();
     spawn_local(async move {
-        if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Replace Image")).await
+        if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Image")).await
             && let Some(path) = paths.first()
-            // Not if it was closed meanwhile.
-            && with_document(doc.id, |_| ()).is_some()
-            && let Err(err) = replace_image_file(doc, page, index, path)
         {
-            toast::error(err);
+            // The image is known by its place, which may be another's now.
+            let result = if doc.look.get_untracked() == look {
+                replace_image_file(doc, page, index, path).map(|_| ())
+            } else {
+                Err("The document changed in the meantime; try again".to_string())
+            };
+            if let Err(err) = result {
+                toast::error(err);
+            }
         }
     })
     .detach();

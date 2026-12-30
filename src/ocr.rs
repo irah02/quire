@@ -164,6 +164,17 @@ pub fn init(ws: Workspace) {
         verify_token: signal(0u64),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
+    // However it is closed, the words read aren't kept.
+    effect(move || {
+        if !ui.verify_open.get() {
+            untrack(|| {
+                ui.verify_pages.set(None);
+                for words in [ui.verify_removed, ui.verify_verified, ui.verify_corrected] {
+                    words.set(Arc::new(BTreeSet::new()));
+                }
+            });
+        }
+    });
     WORKSPACE.with(|slot| *slot.borrow_mut() = Some(ws));
 }
 
@@ -913,6 +924,11 @@ fn confirm_recognize(ws: Workspace, ui: Ui) {
     }
     if !out_text.is_empty() {
         let out = PathBuf::from(out_text);
+        // Typed, so nobody was asked about replacing it.
+        if out.exists() {
+            ui.rec_error.set(format!("{} already exists; choose another name", out.display()));
+            return;
+        }
         ui.recognize_open.set(false);
         if let Err(e) = start_editable_recognition(ws, doc, pages, settings, None, Some(out)) {
             toast::error(e);
@@ -933,7 +949,7 @@ fn confirm_recognize(ws: Workspace, ui: Ui) {
     let name = format!("{stem}_ocr.pdf");
     ui.recognize_open.set(false);
     spawn_local(async move {
-        if let Some(path) = ripplet::dialogs::save(dir, Some(&name)).await
+        if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_recognition(ws, doc, pages, settings, None, Some(path))
         {
             toast::error(e);
@@ -2328,7 +2344,7 @@ fn verify_apply_editable(ws: Workspace, ui: Ui) {
     let name = format!("{stem}_ocr.pdf");
     close_verify(ui);
     spawn_local(async move {
-        if let Some(path) = ripplet::dialogs::save(dir, Some(&name)).await
+        if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_pages(ws, doc, pages, path)
         {
             toast::error(e);
@@ -2473,6 +2489,9 @@ fn start_correct_job(
                 }
                 Ok(value)
             } else {
+                if let Some(why) = with_session(|s| s.stale_reason(&guard)) {
+                    return Err(why);
+                }
                 let mut value = review_json(doc, &worker.found);
                 if retain {
                     let handle =
@@ -3068,6 +3087,8 @@ fn verify_view(ui: Ui) -> Component {
         effect(move || {
             let _ = ui.verify_token.get();
             let open = ui.verify_open.get();
+            // Whatever is still being drawn is for something else.
+            serial.set(serial.get().wrapping_add(1));
             if !open {
                 untrack(|| preview.set(None));
                 return;

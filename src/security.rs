@@ -351,24 +351,29 @@ pub fn init(ws: Workspace) {
             }
         });
     }
-    PROTECT_DIALOG.with(|slot| {
-        *slot.borrow_mut() = Some(ProtectDialog {
-            open: signal(false),
-            viewing: signal(true),
-            password: signal(String::new()),
-            confirm: signal(String::new()),
-            advanced: signal(false),
-            both: signal(false),
-            second: signal(String::new()),
-            second_confirm: signal(String::new()),
-            algorithm: signal(Algorithm::Aes256),
-            encrypt_metadata: signal(true),
-            printing: signal(Printing::High),
-            changes: signal(Changes::None),
-            copy: signal(false),
-            accessibility: signal(true),
-            error: signal(String::new()),
-        });
+    let dialog = ProtectDialog {
+        open: signal(false),
+        viewing: signal(true),
+        password: signal(String::new()),
+        confirm: signal(String::new()),
+        advanced: signal(false),
+        both: signal(false),
+        second: signal(String::new()),
+        second_confirm: signal(String::new()),
+        algorithm: signal(Algorithm::Aes256),
+        encrypt_metadata: signal(true),
+        printing: signal(Printing::High),
+        changes: signal(Changes::None),
+        copy: signal(false),
+        accessibility: signal(true),
+        error: signal(String::new()),
+    };
+    PROTECT_DIALOG.with(|slot| *slot.borrow_mut() = Some(dialog));
+    // Escape and a click beside it forget the passwords typed there too.
+    effect(move || {
+        if !dialog.open.get() {
+            close_protect(dialog);
+        }
     });
 }
 

@@ -148,6 +148,12 @@ pub fn init(ws: Workspace) {
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
     WORKSPACE.with(|slot| *slot.borrow_mut() = Some(ws));
+    // It holds both files whole.
+    effect(move || {
+        if !ui.open.get() {
+            untrack(|| ui.result.set_always(None));
+        }
+    });
 }
 
 fn try_ui() -> Option<Ui> {
@@ -1012,6 +1018,8 @@ fn compare_view(ui: Ui) -> Component {
         effect(move || {
             let open = ui.open.get();
             let _ = ui.token.get();
+            // Whatever is still being drawn is for something else.
+            serial.set(serial.get().wrapping_add(1));
             if !open {
                 untrack(|| preview.set_always(None));
                 return;

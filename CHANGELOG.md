@@ -3,6 +3,36 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## 0.5.2
+
+### Safer
+
+- **Trusting a signer shows who it is first**, with the certificate's fingerprint to compare. Trusted
+  Signers, in the Signatures panel, lists them and takes trust back.
+- **A link to the web asks before it opens**, with the site it really leads to. Once for each site in a
+  document: pages can be covered with links that nobody sees.
+- **Split and Export never replace a file.** If a name is taken, the new file gets a number.
+- Text extraction for agents respects documents that forbid copying.
+- Closing the password dialog with Escape forgets what was typed there, and reverting a document removes
+  its crash copy at once.
+- Updated packages with known security problems on Linux.
+
+### Fixed
+
+- Closing a document while a dialog or file picker was open for it could crash Quire.
+- Dialogs close when you switch to another document, so they can't change the wrong one.
+- Finding form fields, converting colours, fixing hairlines and checking PDF/A no longer use results
+  from before an edit made in the meantime.
+- Exporting measurements writes those of the document you started from.
+- Switching between tagged documents with the Tags panel open no longer freezes Quire.
+
+### Faster
+
+- Documents with hundreds of comments stay smooth with the Comments panel open.
+- Find Selection and searching a folder no longer make the window wait, nor do recent files on a slow
+  network drive.
+- Forms with thousands of fields or options stay quick, and so does pointing at pages in long documents.
+
 ## 0.5.1
 
 ### Your files are safer

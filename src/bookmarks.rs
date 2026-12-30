@@ -241,11 +241,25 @@ fn style_from_value(styles: &[StyleInfo], value: &Value) -> Result<TextStyle, St
     }
 }
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = try_ui() else { return };
+    crate::doc::close_with_document(
+        ws,
+        move || ui.doc.get_untracked().map(|d| d.id),
+        move || {
+            ui.open.set(false);
+            ui.doc.set(None);
+        },
+    );
+}
+
 /// Reads the styles off the UI thread, then either applies the chosen levels
 /// or opens the style chooser.
 fn start_styles(_ws: Workspace, doc: Doc, levels_arg: Option<Vec<Value>>) -> CommandResult {
     let (bytes, password) =
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let source = bytes.clone();
     jobs::run(
         "Reading text styles…",
         move |ctx| {
@@ -269,6 +283,7 @@ fn start_styles(_ws: Workspace, doc: Doc, levels_arg: Option<Vec<Value>>) -> Com
         },
         move |result| {
             let outcome = result?;
+            doc::ensure_unchanged(doc.id, &source)?;
             let styles_json = outcome.value.clone();
             let list = styles_json.get("styles").cloned().unwrap_or_else(|| json!([]));
             let mut styles = Vec::new();

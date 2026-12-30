@@ -86,12 +86,12 @@ Quire is young; more of the engine's capabilities are still to come.
 Measured in December 2026 on one Linux computer, with the same 1276-page text PDF, window size and
 input for each app. Numbers will differ on yours; `bench/` has the script.
 
-| | Quire 0.5.0 | PdfCraft 0.23.2 | Okular 26.08.3 |
+| | Quire 0.5.2 | PdfCraft 0.23.2 | Okular 26.08.3 |
 |---|---|---|---|
-| Launch to a page with text on screen | 0.38 s | 0.30 s | 0.20 s |
-| Jump to the last page | 0.05 s | 0.08 s | 0.24 s (0.07–0.25) |
-| Memory after opening (PSS) | 178 MB | 270 MB | 118 MB |
-| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.6 s / page 20 | 0.7 s / page 15 |
+| Launch to a page with text on screen | 0.38 s | 0.30 s | 0.18 s |
+| Jump to the last page | 0.06 s | 0.09 s | 0.25 s (0.07–0.25) |
+| Memory after opening (PSS) | 171 MB | 265 MB | 113 MB |
+| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.5 s / page 19 | 0.7 s / page 15 |
 | Blank pages seen while scrolling | 0 | 0 | 0 |
 
 Okular is the lightest and the first on screen. It glides to a far page instead of jumping, so its

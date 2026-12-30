@@ -2332,6 +2332,20 @@ fn reading_aloud_pauses_out_of_sight_and_stops_with_its_document(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn the_window_can_be_closed_in_mid_sentence(cx: &mut TestAppContext) {
+    use crate::aloud::tests::StandIn;
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-window");
+    q.open("field-guide.pdf");
+    q.choose("aloud.toggle", Args::new()).unwrap();
+    voice.hears(0, 0);
+    assert!(voice.playing());
+    q.cx.update(|window, _| window.remove_window());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    q.cx.executor().run_until_parked();
+}
+
+#[gpui::test]
 fn the_voice_is_only_fetched_when_told_to(cx: &mut TestAppContext) {
     let mut q = start(cx, "aloud-offer");
     let doc = q.open("field-guide.pdf");
@@ -2341,4 +2355,42 @@ fn the_voice_is_only_fetched_when_told_to(cx: &mut TestAppContext) {
     click(q.cx, "aloud-offer-no");
     assert!(!crate::aloud::is_open(doc));
     assert!(!q.dir.join("data/voice").exists());
+}
+
+// ---- Closing the window ---------------------------------------------------
+
+/// Everything written in the app's folder.
+fn written(dir: &Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out += &written(&path);
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out += &std::fs::read_to_string(&path).unwrap_or_default();
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn closing_the_window_keeps_the_note_and_the_place(cx: &mut TestAppContext) {
+    for quit in [false, true] {
+        let mut q = start(cx, if quit { "close-quit" } else { "close-window" });
+        q.open("field-guide.pdf");
+        q.run("go.page", json!({ "page": 4 }));
+        q.run("view.board", json!({}));
+        click(q.cx, "board-note");
+        q.cx.simulate_input("Half a thought");
+        assert!(!written(&q.dir).contains("Half a thought"), "not kept yet");
+        if !quit {
+            // As the window manager does, which asks nobody.
+            q.cx.update(|window, _| window.remove_window());
+            q.cx.executor().run_until_parked();
+        }
+        q.cx.cx.update(|cx| cx.shutdown());
+        let written = written(&q.dir);
+        assert!(written.contains("Half a thought"), "{quit}: {written}");
+        assert!(written.contains("\"page\":3") || written.contains("\"page\": 3"), "{quit}: {written}");
+    }
 }

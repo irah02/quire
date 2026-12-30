@@ -360,7 +360,8 @@ fn set_playing(on: bool) {
     ui.playing.set(on);
     ui.waiting.set(on && ui.at.get_untracked().is_none());
     if on {
-        spawn_local(async move {
+        // Only as long as the window: it can be closed in mid-sentence.
+        spawn_for(ui.playing, async move {
             loop {
                 sleep(TICK).await;
                 if !ui.playing.get_untracked() {

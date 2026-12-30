@@ -198,15 +198,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         optimize::init();
         optimize::watch_active(ws);
         recovery::init();
-        cx.on_app_quit(move |_| {
-            files::take_back_all();
-            board::keep_note();
-            // Saved state may already have been written: write it again.
-            reading::note_all(ws);
-            ripplet::persist::flush();
-            async {}
-        })
-        .detach();
         if !cfg!(test) {
             std::thread::spawn(|| files::take_back_old(&std::env::temp_dir()));
         }
@@ -259,6 +250,25 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         menubar::install(cx, ws);
         recovery::start_autosave(ws);
         safety::watch(window, cx);
+        // Kept when the window goes, whoever closes it, and when Quire quits
+        // with the window still there. Last here, so that it comes before the
+        // other clean-ups.
+        let keep = move || {
+            board::keep_note();
+            // Saved state may already have been written: write it again.
+            reading::note_all(ws);
+            ripplet::persist::flush();
+        };
+        on_cleanup(keep);
+        let window_open = signal(());
+        cx.on_app_quit(move |_| {
+            files::take_back_all();
+            if window_open.is_alive() {
+                keep();
+            }
+            async {}
+        })
+        .detach();
         move |_, _| {
             bench::root_render();
             let t = use_theme();

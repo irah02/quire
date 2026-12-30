@@ -13,6 +13,11 @@ window show.
 - The voice is downloaded once, 174 MB, and only if you say yes. What you read never leaves your
   computer. English only, for now.
 
+### Fixed
+
+- Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
+  a note being written on the research board was lost.
+
 ## 0.5.2
 
 ### Safer

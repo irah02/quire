@@ -1004,8 +1004,11 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     if pages.is_empty() {
         return Err("The document has no pages".to_string());
     }
-    let (bytes, config) =
+    let (bytes, mut config) =
         crate::doc::render_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    // Also in hidden layers: they are in the file, for anyone to show.
+    let layers = doc.layers.get_untracked();
+    config.layers = Arc::new(layers.iter().map(|l| (l.id.0 as i32, i32::from(l.id.1), true)).collect());
     let (source, _) =
         crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let infos = doc.pages.get_untracked().clone();

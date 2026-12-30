@@ -537,7 +537,7 @@ fn default_folder(doc: Doc) -> PathBuf {
         .get_untracked()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -565,7 +565,8 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::doc::write_atomically(path, bytes)
 }
 
-fn ensure_copying(doc: Doc) -> Result<(), String> {
+/// An error if the document's author doesn't allow taking its content out.
+pub(crate) fn ensure_copying(doc: Doc) -> Result<(), String> {
     let allowed = with_document(doc.id, |d| d.allows_copying())
         .ok_or_else(|| "The document is no longer open".to_string())?;
     if allowed { Ok(()) } else { Err("This document doesn't allow copying text and images".to_string()) }

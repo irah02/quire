@@ -81,6 +81,11 @@ fn forget_last_closed() {
     bump_closed();
 }
 
+/// The user's home folder.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::home_dir().filter(|home| !home.as_os_str().is_empty())
+}
+
 /// Makes `dir` if it is missing, and readable only by this user: Quire keeps
 /// signatures, recovered documents and pictures of pages there.
 pub fn create_private_dir(dir: &Path) -> Result<(), String> {
@@ -438,7 +443,7 @@ fn default_folder(doc: Doc) -> PathBuf {
         .get_untracked()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

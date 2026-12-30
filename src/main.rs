@@ -49,6 +49,7 @@ mod menubar;
 mod ocr;
 mod optimize;
 mod organize;
+mod overwrite;
 mod pageops;
 mod pages;
 mod panes;
@@ -202,6 +203,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
             std::thread::spawn(|| files::take_back_old(&std::env::temp_dir()));
         }
         safety::init(ws);
+        overwrite::init();
         properties::init();
         properties::watch_active(ws);
         annot::init();
@@ -338,6 +340,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(scripts::dialogs())
                 .child(help::dialogs())
                 .child(update::updater().dialogs())
+                .child(overwrite::dialog())
                 .child(command_palette())
                 .child(pages::finish())
         }

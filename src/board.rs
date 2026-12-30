@@ -740,6 +740,7 @@ fn file_of(doc: Doc) -> Result<PathBuf, String> {
 
 /// The selected text.
 fn passage(doc: Doc) -> Result<Content, String> {
+    crate::export::ensure_copying(doc)?;
     let selected = doc.selection.get_untracked().ok_or("Select some text first")?;
     let words = selection::selected_text(doc).ok_or("Select some text first")?;
     let (from, to) = selected.ordered();
@@ -818,6 +819,7 @@ pub fn forget_area() {
 /// Puts a picture of `rect` (as displayed, in points) of a page on the board.
 pub fn add_area(doc: Doc, page: usize, rect: [f32; 4]) -> Result<Value, String> {
     let b = ready()?;
+    crate::export::ensure_copying(doc)?;
     let path = file_of(doc)?;
     let folder = pictures().ok_or("There is no folder to keep pictures in")?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;

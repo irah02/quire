@@ -213,6 +213,7 @@ pub fn selected_text(doc: Doc) -> Option<String> {
 
 /// Copies the selected text to the clipboard, returning it as JSON.
 pub fn copy(doc: Doc) -> Result<Value, String> {
+    crate::export::ensure_copying(doc)?;
     let text = selected_text(doc).ok_or_else(|| "Nothing is selected".to_string())?;
     view::write_to_clipboard(text.clone());
     Ok(json!({ "text": text, "copied": true }))

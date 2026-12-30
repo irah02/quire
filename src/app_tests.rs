@@ -192,6 +192,95 @@ fn a_failed_save_keeps_the_document_open(cx: &mut TestAppContext) {
     assert!(crate::safety::prompt_open(), "still asking");
 }
 
+/// Another program puts a different PDF where the open document's file is.
+fn replaced(q: &mut Quire) -> (Doc, PathBuf, Vec<u8>) {
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap();
+    q.run("pages.rotate-right", json!({}));
+    std::fs::copy(q.copy("compare-old.pdf"), &path).unwrap();
+    let theirs = std::fs::read(&path).unwrap();
+    (doc, path, theirs)
+}
+
+#[gpui::test]
+fn saving_asks_before_it_undoes_another_programs_changes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "overwrite");
+    let (doc, path, theirs) = replaced(&mut q);
+    let pages = doc.page_count();
+    q.choose("file.save", Args::new()).unwrap();
+    assert!(std::fs::read(&path).unwrap() == theirs, "nothing is written before the answer");
+    for leave in ["button", "escape", "enter"] {
+        if leave == "button" {
+            click(q.cx, "overwrite-cancel");
+        } else {
+            q.choose("file.save", Args::new()).unwrap();
+            press(q.cx, leave);
+        }
+        settle(q.cx);
+        assert!(std::fs::read(&path).unwrap() == theirs && doc.dirty.get_untracked(), "{leave}");
+    }
+    // Elsewhere: both versions are kept.
+    q.choose("file.save", Args::new()).unwrap();
+    click(q.cx, "overwrite-copy");
+    settle(q.cx);
+    let copy = q.dir.join("mine.pdf");
+    q.cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    settle(q.cx);
+    assert!(std::fs::read(&path).unwrap() == theirs);
+    assert_eq!(open(&copy).page_count(), pages);
+    assert_eq!(doc.path.get_untracked(), Some(copy));
+    assert!(!doc.dirty.get_untracked());
+    // The new file is the document's own: no more questions.
+    q.run("pages.rotate-right", json!({}));
+    q.run("file.save", json!({}));
+}
+
+#[gpui::test]
+fn closing_asks_about_another_programs_changes_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "overwrite-close");
+    let (doc, path, theirs) = replaced(&mut q);
+    let pages = doc.page_count();
+    q.choose("file.close", Args::new()).unwrap();
+    click(q.cx, "unsaved-save");
+    settle(q.cx);
+    click(q.cx, "overwrite-cancel");
+    settle(q.cx);
+    assert!(std::fs::read(&path).unwrap() == theirs);
+    assert!(crate::safety::prompt_open(), "still open, and still asking");
+    click(q.cx, "unsaved-save");
+    settle(q.cx);
+    click(q.cx, "overwrite-yes");
+    settle(q.cx);
+    assert!(q.ws.docs.get_untracked().is_empty());
+    assert_eq!(open(&path).page_count(), pages);
+}
+
+#[gpui::test]
+fn an_agent_is_told_about_another_programs_changes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "overwrite-agent");
+    let (doc, path, theirs) = replaced(&mut q);
+    let error = q.try_run("file.save", json!({})).unwrap_err();
+    assert!(error.contains("Another program changed"), "{error}");
+    assert!(std::fs::read(&path).unwrap() == theirs);
+    q.run("file.save", json!({ "overwrite": true }));
+    assert!(!doc.dirty.get_untracked());
+}
+
+#[gpui::test]
+fn a_file_that_only_got_a_new_date_or_is_gone_is_just_saved(cx: &mut TestAppContext) {
+    let mut q = start(cx, "overwrite-touched");
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    q.run("pages.rotate-right", json!({}));
+    q.run("file.save", json!({}));
+    std::fs::remove_file(&path).unwrap();
+    q.run("pages.rotate-right", json!({}));
+    q.run("file.save", json!({}));
+    assert!(path.exists());
+}
+
 #[gpui::test]
 fn a_new_document_asks_where_to_save(cx: &mut TestAppContext) {
     let mut q = start(cx, "close-new");
@@ -255,11 +344,16 @@ fn close_all_stops_at_cancel(cx: &mut TestAppContext) {
 /// Edits a document in an app of its own thread, as another process would,
 /// and leaves without closing it.
 fn crash_after_editing(dir: &Path) {
+    crash_with(dir, "field-guide.pdf", None);
+}
+
+fn crash_with(dir: &Path, name: &'static str, password: Option<&'static str>) {
     let dir = dir.to_path_buf();
     std::thread::spawn(move || {
         let mut cx = TestAppContext::single();
         let mut q = start_in(&mut cx, dir);
-        q.open("field-guide.pdf");
+        let path = q.copy(name);
+        q.run("file.open", json!({ "path": path, "password": password }));
         q.run("pages.rotate-right", json!({}));
         q.cx.executor().advance_clock(std::time::Duration::from_secs(61));
         settle(q.cx);
@@ -295,6 +389,50 @@ fn autosave_brings_unsaved_changes_back_after_a_crash(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_recovered_document_knows_its_file_changed(cx: &mut TestAppContext) {
+    let mut q = start(cx, "recover-changed");
+    let doc = q.open("field-guide.pdf");
+    let path = doc.path.get_untracked().unwrap();
+    q.run("pages.rotate-right", json!({}));
+    q.run("recovery.snapshot", json!({}));
+    let index = std::fs::read_to_string(q.dir.join("data/recovery/index.json")).unwrap();
+    let entry: Vec<crate::recovery::Entry> = serde_json::from_str(&index).unwrap();
+    std::fs::copy(q.copy("compare-old.pdf"), &path).unwrap();
+    let bytes = std::fs::read(q.dir.join("data/recovery").join(&entry[0].file)).unwrap();
+    let again = Doc::open_recovered("a".into(), bytes, entry[0].path.as_deref(), None).unwrap();
+    again.set_stamp(entry[0].stamp);
+    assert!(again.changed_on_disk());
+}
+
+#[gpui::test]
+fn protected_documents_are_restored_with_their_password(cx: &mut TestAppContext) {
+    let dir = fresh_dir("crash-protected");
+    crash_with(&dir, "encrypted.pdf", Some("keeper"));
+    let q = start_in(cx, dir);
+    click(q.cx, "recovery-restore");
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "password-ok"), "it asks");
+    q.cx.simulate_input("wrong");
+    click(q.cx, "password-ok");
+    settle(q.cx);
+    assert!(q.ws.docs.get_untracked().is_empty() && ripplet::testing::exists(q.cx, "password-ok"));
+    press(q.cx, "escape");
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "recovery-restore"), "still on offer");
+    assert_eq!(backups(&q.dir), 1);
+    click(q.cx, "recovery-restore");
+    settle(q.cx);
+    q.cx.simulate_input("keeper");
+    click(q.cx, "password-ok");
+    settle(q.cx);
+    let doc = q.ws.doc().expect("restored");
+    assert!(doc.dirty.get_untracked());
+    assert_eq!(doc.pages.get_untracked()[0].rotation, 90);
+    assert!(!ripplet::testing::exists(q.cx, "password-ok"));
+    assert!(!ripplet::testing::exists(q.cx, "recovery-restore"));
+}
+
+#[gpui::test]
 fn discarding_recovered_documents_removes_them(cx: &mut TestAppContext) {
     let dir = fresh_dir("crash-discard");
     crash_after_editing(&dir);
@@ -322,6 +460,62 @@ fn redacting_through_the_dialogs_removes_the_text_from_the_file(cx: &mut TestApp
     assert!(!saved.starts_with(&original), "the original is not kept inside");
     let text = all_text(open(&q.dir.join("compare-old.pdf")));
     assert!(!text.contains("March") && text.contains("Budget review"), "{text}");
+}
+
+#[gpui::test]
+fn redacting_finds_text_in_hidden_layers(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact-layers");
+    let doc = q.open("layers.pdf");
+    let notes = |q: &mut Quire, doc: Doc| {
+        q.ws.active.set(Some(doc.id));
+        q.run("layers.set", json!({ "name": "Draft notes", "visible": true }));
+        let text = all_text(doc);
+        q.run("layers.reset", json!({}));
+        text.contains("DRAFT NOTES")
+    };
+    assert!(notes(&mut q, doc) && !all_text(doc).contains("DRAFT NOTES"), "hidden, but there");
+    q.run("redact.search", json!({ "query": "DRAFT NOTES" }));
+    q.choose("redact.apply", Args::new()).unwrap();
+    click(q.cx, "redact-confirm-apply");
+    q.run("file.save", json!({}));
+    let path = doc.path.get_untracked().unwrap();
+    q.run("file.close", json!({}));
+    q.run("file.open", json!({ "path": path }));
+    let again = q.ws.doc().unwrap();
+    assert!(!notes(&mut q, again));
+}
+
+#[gpui::test]
+fn the_picture_of_a_file_goes_as_soon_as_it_is_saved(cx: &mut TestAppContext) {
+    let mut q = start(cx, "cover-redacted");
+    let doc = q.open("compare-old.pdf");
+    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    settle(q.cx);
+    assert!(q.cx.update(|_, _| crate::covers::of(&path)).is_some());
+    q.cx.update(|_, _| {
+        doc.apply(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+        doc.save(None).unwrap();
+        // Closed before there is time for a new one.
+        assert!(crate::covers::of(&path).is_none());
+    });
+    assert!(!q.dir.join("data/covers").read_dir().is_ok_and(|mut d| d.next().is_some()));
+}
+
+#[gpui::test]
+fn nothing_is_copied_from_a_document_that_forbids_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "no-copying");
+    let doc = q.open("restricted.pdf");
+    let refused = [
+        q.cx.update(|_, _| crate::selection::copy(doc)),
+        q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None)),
+        q.cx.update(|_, _| crate::board::add_area(doc, 0, [10., 10., 90., 90.])),
+        q.try_run("comment.export", json!({ "path": q.dir.join("out.xfdf") })),
+    ];
+    for result in refused {
+        assert!(result.as_ref().is_err_and(|e| e.contains("doesn't allow copying")), "{result:?}");
+    }
+    assert!(!q.dir.join("out.xfdf").exists());
 }
 
 #[gpui::test]
@@ -501,6 +695,74 @@ fn first_id(list: &Value) -> Value {
     }
 }
 
+// ---- Signing --------------------------------------------------------------
+
+fn signing(password: &str, output: &Path) -> Value {
+    let certificate = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/test-signer.p12");
+    json!({
+        "certificate": certificate, "password": password, "output": output,
+        "page": 1, "rect": [72, 72, 260, 130], "reason": "Checked",
+    })
+}
+
+#[gpui::test]
+fn a_signature_is_valid_once_trusted_and_broken_by_a_change(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign");
+    q.open("field-guide.pdf");
+    let to = q.dir.join("signed.pdf");
+    let refused = q.try_run("sign.digital", signing("wrong", &to)).unwrap_err();
+    assert!(refused.contains("password"), "{refused}");
+    assert!(!to.exists(), "a refused signature writes nothing");
+
+    let signed = q.run("sign.digital", signing("quire-test", &to));
+    assert_eq!(
+        (&signed["signed"], &signed["validity"]),
+        (&json!(true), &json!("unknown")),
+        "not trusted yet"
+    );
+    // What counts is the file, read again.
+    let read = |path: &Path| open(path).signatures.get_untracked().first().cloned().expect("a signature");
+    let entry = read(&to);
+    assert!(entry.signed && entry.visible && entry.status_name() == "unknown");
+    assert_eq!((entry.page, entry.reason.as_deref()), (Some(0), Some("Checked")));
+    q.run("sign.trust", json!({ "field": entry.field }));
+    assert_eq!(read(&to).status_name(), "valid");
+
+    // One changed letter in the signed part.
+    let mut bytes = std::fs::read(&to).unwrap();
+    let reason = b"Checked";
+    let at = bytes.windows(reason.len()).position(|w| w == reason).expect("the reason is in the file");
+    bytes[at] = b'X';
+    let forged = q.dir.join("forged.pdf");
+    std::fs::write(&forged, bytes).unwrap();
+    assert_eq!(read(&forged).status_name(), "invalid");
+}
+
+#[gpui::test]
+fn a_signed_file_keeps_its_signature_when_a_comment_is_added(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign-then-edit");
+    q.open("field-guide.pdf");
+    let to = q.dir.join("signed.pdf");
+    let field = q.run("sign.digital", signing("quire-test", &to))["field"].clone();
+    q.run("sign.trust", json!({ "field": field }));
+    let before = std::fs::read(&to).unwrap();
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [300, 300], "text": "Later" }));
+    q.run("file.save", json!({}));
+    let after = std::fs::read(&to).unwrap();
+    assert!(after.starts_with(&before) && after.len() > before.len(), "added after the signed part");
+    let entry = open(&to).signatures.get_untracked()[0].clone();
+    assert_ne!(entry.status_name(), "invalid", "{:?}", entry.details);
+}
+
+#[gpui::test]
+fn signing_over_another_programs_changes_is_refused(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign-changed");
+    let (_, path, theirs) = replaced(&mut q);
+    let error = q.try_run("sign.digital", signing("quire-test", &path)).unwrap_err();
+    assert!(error.contains("Another program changed"), "{error}");
+    assert!(std::fs::read(&path).unwrap() == theirs);
+}
+
 // ---- Jobs -----------------------------------------------------------------
 
 #[gpui::test]
@@ -582,6 +844,77 @@ fn files_made_in_the_background_are_complete(cx: &mut TestAppContext) {
 
 // ---- Nothing typed or waiting is lost -------------------------------------
 
+#[gpui::test]
+fn numbered_copies_never_replace_a_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "bates");
+    q.open("form.pdf");
+    let source = q.copy("compare-old.pdf");
+    let original = std::fs::read(&source).unwrap();
+    let mut number = |files: Value, folder: &Path| {
+        q.try_run("edit.bates_files", json!({ "files": files, "folder": folder, "ending": "" }))
+    };
+    let folder = source.parent().unwrap();
+    let error = number(json!([source]), folder).unwrap_err();
+    assert!(error.contains("replace an original"), "{error}");
+    let error = number(json!([source]), &folder.join(".").join("..").join(folder.file_name().unwrap()));
+    assert!(error.unwrap_err().contains("replace an original"), "however the folder is spelled");
+    assert!(std::fs::read(&source).unwrap() == original);
+
+    let out = folder.join("out");
+    std::fs::create_dir_all(folder.join("b")).unwrap();
+    let namesake = folder.join("b/compare-old.pdf");
+    std::fs::copy(&source, &namesake).unwrap();
+    let error = number(json!([source, namesake]), &out).unwrap_err();
+    assert!(error.contains("Two copies"), "{error}");
+    number(json!([source]), &out).unwrap();
+    assert!(out.join("compare-old.pdf").is_file());
+    let error = number(json!([source]), &out).unwrap_err();
+    assert!(error.contains("already exists"), "{error}");
+}
+
+#[gpui::test]
+fn an_edited_paragraph_that_cannot_be_applied_stays_open(cx: &mut TestAppContext) {
+    use crate::view::{Tool, tool};
+    let mut q = start(cx, "unappliable");
+    let other = q.open("form.pdf");
+    let doc = q.open("field-guide.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let rect: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, rect[0] + 40., (rect[1] + rect[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input("typed");
+    doc.read_only.set(Some("It is locked".into()));
+    settle(q.cx);
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert_eq!(tool(), Tool::EditText);
+    q.ws.active.set(Some(other.id));
+    settle(q.cx);
+    assert!(crate::edit_text::has_open_edit(doc), "it waits in its document");
+    q.ws.active.set(Some(doc.id));
+    doc.read_only.set(None);
+    settle(q.cx);
+    q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
+    assert_eq!(tool(), Tool::Hand);
+    assert!(all_text(doc).contains("typed"));
+}
+
+#[gpui::test]
+fn what_is_being_typed_is_signed_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign-typing");
+    let doc = q.open("field-guide.pdf");
+    q.choose("sign.fill.text", Args::new()).unwrap();
+    let info = doc.pages.get_untracked()[0].clone();
+    q.cx.update(|_, _| crate::fillsign::page_clicked(doc, 0, &info, [80., 80.])).unwrap();
+    settle(q.cx);
+    ripplet::testing::type_text(q.cx, "Agreed");
+    let to = q.dir.join("signed.pdf");
+    let before = open(&doc.path.get_untracked().unwrap()).annotations.get_untracked().len();
+    q.run("sign.digital", signing("quire-test", &to));
+    assert!(open(&to).annotations.get_untracked().len() > before);
+}
+
 /// Fill & Sign text can't go on the page of a document that became read-only.
 /// It stays open until it can, or is dropped on purpose.
 #[gpui::test]
@@ -631,6 +964,63 @@ fn text_that_cannot_be_placed_stays_open(cx: &mut TestAppContext) {
     assert!(doc.annotations.get_untracked().iter().any(|a| a.contents.as_deref() == Some("Hi 你好")));
     let said = untrack(ripplet::prelude::toast::current);
     assert!(said.iter().any(|t| t.message.contains('你')), "it warns");
+}
+
+#[gpui::test]
+fn a_protected_file_needs_its_password_and_keeps_its_limits(cx: &mut TestAppContext) {
+    use crate::doc::OpenFailure;
+    let mut q = start(cx, "protect");
+    let doc = q.open("field-guide.pdf");
+    let words = all_text(doc);
+    q.run(
+        "document.protect",
+        json!({ "open_password": "let me in", "permissions_password": "the owner", "changes": "none", "copy": false }),
+    );
+    let to = q.dir.join("protected.pdf");
+    q.run("file.save-as", json!({ "path": to }));
+    let raw = std::fs::read(&to).unwrap();
+    assert!(raw.windows(8).any(|w| w == b"/Encrypt"));
+    // The file itself: closed without the password, or with a wrong one.
+    assert!(matches!(Doc::open_with_password(&to, None), Err(OpenFailure::NeedsPassword)));
+    assert!(matches!(Doc::open_with_password(&to, Some("guess")), Err(OpenFailure::WrongPassword)));
+    let reader = Doc::open_with_password(&to, Some("let me in")).expect("opens");
+    assert_eq!(all_text(reader), words);
+    let limits = reader.security.get_untracked();
+    assert!(!limits.owner && limits.restricted && !limits.permissions.copying);
+    assert!(reader.read_only.get_untracked().is_some(), "a reader can't edit");
+    let owner = Doc::open_with_password(&to, Some("the owner")).expect("opens");
+    assert!(owner.security.get_untracked().owner && owner.read_only.get_untracked().is_none());
+
+    q.run("document.remove-protection", json!({}));
+    q.run("file.save", json!({}));
+    let free = open(&to);
+    assert_eq!(all_text(free), words);
+    assert!(!free.security.get_untracked().encrypted);
+}
+
+#[gpui::test]
+fn form_data_goes_into_another_copy(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-data");
+    let doc = q.open("form.pdf");
+    let values =
+        |d: Doc| d.forms.get_untracked().iter().map(|f| f.json()["value"].clone()).collect::<Vec<_>>();
+    let name = {
+        let fields = doc.forms.get_untracked();
+        fields.iter().find(|f| format!("{f:?}").contains("Text")).unwrap().name.clone()
+    };
+    q.run("form.set", json!({ "name": name, "value": "Åsa & <Ben>" }));
+    for format in ["xfdf", "fdf", "xml"] {
+        q.ws.active.set(Some(doc.id));
+        let data = q.dir.join(format!("data.{format}"));
+        q.run("form.export_data", json!({ "path": data }));
+        let fresh = q.dir.join(format!("fresh-{format}.pdf"));
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/form.pdf"), &fresh).unwrap();
+        q.run("file.open", json!({ "path": fresh }));
+        assert_ne!(values(q.ws.doc().unwrap()), values(doc));
+        q.run("form.import_data", json!({ "path": data }));
+        q.run("file.save", json!({}));
+        assert_eq!(values(open(&fresh)), values(doc), "{format}");
+    }
 }
 
 #[gpui::test]
@@ -1518,6 +1908,11 @@ fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestA
 fn the_dock_switches_tools_and_steps_aside_while_scrolling(cx: &mut TestAppContext) {
     let mut q = start(cx, "dock");
     let doc = q.open("field-guide.pdf");
+    click(q.cx, "status-page");
+    settle(q.cx);
+    assert!(ripplet::testing::exists(q.cx, "view-go-ok"), "the page number asks where to go");
+    press(q.cx, "escape");
+    settle(q.cx);
     for (button, tool) in [
         ("strip-hand", crate::view::Tool::Hand),
         ("strip-redact", crate::view::Tool::Redact),

@@ -3,6 +3,38 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## 0.5.1
+
+### Your files are safer
+
+- **Save asks first if another program changed the file** while you had it open. You can save a copy,
+  overwrite it or cancel. Before, Save silently replaced the other version.
+- **Bates numbering never replaces a file.** With an output folder chosen, it could overwrite the
+  originals or other files of the same name.
+- **Protected documents come back after a crash.** Quire asks for their password; before, it couldn't
+  restore them.
+- **Text that can't be applied stays open** when you change the tool or the tab, instead of being lost.
+- **Signing includes what you are still typing.**
+- **A new version of a file is checked before it replaces the old one.**
+- **Several Quire windows running at once keep each other's settings**, and a power cut can't leave the
+  settings file empty.
+
+### Privacy
+
+- **Find Text and Redact also finds text in hidden layers.** They are in the file, for anyone to show.
+- **The picture on the home screen goes as soon as a file is saved**, so that it can't show what was
+  just redacted.
+- **Documents that forbid copying are respected everywhere**: also by Copy, snapshots, the research
+  board and comment export.
+- Password fields in forms show dots while you type.
+- Searching a folder and signing don't run the scripts in a PDF.
+
+### Fixed
+
+- Clicking the page number opens Go to Page again.
+- An update that was found is offered again after a restart, instead of up to a day later.
+- On Windows, file dialogs start in your home folder when there is no better place.
+
 ## 0.5.0
 
 ### A new look

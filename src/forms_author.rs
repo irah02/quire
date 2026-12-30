@@ -2649,7 +2649,7 @@ fn default_dir(doc: Option<Doc>) -> PathBuf {
     doc.and_then(|d| d.path.get_untracked())
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

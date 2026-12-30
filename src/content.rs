@@ -943,7 +943,7 @@ fn apply_link_dialog(ui: Ui) {
         let web = ui.link_web.get_untracked();
         let action = if web {
             let url = ui.link_url.get_untracked().trim().to_string();
-            if url.len() <= 3 && url == "https://" || url.is_empty() {
+            if matches!(url.as_str(), "" | "https://" | "http://") {
                 return Err("Type the web address".to_string());
             }
             LinkAction::Uri(url)

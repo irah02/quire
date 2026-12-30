@@ -1642,7 +1642,7 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
                 out
             } else {
                 let start = src_from as usize - 1;
-                (start..start + pages.len()).collect()
+                (0..pages.len()).map(|i| start.saturating_add(i)).collect()
             };
             return apply_replace(doc, &source, pages, src_pages);
         }
@@ -1699,7 +1699,7 @@ fn confirm_replace(ui: Ui) {
             return Err("The replacement start page must be 1 or more".to_string());
         }
         let start = src_from as usize - 1;
-        let src_pages: Vec<usize> = (start..start + pages.len()).collect();
+        let src_pages: Vec<usize> = (0..pages.len()).map(|i| start.saturating_add(i)).collect();
         apply_replace(doc, &source, pages, src_pages)
     })();
     match result {

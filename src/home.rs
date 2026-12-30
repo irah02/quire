@@ -367,7 +367,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 fn folder_label(path: &str) -> String {
     let parent = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
     let text = parent.display().to_string();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = crate::files::home_dir()
         && let Ok(rest) = parent.strip_prefix(&home)
     {
         return if rest.as_os_str().is_empty() { "~".to_string() } else { format!("~/{}", rest.display()) };
@@ -1308,8 +1308,8 @@ mod tests {
 
     #[test]
     fn recent_folder_shortens_home() {
-        if let Some(home) = std::env::var_os("HOME") {
-            let path = PathBuf::from(home).join("Documents/a.pdf");
+        if let Some(home) = crate::files::home_dir() {
+            let path = home.join("Documents/a.pdf");
             assert_eq!(folder_label(&path.display().to_string()), "~/Documents");
         }
     }

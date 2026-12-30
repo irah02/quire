@@ -280,6 +280,7 @@ pub fn copy_area(
     scale: Option<f32>,
     path: Option<&std::path::Path>,
 ) -> Result<Value, String> {
+    crate::export::ensure_copying(doc)?;
     let (png, width, height, scale) = render_area_png(doc, page, rect, scale)?;
     let png_len = png.len();
     view::write_image_to_clipboard(png.clone());

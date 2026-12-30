@@ -1541,16 +1541,7 @@ fn parse_bates_files_request(args: &Args) -> Result<(BatesFilesRequest, Vec<Bate
         };
         targets.push(BatesTarget { source, target });
     }
-    if !dry_run && folder.is_none() {
-        for target in targets.iter().filter_map(|t| t.target.as_ref()) {
-            if sources_contains(&targets, target) {
-                return Err(format!("The copy {} would replace an original", target.display()));
-            }
-            if target.exists() {
-                return Err(format!("{} already exists", target.display()));
-            }
-        }
-    }
+    check_targets(&targets)?;
     let request = BatesFilesRequest {
         sources: targets.iter().map(|t| t.source.clone()).collect(),
         format,
@@ -1561,9 +1552,32 @@ fn parse_bates_files_request(args: &Args) -> Result<(BatesFilesRequest, Vec<Bate
     Ok((request, targets))
 }
 
-fn sources_contains(targets: &[BatesTarget], path: &std::path::Path) -> bool {
-    let key = path.to_string_lossy().to_lowercase();
-    targets.iter().any(|t| t.source.to_string_lossy().to_lowercase() == key)
+/// No copy may take the place of an original, another copy or any other file.
+fn check_targets(targets: &[BatesTarget]) -> Result<(), String> {
+    // One spelling for each place, also where the file isn't there yet.
+    let place = |path: &std::path::Path| {
+        let real = path.canonicalize().ok().or_else(|| {
+            let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(".".as_ref());
+            Some(folder.canonicalize().ok()?.join(path.file_name()?))
+        });
+        real.unwrap_or_else(|| path.to_path_buf()).to_string_lossy().to_lowercase()
+    };
+    let sources: std::collections::HashSet<String> = targets.iter().map(|t| place(&t.source)).collect();
+    let mut copies = std::collections::HashSet::new();
+    for target in targets.iter().filter_map(|t| t.target.as_ref()) {
+        let at = place(target);
+        if sources.contains(&at) {
+            return Err(format!("The copy {} would replace an original", target.display()));
+        }
+        // Not `exists`: a link to nothing is in the way too.
+        if target.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists", target.display()));
+        }
+        if !copies.insert(at) {
+            return Err(format!("Two copies would be named {}", target.display()));
+        }
+    }
+    Ok(())
 }
 
 fn command_bates_files(ws: Workspace, args: &Args) -> CommandResult {
@@ -1606,16 +1620,7 @@ fn start_bates_files(request: &BatesFilesRequest) -> Result<Value, String> {
         })
         .collect();
     // Validate collisions before starting a job.
-    if !request.dry_run && request.folder.is_none() {
-        for target in targets.iter().filter_map(|t| t.target.as_ref()) {
-            if sources_contains(&targets, target) {
-                return Err(format!("The copy {} would replace an original", target.display()));
-            }
-            if target.exists() {
-                return Err(format!("{} already exists", target.display()));
-            }
-        }
-    }
+    check_targets(&targets)?;
     let ws = WORKSPACE.with(|slot| *slot.borrow()).ok_or_else(|| "The workspace is not ready".to_string())?;
     start_bates_files_with_targets(ws, request.clone(), targets)
 }

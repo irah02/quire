@@ -376,7 +376,7 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
     }
     let action_name = action.name.clone();
     let total = files.len();
-    let javascript = true;
+    let javascript = crate::doc::with_session(|s| s.javascript());
     let output_display = output.display().to_string();
     jobs::run(
         format!("Running {action_name}…"),

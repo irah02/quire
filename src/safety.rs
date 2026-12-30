@@ -58,9 +58,12 @@ impl Documents for Workspace {
             Err(e) => Saved::Failed(e),
         };
         if doc.path.get().is_some() {
+            if doc.changed_on_disk() {
+                return spawn_local(crate::overwrite::ask_and_save(doc));
+            }
             return Task::ready(write(None));
         }
-        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+        let home = crate::files::home_dir();
         let name = doc.name.get();
         spawn_local(async move {
             match dialogs::save(home.unwrap_or_else(|| ".".into()), Some(&name)).await {

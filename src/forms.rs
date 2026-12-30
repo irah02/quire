@@ -1070,7 +1070,9 @@ fn text_editor_overlay(
                 return;
             }
             if let Err(err) = commit_draft(doc_for_blur) {
+                // What was typed stays, to be put right.
                 toast::error(err);
+                return;
             }
             if ui.focus.get_untracked().as_ref() == Some(&focus_for_blur) {
                 clear_focus(doc_for_blur);
@@ -1087,7 +1089,8 @@ fn text_editor_overlay(
             cx.stop_propagation();
         })
         .child(
-            text_input(state.draft)
+            // A password field shows dots, as on the page.
+            (if field.password { text_input(state.draft).password() } else { text_input(state.draft) })
                 .key(SharedString::from(format!(
                     "form-input-{}-{}-{}-{serial}",
                     doc.id.0, focus.field, focus.widget

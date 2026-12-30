@@ -25,6 +25,8 @@ thread_local! {
     static SESSION: RefCell<Session> = RefCell::new(Session::new());
     /// The reactive scope each document's signals live in, disposed on close.
     static ROOTS: RefCell<HashMap<DocId, Root>> = RefCell::new(HashMap::new());
+    /// Each document's file, as it was when Quire last read or wrote it.
+    static ON_DISK: RefCell<HashMap<DocId, FileStamp>> = RefCell::new(HashMap::new());
 }
 
 /// Runs `f` with the engine's session.
@@ -151,6 +153,22 @@ pub enum Fit {
     Zoom(f32),
 }
 
+/// Tells whether a file was written to since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileStamp {
+    size: u64,
+    /// Since 1970, in nanoseconds.
+    modified: u64,
+}
+
+impl FileStamp {
+    pub fn of(path: &Path) -> Option<FileStamp> {
+        let meta = std::fs::metadata(path).ok()?;
+        let since = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(FileStamp { size: meta.len(), modified: since.as_nanos() as u64 })
+    }
+}
+
 /// An open document. Copy it freely: it is a handle to signals.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Doc {
@@ -216,6 +234,8 @@ pub struct Doc {
 impl Doc {
     /// Opens a file, optionally with a password (user or owner).
     pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+        // Before reading: a change in between then counts as one.
+        let stamp = FileStamp::of(path);
         let bytes = std::fs::read(path)
             .map_err(|e| OpenFailure::Other(format!("Couldn't read {}: {e}", path.display())))?;
         let name =
@@ -229,7 +249,40 @@ impl Doc {
             })?;
         let doc = Doc::track(id, name);
         doc.path.set(Some(path.to_path_buf()));
+        doc.set_stamp(stamp);
         Ok(doc)
+    }
+
+    /// The document's file as Quire last read or wrote it.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        ON_DISK.with(|s| s.borrow().get(&self.id).copied())
+    }
+
+    /// Records what the document's file is like now.
+    pub fn set_stamp(&self, stamp: Option<FileStamp>) {
+        ON_DISK.with(|s| match stamp {
+            Some(stamp) => s.borrow_mut().insert(self.id, stamp),
+            None => s.borrow_mut().remove(&self.id),
+        });
+    }
+
+    /// Whether another program wrote to the document's file since Quire read
+    /// or wrote it, so that saving would undo that. Not if the file is gone:
+    /// saving brings it back.
+    pub fn changed_on_disk(&self) -> bool {
+        let (Some(path), Some(before)) = (self.path.get_untracked(), self.stamp()) else { return false };
+        let Some(now) = FileStamp::of(&path) else { return false };
+        if now == before {
+            return false;
+        }
+        // A copy tool or a sync client may only have changed its date.
+        let ours = with_document(self.id, |d| d.file_bytes());
+        let same = now.size == before.size
+            && ours.is_some_and(|ours| std::fs::read(&path).is_ok_and(|bytes| bytes == *ours));
+        if same {
+            self.set_stamp(Some(now));
+        }
+        !same
     }
 
     /// Opens PDF bytes made in the app (combined, extracted) as a new,
@@ -254,9 +307,20 @@ impl Doc {
 
     /// Reopens a document written to crash recovery. It starts unsaved, and
     /// saves back to `path` when the document had one.
-    pub fn open_recovered(name: String, bytes: Vec<u8>, path: Option<&str>) -> Result<Doc, String> {
-        let id = with_session(|s| s.open(name.clone(), None, Arc::new(bytes), None))
-            .map_err(|e| format!("Couldn't recover {name}: {e}"))?;
+    pub fn open_recovered(
+        name: String,
+        bytes: Vec<u8>,
+        path: Option<&str>,
+        password: Option<&str>,
+    ) -> Result<Doc, OpenFailure> {
+        let id =
+            with_session(|s| s.open(name.clone(), None, Arc::new(bytes), password)).map_err(|error| {
+                match error {
+                    OpenError::NeedsPassword => OpenFailure::NeedsPassword,
+                    OpenError::WrongPassword => OpenFailure::WrongPassword,
+                    other => OpenFailure::Other(other.to_string()),
+                }
+            })?;
         with_session(|s| s.mark_recovered(id, path.map(str::to_string)));
         let doc = Doc::track(id, name);
         if let Some(path) = path {
@@ -498,7 +562,10 @@ impl Doc {
         let bytes =
             with_session(|s| if same_file { s.save_bytes(self.id) } else { s.save_full_bytes(self.id) })
                 .map_err(|e| e.to_string())?;
+        // Before the file there is replaced: what was written must open again.
+        with_session(|s| s.check_save(self.id, &bytes)).map_err(|e| e.to_string())?;
         write_atomically(&path, &bytes)?;
+        self.set_stamp(FileStamp::of(&path));
         with_session(|s| s.mark_saved(self.id, bytes, Some(path.display().to_string())))
             .map_err(|e| e.to_string())?;
         self.path.set(Some(path.clone()));
@@ -514,6 +581,7 @@ impl Doc {
     /// Saves engine-signed bytes to `path` and records the signed document:
     /// like a save, with the edit history cleared (signing can't be undone).
     pub fn mark_signed(&self, bytes: Arc<Vec<u8>>, path: &Path) -> Result<(), String> {
+        self.set_stamp(FileStamp::of(path));
         with_session(|s| s.mark_signed(self.id, bytes, Some(path.display().to_string())))
             .map_err(|e| e.to_string())?;
         self.path.set(Some(path.to_path_buf()));
@@ -541,6 +609,7 @@ impl Doc {
         crate::scripts::forget(self.id);
         crate::sign::forget(self.id);
         crate::viewer::forget(self.id);
+        self.set_stamp(None);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));

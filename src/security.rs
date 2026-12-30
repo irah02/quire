@@ -298,6 +298,8 @@ enum PromptKind {
     OpenFile,
     /// Enter the owner password of an open document to lift its restrictions.
     Unlock(DocId, Option<UnlockThen>),
+    /// Restore protected documents after a crash.
+    Recover,
 }
 
 #[derive(Clone, Copy)]
@@ -338,7 +340,14 @@ pub fn init(ws: Workspace) {
     if let Some(prompt) = prompt() {
         effect(move || {
             if !prompt.open.get() {
-                untrack(cancel_password);
+                untrack(|| {
+                    cancel_password();
+                    // What wasn't restored is still on offer.
+                    if prompt.kind.get_untracked() == Some(PromptKind::Recover) {
+                        prompt.kind.set(None);
+                        crate::recovery::offer();
+                    }
+                });
             }
         });
     }
@@ -447,6 +456,39 @@ fn confirm_password() {
     match kind {
         PromptKind::OpenFile => confirm_open(prompt, &password),
         PromptKind::Unlock(id, then) => confirm_unlock(prompt, id, then, &password),
+        PromptKind::Recover => confirm_recovered(prompt, &password),
+    }
+}
+
+/// Asks for the password of `count` documents a crash left behind.
+pub fn prompt_recovered(count: u64) {
+    let Some(prompt) = prompt() else { return };
+    prompt.kind.set(Some(PromptKind::Recover));
+    prompt.path.set(String::new());
+    prompt.hint.set(match count {
+        1 => "A document to restore is protected. Enter its password.".to_string(),
+        n => format!("{n} documents to restore are protected. Enter the password of one of them."),
+    });
+    prompt.confirm_label.set("Restore".to_string());
+    prompt.password.set(String::new());
+    prompt.error.set(String::new());
+    prompt.open.set(true);
+}
+
+fn confirm_recovered(prompt: PasswordPrompt, password: &str) {
+    let Some(ws) = workspace() else { return };
+    let result = crate::recovery::restore(ws, Some(password));
+    let number = |key: &str| result.as_ref().ok().and_then(|v| v[key].as_u64()).unwrap_or(0);
+    let (restored, locked) = (number("count"), number("locked"));
+    if let Err(e) = &result {
+        prompt.error.set(e.clone());
+    } else if restored == 0 && locked > 0 {
+        prompt.password.set(String::new());
+        prompt.error.set("Incorrect password. Try again.".to_string());
+    } else if locked > 0 {
+        prompt_recovered(locked);
+    } else {
+        accepted(prompt);
     }
 }
 

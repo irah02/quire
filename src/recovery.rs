@@ -27,7 +27,7 @@ use ripplet::ui::{Variant, button};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, Workspace, with_session};
+use crate::doc::{Doc, FileStamp, OpenFailure, Workspace, with_session};
 
 /// Folder under Quire's data folder holding recovery files.
 const RECOVERY_DIR: &str = "recovery";
@@ -50,6 +50,10 @@ pub struct Entry {
     /// Whether the snapshot itself is encrypted.
     #[serde(default)]
     pub encrypted: bool,
+    /// The document's file when it was last read or written, to tell whether
+    /// it changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FileStamp>,
     /// The lock file of the Quire this belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -79,7 +83,8 @@ thread_local! {
 /// Keeps other Quires from changing the index while `f` does. Waits for one
 /// that is, but not for one that hangs.
 fn locked<R>(dir: &Path, f: impl FnOnce() -> R) -> R {
-    let file = File::options().create(true).append(true).open(dir.join("index.lock")).ok();
+    // Not `append`: Windows refuses to lock such a file.
+    let file = File::options().create(true).write(true).truncate(false).open(dir.join("index.lock")).ok();
     if let Some(file) = &file {
         for _ in 0..100 {
             match file.try_lock() {
@@ -259,6 +264,7 @@ fn snapshot_locked(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
                 path: snap.path,
                 file: file.clone(),
                 encrypted: snap.encrypted,
+                stamp: doc.stamp(),
                 session: session(dir),
             };
             index.insert(file.clone(), entry.clone());
@@ -362,8 +368,9 @@ fn entry_json(entry: &Entry) -> Value {
 
 /// Restores the offered recovery snapshots as unsaved documents. Those that
 /// open are snapshotted again under their new document ids, and only then are
-/// the old snapshots removed.
-pub fn restore(ws: Workspace) -> Result<Value, String> {
+/// the old snapshots removed. Protected ones need their `password`; those
+/// it doesn't open stay on offer, counted as `locked`.
+pub fn restore(ws: Workspace, password: Option<&str>) -> Result<Value, String> {
     let Some(dir) = recovery_dir() else {
         return Err("No data folder is available for recovery snapshots".to_string());
     };
@@ -374,19 +381,27 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
     let mut recovered = Vec::new();
     let mut remaining = Vec::new();
     let mut errors = Vec::new();
+    let mut locked = 0;
     for entry in entries {
         let path = dir.join(&entry.file);
         match std::fs::read(&path) {
-            Ok(bytes) => match Doc::open_recovered(entry.name.clone(), bytes, entry.path.as_deref()) {
-                Ok(doc) => {
-                    ws.add(doc);
-                    recovered.push((entry, doc));
+            Ok(bytes) => {
+                match Doc::open_recovered(entry.name.clone(), bytes, entry.path.as_deref(), password) {
+                    Ok(doc) => {
+                        doc.set_stamp(entry.stamp);
+                        ws.add(doc);
+                        recovered.push((entry, doc));
+                    }
+                    Err(OpenFailure::NeedsPassword | OpenFailure::WrongPassword) => {
+                        locked += 1;
+                        remaining.push(entry);
+                    }
+                    Err(OpenFailure::Other(e)) => {
+                        errors.push(format!("{}: {e}", entry.name));
+                        remaining.push(entry);
+                    }
                 }
-                Err(e) => {
-                    errors.push(format!("{}: {e}", entry.name));
-                    remaining.push(entry);
-                }
-            },
+            }
             Err(e) => {
                 errors.push(format!("{}: {e}", entry.name));
                 remaining.push(entry);
@@ -407,7 +422,12 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
         .collect();
     remove_entries(&dir, &replaced)?;
     state.entries.set(remaining.clone());
-    state.open.set(!remaining.is_empty());
+    // While the password is asked for, this dialog steps aside.
+    let asks = locked > 0 && !command::from_automation();
+    state.open.set(!remaining.is_empty() && !asks);
+    if asks && password.is_none() {
+        crate::security::prompt_recovered(locked);
+    }
     let restored: Vec<Value> = recovered
         .iter()
         .map(|(_, doc)| {
@@ -427,7 +447,15 @@ pub fn restore(ws: Workspace) -> Result<Value, String> {
         "count": restored.len(),
         "failed": errors,
         "remaining": remaining.len(),
+        "locked": locked,
     }))
+}
+
+/// Shows what is still on offer again.
+pub fn offer() {
+    if let Some(state) = state() {
+        state.open.set(state.entries.with_untracked(|e| !e.is_empty()));
+    }
 }
 
 /// Deletes `entries`' snapshots and takes them out of the index, leaving
@@ -621,6 +649,7 @@ mod tests {
             name: "old.pdf".into(),
             path: None,
             file: "old.pdf".into(),
+            stamp: None,
             encrypted: false,
             session: None,
         };

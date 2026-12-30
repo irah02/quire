@@ -395,8 +395,8 @@ pub fn set_tool(tool: Tool) -> Tool {
     if tool != Tool::FillSign && !crate::fillsign::may_leave() {
         return state().tool.get_untracked();
     }
-    if tool != Tool::EditText {
-        crate::edit_text::leave_tool();
+    if tool != Tool::EditText && !crate::edit_text::leave_tool() {
+        return state().tool.get_untracked();
     }
     if tool != Tool::Link {
         crate::content::leave_tool();

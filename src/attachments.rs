@@ -337,7 +337,7 @@ fn prompt_save(ws: Workspace, doc: Doc, index: usize) {
         .get_untracked()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
     let file_name = safe_name(&attachment.name);
     spawn_local(async move {

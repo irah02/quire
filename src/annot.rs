@@ -2155,6 +2155,7 @@ fn start_comment_export(
     format: pdfcraft_engine::DataFormat,
     format_name: &'static str,
 ) -> CommandResult {
+    crate::export::ensure_copying(doc)?;
     let (bytes, password) =
         crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
@@ -2248,7 +2249,7 @@ fn command_export(ws: Workspace, args: &Args) -> CommandResult {
         .path
         .get_untracked()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
     let stem = doc
         .name

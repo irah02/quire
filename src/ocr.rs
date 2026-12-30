@@ -3520,11 +3520,11 @@ fn render_verify_preview(
         let bw = border.0.round().max(1.0) as i32;
         let bc = border.1;
         for t in 0..bw {
-            for x in x0..x1 {
+            for x in x0.max(0)..x1.min(w as i32) {
                 blend_at(&mut rgba, x, y0 + t, bc, 0.95);
                 blend_at(&mut rgba, x, y1 - 1 - t, bc, 0.95);
             }
-            for y in y0..y1 {
+            for y in y0.max(0)..y1.min(h as i32) {
                 blend_at(&mut rgba, x0 + t, y, bc, 0.95);
                 blend_at(&mut rgba, x1 - 1 - t, y, bc, 0.95);
             }

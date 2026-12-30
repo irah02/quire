@@ -345,7 +345,7 @@ fn page_pill(doc: Doc) -> Component {
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.border.opacity(0.6)))
                         .tooltip(tooltip(format!("Go to page… · {size}")))
-                        .on_click(|_, _, _| command::trigger("go.page", Args::new()))
+                        .on_click(|_, _, _| command::trigger("view.focus_page_input", Args::new()))
                         .child(shown)
                         .when(!state.slim() || pages.len() < 100, |d| {
                             d.child(div().flex_none().text_color(t.muted).child(place))

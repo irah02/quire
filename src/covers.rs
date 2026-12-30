@@ -112,14 +112,19 @@ pub fn remember(doc: Doc, path: &Path) {
     let (Some(covers), Some(dir)) = (COVERS.get(), folder()) else { return };
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).display().to_string();
     let asked = doc::working_source(doc.id).is_none_or(|(_, password)| password.is_some());
-    if asked {
-        covers.update(|c| {
-            c.remove(&path);
-        });
-        for part in PARTS {
-            let _ = std::fs::remove_file(dir.join(format!("{}{part}.png", file_stem(&path))));
+    let forget = {
+        let (dir, path) = (dir.clone(), path.clone());
+        move || {
+            covers.update(|c| {
+                c.remove(&path);
+            });
+            for part in PARTS {
+                let _ = std::fs::remove_file(dir.join(format!("{}{part}.png", file_stem(&path))));
+            }
         }
-        return;
+    };
+    if asked {
+        return forget();
     }
     // One newer than the file still shows it.
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -127,6 +132,9 @@ pub fn remember(doc: Doc, path: &Path) {
     if of_untracked(&path) && made > modified(Path::new(&path)) {
         return;
     }
+    // At once: it may show what was just redacted, and Quire may be closed
+    // before there is a new one.
+    forget();
     spawn_local(async move {
         sleep(Duration::from_millis(if cfg!(test) { 0 } else { 1200 })).await;
         // Read now, not before: it may have been closed again.
@@ -136,6 +144,7 @@ pub fn remember(doc: Doc, path: &Path) {
         let shown = crate::pages::first_page_shown(doc.id, doc.look.get_untracked(), WIDTH as u32);
         let Some(width) = doc.pages.with_untracked(|p| p.first().map(|p| p.width)) else { return };
         let to = path.clone();
+        let file = doc::FileStamp::of(Path::new(&path));
         let made = spawn_background(async move {
             let page = match shown {
                 Some(image) => shrink(&image)?,
@@ -148,6 +157,9 @@ pub fn remember(doc: Doc, path: &Path) {
         // Cleared from the recent files in the meantime: leave nothing.
         if !crate::home::is_recent(&path) {
             keep_only(&crate::home::recent_paths());
+        } else if file != doc::FileStamp::of(Path::new(&path)) {
+            // Saved while it was made: it shows what was there before.
+            forget();
         } else if let Some(cover) = made {
             covers.update(|c| {
                 c.insert(path, cover);

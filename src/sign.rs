@@ -914,12 +914,24 @@ struct WorkerSigned {
 /// error line receives a failure and it closes on success.
 fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> CommandResult {
     let doc_id = doc.id;
+    // What is still being typed is part of what is signed.
+    doc::commit_open_edits(doc)?;
     with_session(|s| s.check_signable(doc_id)).map_err(|e| e.to_string())?;
     if request.certificate.as_os_str().is_empty() {
         return Err("Choose a certificate file (.p12 or .pfx)".to_string());
     }
     if request.output.as_os_str().is_empty() {
         return Err("Choose where to save the signed document".to_string());
+    }
+    let own = doc.path.get_untracked().is_some_and(|path| {
+        path == request.output
+            || path.canonicalize().is_ok_and(|p| request.output.canonicalize().is_ok_and(|o| o == p))
+    });
+    if own && doc.changed_on_disk() {
+        return Err(format!(
+            "Another program changed {} since it was opened. Save the signed document under another name",
+            doc.name.get_untracked()
+        ));
     }
     let (bytes, doc_password) =
         doc::working_source(doc_id).ok_or_else(|| "The document is no longer open".to_string())?;
@@ -963,6 +975,8 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 graphic: None,
             };
             let mut session = Session::new();
+            // Its scripts have run where it is open.
+            session.set_javascript(false);
             let opened = session
                 .open(doc_name, None, bytes.clone(), doc_password.as_deref())
                 .map_err(|e| format!("Couldn't open the document for signing: {e}"))?;

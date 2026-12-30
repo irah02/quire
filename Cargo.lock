@@ -6747,12 +6747,11 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "craft-atomic",
  "embed-resource",
  "gpui",
- "gpui_platform",
  "pdfcraft-annot",
  "pdfcraft-compare",
  "pdfcraft-cos",
@@ -7231,9 +7230,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet"
-version = "2.4.1"
+version = "2.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2b1d0fdc5c425d250a000660ebbf069f8622564f61ff35216d229878a47a1b8"
+checksum = "f6eb6bebda96071d315e9e1454db1a3cd2fbc0ab786f99db70afd83c52410e8b"
 dependencies = [
  "ashpd 0.13.13",
  "futures",
@@ -7252,9 +7251,9 @@ dependencies = [
 
 [[package]]
 name = "ripplet-macros"
-version = "2.4.1"
+version = "2.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be66a2d9a9b7816227d250fef292ac9fb9eddee85a551f17a1167b5adf3c9b8"
+checksum = "f73e4f29ad98f7d6a924e3dba847612ff4e4eaad31d8b04a77f051fff2c3f648"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7263,15 +7262,15 @@ dependencies = [
 
 [[package]]
 name = "ripplet-reactive"
-version = "2.4.1"
+version = "2.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bea0feac097d88b06dd48994be9a05a774e4ec73eb08af8675e0b65d7d971dca"
+checksum = "d5cfe0e8290987c91e5ae932621533807ddbcdab27597cb156d386af40872eba"
 
 [[package]]
 name = "ripplet-update"
-version = "2.4.1"
+version = "2.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a08a48ddd06c3976bcb95e91fda4840e932be172a9bf158d61c022808794a0d0"
+checksum = "19468c0677e2bc9eccbdd7094369af3fea7d2642b41f5ed36a66597f5f1a48b8"
 dependencies = [
  "ed25519-dalek",
  "ripplet",

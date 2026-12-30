@@ -170,6 +170,7 @@ struct Cache {
 }
 
 thread_local! {
+    static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
     static ORIGIN: RefCell<Option<OriginStyle>> = const { RefCell::new(None) };
@@ -272,18 +273,20 @@ fn clear_editing_state(ui: Option<Ui>) {
 
 /// Commits or drops transient state when the active document changes.
 pub fn watch_active(ws: Workspace) {
+    WORKSPACE.with(|w| *w.borrow_mut() = Some(ws));
     effect(move || {
         let active = ws.active.get();
         let editing_doc = try_ui().and_then(|ui| ui.editing.get_untracked()).map(|e| e.doc);
         if let Some(editing_doc) = editing_doc
             && Some(editing_doc) != active
         {
-            if let Some(doc) = ACTIVE_DOC.with(|doc| *doc.borrow())
-                && let Err(err) = commit_text(doc)
-            {
-                toast::error(err);
+            let open = ws.docs.with_untracked(|docs| docs.iter().any(|d| d.id == editing_doc));
+            let refused = ACTIVE_DOC.with(|doc| *doc.borrow()).and_then(|doc| commit_text(doc).err());
+            match refused {
+                // What was typed waits in its document.
+                Some(err) if open => _ = toast::error(err),
+                _ => clear_editing_state(try_ui()),
             }
-            clear_editing_state(try_ui());
         }
         if let Some(ui) = try_ui() {
             if ui.image.get_untracked().is_some_and(|s| Some(s.doc) != active) {
@@ -297,14 +300,22 @@ pub fn watch_active(ws: Workspace) {
 }
 
 /// Drops selection, drag preview and any open editor when another page tool
-/// takes over. An open paragraph is applied first, as clicking away does.
-pub fn leave_tool() {
+/// takes over. An open paragraph is applied first, as clicking away does; if
+/// it can't be, the other tool must wait: returns false. One in a document
+/// that isn't shown stays there.
+pub fn leave_tool() -> bool {
+    let shown = WORKSPACE.with(|w| *w.borrow()).and_then(|ws| ws.active.get_untracked());
+    let editing = try_ui().and_then(|ui| ui.editing.get_untracked()).map(|e| e.doc);
+    if editing.is_some() && editing != shown {
+        return true;
+    }
     let was_editing = try_ui().is_some_and(|ui| ui.editing.get_untracked().is_some());
     if was_editing
         && let Some(doc) = ACTIVE_DOC.with(|doc| *doc.borrow())
         && let Err(err) = commit_text(doc)
     {
-        toast::error(err);
+        toast::error(format!("{err}. The text is still open; Escape drops it."));
+        return false;
     }
     if let Some(ui) = try_ui() {
         untrack(|| {
@@ -314,6 +325,7 @@ pub fn leave_tool() {
         });
     }
     clear_editing_state(try_ui());
+    true
 }
 
 /// Read by the page view so selection and gesture changes repaint it.
@@ -1878,6 +1890,7 @@ fn image_action_command(
             let Some(path) = path else {
                 return Err("save needs path".to_string());
             };
+            crate::export::ensure_copying(doc)?;
             let (ext, bytes) = with_document(doc.id, |d| d.page_image_file(page, index))
                 .ok_or_else(|| "The document is no longer open".to_string())??;
             let path = if path.ends_with('.') {
@@ -2433,7 +2446,6 @@ fn command_edit_text(ws: Workspace, args: &Args) -> CommandResult {
             Ok(value)
         }
         "leave" | "done" => {
-            leave_tool();
             view::set_tool(Tool::Select);
             Ok(view::json(Some(doc)))
         }

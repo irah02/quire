@@ -205,6 +205,8 @@ fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandRes
         if all { "Replacing text…" } else { "Replacing match…" },
         move |ctx| {
             let mut session = Session::new();
+            // Searching a file must not run its scripts.
+            session.set_javascript(false);
             let id = session
                 .open("replace.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -493,6 +495,8 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
                     }
                 };
                 let mut session = Session::new();
+                // Searching a file must not run its scripts.
+                session.set_javascript(false);
                 let id =
                     match session.open(name.clone(), Some(path.display().to_string()), Arc::new(bytes), None)
                     {

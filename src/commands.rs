@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use ripplet::command::{self, Command, CommandResult, Param, ParamKind};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
+use ripplet::unsaved::Saved;
 use serde_json::json;
 
 use crate::annot;
@@ -185,13 +186,29 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("File")
             .description("Save the document, appending changes to the original file")
             .keys("mod-s")
+            .param(
+                Param::boolean("overwrite", "Save even if another program changed the file meanwhile")
+                    .optional(),
+            )
             .enabled_when(move || ws.doc().is_some_and(|d| d.dirty.get() || crate::doc::has_open_edits(d)))
-            .run_with(move |_| {
+            .run_with(move |args| {
                 with_doc(ws, |doc| {
                     crate::doc::commit_open_edits(doc)?;
                     if doc.path.get_untracked().is_none() {
                         command::trigger("file.save-as", Args::new());
                         return Ok(json!(null));
+                    }
+                    if !args.opt::<bool>("overwrite")?.unwrap_or(false) && doc.changed_on_disk() {
+                        if command::from_automation() {
+                            return Err(crate::overwrite::refusal(doc));
+                        }
+                        spawn_local(async move {
+                            if let Saved::Failed(e) = crate::overwrite::ask_and_save(doc).await {
+                                toast::error(e);
+                            }
+                        })
+                        .detach();
+                        return Ok(json!({ "prompted": true }));
                     }
                     let path = doc.save(None)?;
                     toast::success(format!("Saved {}", path.display()));
@@ -217,7 +234,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         .path
                         .get_untracked()
                         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                        .or_else(dirs_home)
+                        .or_else(files::home_dir)
                         .unwrap_or_else(|| PathBuf::from("."));
                     let name = doc.name.get_untracked();
                     spawn_local(async move {
@@ -607,8 +624,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("recovery.restore", "Restore Recovered Documents")
             .category("File")
             .description("Restore the offered recovery snapshots as unsaved documents")
+            .param(Param::string("password", "The password of protected ones").optional())
             .hide_from_palette()
-            .run_with(move |_| recovery::restore(ws)),
+            .run_with(move |args| recovery::restore(ws, args.opt::<String>("password")?.as_deref())),
     );
     command::register(
         Command::new("recovery.discard", "Discard Recovered Documents")
@@ -1877,8 +1895,4 @@ fn extract_text(text: &pdfcraft_render::PageText, rect: Option<[f32; 4]>) -> Str
         }
         None => text.plain_text(),
     }
-}
-
-fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }

@@ -2375,22 +2375,29 @@ fn written(dir: &Path) -> String {
 
 #[gpui::test]
 fn closing_the_window_keeps_the_note_and_the_place(cx: &mut TestAppContext) {
-    for quit in [false, true] {
-        let mut q = start(cx, if quit { "close-quit" } else { "close-window" });
-        q.open("field-guide.pdf");
-        q.run("go.page", json!({ "page": 4 }));
-        q.run("view.board", json!({}));
-        click(q.cx, "board-note");
-        q.cx.simulate_input("Half a thought");
-        assert!(!written(&q.dir).contains("Half a thought"), "not kept yet");
-        if !quit {
-            // As the window manager does, which asks nobody.
-            q.cx.update(|window, _| window.remove_window());
-            q.cx.executor().run_until_parked();
-        }
-        q.cx.cx.update(|cx| cx.shutdown());
-        let written = written(&q.dir);
-        assert!(written.contains("Half a thought"), "{quit}: {written}");
-        assert!(written.contains("\"page\":3") || written.contains("\"page\": 3"), "{quit}: {written}");
-    }
+    // As the window manager does, which asks nobody.
+    note_and_place_are_kept(cx, "close-window", |q| {
+        q.cx.update(|window, _| window.remove_window());
+        q.cx.executor().run_until_parked();
+    });
+}
+
+#[gpui::test]
+fn quitting_keeps_the_note_and_the_place(cx: &mut TestAppContext) {
+    note_and_place_are_kept(cx, "close-quit", |_| {});
+}
+
+fn note_and_place_are_kept(cx: &mut TestAppContext, tag: &str, close: impl FnOnce(&mut Quire)) {
+    let mut q = start(cx, tag);
+    q.open("field-guide.pdf");
+    q.run("go.page", json!({ "page": 4 }));
+    q.run("view.board", json!({}));
+    click(q.cx, "board-note");
+    q.cx.simulate_input("Half a thought");
+    assert!(!written(&q.dir).contains("Half a thought"), "not kept yet");
+    close(&mut q);
+    q.cx.cx.update(|cx| cx.shutdown());
+    let written = written(&q.dir);
+    assert!(written.contains("Half a thought"), "{written}");
+    assert!(written.contains("\"page\": 3"), "{written}");
 }

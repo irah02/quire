@@ -82,6 +82,9 @@ ins{background:#c9f2d5;text-decoration:none}del{background:#ffd3d6;text-decorati
 .bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
 .r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#075a4a,#12a86e 55%,#7df0b4);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #12a86e66}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .under{margin-top:24px;max-width:68ch}
+.hues{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px -12px}.hues button{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 16px 0 12px;border:0;border-radius:22px;background:none;color:var(--dim);cursor:pointer;font-size:15px;transition:background .2s,color .2s}
+.hues button::before{content:"";width:18px;height:18px;border-radius:50%;background:var(--c)}.hues button:hover{color:var(--ink)}.hues [aria-pressed=true]{background:var(--card);color:var(--ink)}
+.looks{display:grid}.looks img{grid-area:1/1;transition:opacity .45s}.looks img.off{opacity:0}
 .fine{font-size:14px;margin-top:26px;max-width:86ch}
 
 dl{margin:0}dl div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3fr);gap:6px 40px;padding:18px 0;border-top:1px solid var(--line)}dt{font-weight:500}dd{margin:0;color:var(--dim);max-width:72ch}dd a{color:var(--ink)}
@@ -117,9 +120,10 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
   </div>
 </header>
 
-<section>
-  <div class="shot"><img src="highlight.webp" width="1400" height="900" alt="Quire showing a page with a highlighted passage and its colour bar, the pages on the left and the tools in a dock below"></div>
-  <p class="under dim">The page gets the room. Your files and commands share one bar at the top, and the tools slide out of the way while you scroll. Like another colour better? Pick your own.</p>
+<section id="colour">
+  <div class="hues" id="hues" role="group" aria-label="Accent colour"></div>
+  <div class="shot looks" id="looks"><img src="look-green.webp" width="1400" height="900" alt="Quire with a document open, in green"></div>
+  <p class="under dim">Pick a colour and the whole app follows, here and in Quire’s View menu. The page gets the room: your files and commands share one bar at the top, and the tools slide out of the way while you scroll.</p>
 </section>
 
 <section id="try">
@@ -295,6 +299,22 @@ const play = (box, demo) => {
     }
   })();
 };
+
+/* Quire's own accent colours, each a real picture of the app */
+{
+  const box = $('looks'), pics = {Green: box.firstElementChild}; let want = 'Green', chosen = false;
+  const pick = name => {
+    want = name;
+    for (const b of $('hues').children) b.setAttribute('aria-pressed', b.textContent === name);
+    if (!pics[name]) { const i = pics[name] = new Image(1400, 900); i.className = 'off'; i.src = `look-${name.toLowerCase()}.webp`; box.append(i); }
+    pics[name].decode().catch(() => {}).then(() => { if (want !== name) return; for (const k in pics) { pics[k].classList.toggle('off', k !== name); pics[k].alt = k === name ? `Quire with a document open, in ${name.toLowerCase()}` : ''; } });
+  };
+  for (const [name, c] of [['Green', '#0a855a'], ['Red', '#e5315c'], ['Orange', '#e8702a'], ['Yellow', '#f0b429'], ['Teal', '#1ba3ae'], ['Blue', '#3470f5'], ['Violet', '#8a5cf0'], ['Grey', '#7d828c']]) {
+    const b = document.createElement('button'); b.textContent = name; b.style.setProperty('--c', c); b.onclick = () => { chosen = true; pick(name); }; $('hues').append(b);
+  }
+  pick('Green');
+  play($('colour'), async wait => { for (const b of $('hues').children) { if (chosen) return wait(60000); pick(b.textContent); await wait(2200); } });
+}
 
 [['Yellow', '#ffd60a'], ['Green', '#5fd36a'], ['Blue', '#8dbbff'], ['Pink', '#ff9ccb'], ['Red', '#ff8a80']].forEach(([name, c], i) => {
   const b = document.createElement('button');

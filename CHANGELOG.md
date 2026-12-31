@@ -13,6 +13,13 @@ window show.
 - The voice is downloaded once, 174 MB, and only if you say yes. What you read never leaves your
   computer. English only, for now.
 
+### Your language on the page
+
+**Forms, comments, signatures and added text can be in Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Hindi, Bengali,
+Tamil and 12 other scripts.** Before, they showed question marks or were refused. The first time you write in one,
+Quire asks to download its font, between 0.1 and 17 MB, and works offline after that. Only the characters you use go
+into the PDF, so it stays small, and everyone sees them. Tools > Edit PDF > Fonts for Other Languages has them all.
+
 ### Screen readers
 
 Screen readers now read the document, not only the buttons around it: headings, lists, tables and picture

@@ -506,7 +506,7 @@ fn list() -> impl IntoElement {
             "Quire writes Latin, Greek and Cyrillic letters by itself. For other scripts it needs a font each, and \
              asks when you first write in one. You can also download them here."
         )))
-        .child(div().id("fonts-list").max_h(px(360.)).overflow_y_scroll().flex().flex_col().gap_1().children(
+        .child(div().id("fonts-list").max_h(px(378.)).p(px(3.)).overflow_y_scroll().flex().flex_col().gap_1().children(
             FONTS.iter().enumerate().map(|(i, font)| {
                 let there = folder.as_ref().is_some_and(|f| font.there(f));
                 let row = div()

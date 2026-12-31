@@ -100,8 +100,9 @@ A fast, native PDF reader and workbench for the desktop, built with
 
 ### What it can't do yet
 
-* Text you add to a page, a form or a comment can only use Western European letters. Chinese, Japanese, Arabic
-  and others can be read, searched and copied, but not written.
+* A paragraph that is already on a page can be changed to Latin, Greek, Cyrillic, Chinese, Japanese, Korean, Hebrew
+  or Thai text, but not to Arabic, Hindi and the other scripts whose letters join. Those can be added as new text, and
+  written in forms and comments.
 * Read Aloud speaks English only. Recognizing text in other languages than English needs
   [Tesseract](https://github.com/tesseract-ocr/tesseract).
 * Opening Word, Excel and PowerPoint files needs [LibreOffice](https://www.libreoffice.org).
@@ -189,6 +190,10 @@ The interface is set in [Instrument Sans](https://github.com/Instrument/instrume
 Read Aloud speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), and knows how words are
 said from [Misaki](https://github.com/hexgrad/misaki) (Apache-2.0) and
 [voice-g2p](https://github.com/rgbkrk/voicers) (MIT); see [`voice/`](voice/README.md).
+
+Text in other scripts is written with the [Noto](https://fonts.google.com/noto) fonts, under the SIL Open Font License.
+Each is downloaded when its script is first written. `vendor/pdfcraft-fonts` is the engine's font crate with a small
+change of ours for that.
 
 Recognize Text reads with [ocrs](https://github.com/robertknight/ocrs) by Robert Knight; its models (CC BY-SA 4.0) are
 downloaded when they are first needed.

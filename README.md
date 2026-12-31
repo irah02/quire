@@ -124,8 +124,8 @@ input for each app. Numbers will differ on yours; `bench/` has the script.
 | | Quire 0.6.0 | PdfCraft 0.23.2 | Okular 26.08.3 |
 |---|---|---|---|
 | Launch to a page with text on screen | 0.32 s | 0.31 s | 0.19 s |
-| Jump to the last page | 0.05 s | 0.09 s | 0.07 s (0.03–0.25) |
-| Memory after opening (PSS) | 179 MB | 273 MB | 123 MB |
+| Jump to the last page | 0.06 s | 0.09 s | 0.07 s (0.03–0.25) |
+| Memory after opening (PSS) | 180 MB | 273 MB | 123 MB |
 | 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.7 s / page 21 | 0.7 s / page 15 |
 | Blank pages seen while scrolling | 0 | 0 | 0 |
 

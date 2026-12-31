@@ -46,9 +46,6 @@ debug = false
 pdfcraft-fonts = { path = "vendor/pdfcraft-fonts" }
 
 [patch.crates-io]
-# Until Ripplet 3.0 is published: take these two out before a release.
-ripplet = { git = "https://github.com/irah02/ripplet", branch = "ripplet-3.0" }
-ripplet-update = { git = "https://github.com/irah02/ripplet", branch = "ripplet-3.0" }
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }

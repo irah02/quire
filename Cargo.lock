@@ -7421,7 +7421,8 @@ dependencies = [
 [[package]]
 name = "ripplet"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#652549edd186b8f5794ab76a94c75a3279f7428a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f933e6a147f3980592e500542f2fbbfeb00a662f5b368cb5c2a9cc2f77bc8319"
 dependencies = [
  "ashpd 0.13.13",
  "futures",
@@ -7442,7 +7443,8 @@ dependencies = [
 [[package]]
 name = "ripplet-macros"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#652549edd186b8f5794ab76a94c75a3279f7428a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "665d5403e6e2808d5b73251511418b8f5be005936631044e811c933ef43fc010"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7452,12 +7454,14 @@ dependencies = [
 [[package]]
 name = "ripplet-reactive"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#652549edd186b8f5794ab76a94c75a3279f7428a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37a7e8fa9b3a62b01abb4d7ff8a014cc2e7201fb3755d9ad62d64614e4177a40"
 
 [[package]]
 name = "ripplet-update"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#652549edd186b8f5794ab76a94c75a3279f7428a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cc449425f5a13a032466ee24f840521e0b91ca343fc1d6000c62e635aa46251"
 dependencies = [
  "ed25519-dalek",
  "ripplet",
@@ -8582,7 +8586,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.47.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]

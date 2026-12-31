@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use pdfcraft_engine::Session;
 use pdfcraft_engine::compare::OfficeFormat;
 use pdfcraft_engine::export::{Exporter, ImageFormat};
 use ripplet::command::CommandResult;
@@ -822,7 +821,7 @@ fn start_export_office(ws: Workspace, doc: Doc, kind: OfficeKind, path: PathBuf)
         format!("Exporting to {label}…"),
         move |ctx| {
             ctx.progress(0.05);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, src.bytes.clone(), src.config.password.as_deref())
                 .map_err(|e| e.to_string())?;

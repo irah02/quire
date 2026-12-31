@@ -49,6 +49,21 @@ seconds after launch, down from 0.38.
 - Pages no longer flash white after each edit.
 - The System theme follows the system while Quire is open.
 - Layers with the same name can each be switched.
+- Dragging a selection past the edge of the view scrolls on, and after a double or triple click it goes on by whole
+  words or lines.
+- With one page at a time, the wheel goes from page to page and no longer stops between two.
+- Rulers measure from the page's corner and have numbers.
+- A snapshot of a turned page comes out turned.
+- Find: an edit or another tab no longer jumps back to the first match, closing it clears the marks in every tab, and
+  F3 after closing searches again. Marking matches for redaction waits until every page has been searched.
+- Compare: a page added or removed no longer makes all later ones count as changed, a difference opens the page it is
+  on, pages that look different are listed, and an open document is compared as it is on the screen.
+- Advanced Search says which files it couldn't read and where it stopped, and works without an open document.
+- Files opened for comparing, checking or converting never run their scripts.
+- Asking for a picture's alternate text through a command no longer deletes it.
+- Tag properties you typed are kept when you choose another tag.
+- The page list, bookmark tools, reports and lists of results work with Tab and the arrow keys, and have names for
+  screen readers.
 - Changing one setting of a header or footer through a command keeps its texts; feet and yards measure right.
 - **Recognize Text works without Tesseract.** Quire's own engine never had the files it reads with, so on most
   computers it only gave an error. It now offers to download them the first time, 12 MB, and works offline after

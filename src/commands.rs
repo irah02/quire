@@ -170,6 +170,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
                     return files::combine(ws, &paths);
                 }
+                if command::from_automation() {
+                    return Err("missing argument `paths`: the PDF files to combine".to_string());
+                }
                 spawn_local(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Combine")).await
                         && let Err(e) = files::combine(ws, &paths)
@@ -195,6 +198,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 with_doc(ws, |doc| {
                     crate::doc::commit_open_edits(doc)?;
                     if doc.path.get_untracked().is_none() {
+                        if command::from_automation() {
+                            return Err("This document has no file yet: use file.save-as with a path".into());
+                        }
                         command::trigger("file.save-as", Args::new());
                         return Ok(json!(null));
                     }
@@ -229,6 +235,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     if let Ok(path) = args.get::<String>("path") {
                         let path = doc.save(Some(std::path::Path::new(&path)))?;
                         return Ok(json!({ "path": path }));
+                    }
+                    if command::from_automation() {
+                        return Err("missing argument `path`: where to save".to_string());
                     }
                     let dir = doc
                         .path
@@ -482,6 +491,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     if let Some(path) = path {
                         return organize::insert_from_file(doc, std::path::Path::new(&path));
                     }
+                    if command::from_automation() {
+                        return Err("missing argument `path`: the PDF to insert".to_string());
+                    }
                     spawn_local(async move {
                         if let Some(paths) =
                             crate::doc::ask_open(doc, OpenDialog::files().prompt("Insert")).await
@@ -669,6 +681,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Find")
             .description("Go to the next match")
             .keys("mod-g")
+            .also_keys("f3")
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
@@ -682,6 +695,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("Find")
             .description("Go to the previous match")
             .keys("mod-shift-g")
+            .also_keys("shift-f3")
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
                 with_doc(ws, |doc| {
@@ -731,8 +745,6 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 })
             }),
     );
-    shortcut_when("f3", move || doc_ok(ws), move |_, _| command::trigger("find.next", Args::new()));
-    shortcut_when("shift-f3", move || doc_ok(ws), move |_, _| command::trigger("find.previous", Args::new()));
 
     // ---- View --------------------------------------------------------------
     command::register(
@@ -1422,6 +1434,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("go.previous-page", "Previous Page")
             .category("Go")
             .description("Go to the previous page or spread")
+            .keys("mod-pageup")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
             .run(step(false)),

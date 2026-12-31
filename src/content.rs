@@ -1161,7 +1161,7 @@ fn start_links_from_urls(ws: Workspace, doc: Doc) -> CommandResult {
         "Finding web addresses…",
         move |ctx| {
             ctx.progress(0.05);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("links.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

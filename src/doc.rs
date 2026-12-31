@@ -923,6 +923,15 @@ pub struct WorkerCopy {
     trusted: Vec<pdfcraft_engine::sign::Certificate>,
 }
 
+/// A session to work on a copy or another file in the background. The scripts
+/// in it stay off: nothing there is being filled in, and a file that is only
+/// read must not run any.
+pub fn worker_session() -> Session {
+    let mut session = Session::new();
+    session.set_javascript(false);
+    session
+}
+
 impl WorkerCopy {
     pub fn of(id: DocId) -> Result<WorkerCopy, String> {
         with_session(|s| {
@@ -950,7 +959,7 @@ impl WorkerCopy {
 
     /// Opens the copy. Slow for a large document: call it off the UI thread.
     pub fn open(self) -> Result<(Session, DocId), String> {
-        let mut session = Session::new();
+        let mut session = worker_session();
         if !self.trusted.is_empty() {
             session.set_trusted_certificates(self.trusted);
         }

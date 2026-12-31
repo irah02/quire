@@ -10,11 +10,13 @@
 //! its displayed bytes) and page count.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind};
+use ripplet::prelude::{sleep, spawn_background, spawn_local};
 
 use crate::doc::{Doc, with_session};
 
@@ -31,6 +33,8 @@ struct TextCache {
 
 thread_local! {
     static CACHES: RefCell<HashMap<DocId, TextCache>> = RefCell::new(HashMap::new());
+    /// Documents whose pages in view are being read ([`warm`]).
+    static WARMING: RefCell<HashSet<DocId>> = RefCell::new(HashSet::new());
 }
 
 fn ensure_cache_entry(
@@ -176,6 +180,40 @@ pub fn visit_pages(doc: Doc, pages: &[usize], mut visit: impl FnMut(usize, &Page
         visit(page, &text);
     }
     Ok(())
+}
+
+/// Reads the text of `pages`, those in view, in the background: the pointer
+/// knows where text is, a selection shows on all of them, and the first press
+/// doesn't have to wait. Call in render.
+pub fn warm(doc: Doc, pages: &[usize]) {
+    // Of a wall of tiny pages, not all: they would push each other out.
+    let missing: Vec<usize> =
+        pages.iter().copied().take(CACHE_PAGES / 2).filter(|p| cached_page(doc, *p).is_none()).collect();
+    if missing.is_empty() || !WARMING.with(|w| w.borrow_mut().insert(doc.id)) {
+        return;
+    }
+    let look = doc.look.get_untracked();
+    spawn_local(async move {
+        // Not for each page that is only scrolled past.
+        sleep(Duration::from_millis(150)).await;
+        let source = doc.look.is_alive().then(|| doc_source(doc.id)).flatten();
+        if let Some((bytes, config)) = source.filter(|_| doc.look.get_untracked() == look) {
+            let texts = spawn_background(async move {
+                let mut renderer = PageRenderer::new(bytes, config);
+                missing.into_iter().map(|p| (p, extract_page(&mut renderer, p))).collect::<Vec<_>>()
+            })
+            .await;
+            CACHES.with(|c| {
+                if let Some(entry) = c.borrow_mut().get_mut(&doc.id).filter(|e| e.look == look) {
+                    texts.into_iter().for_each(|(page, text)| put(entry, page, text));
+                }
+            });
+        }
+        WARMING.with(|w| w.borrow_mut().remove(&doc.id));
+        // Draws what is selected there, and looks at the pages in view now.
+        crate::pages::redraw();
+    })
+    .detach();
 }
 
 /// Drops a closed document's text cache.

@@ -67,6 +67,9 @@ struct SearchState {
     generation: u64,
     /// The query/options/document the UI's matches belong to.
     matches_key: Option<MatchKey>,
+    /// The search whose first match was shown. The same one again, after an
+    /// edit or in another tab, leaves the view where it is.
+    shown: Option<(String, bool, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +82,8 @@ struct Highlights {
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static SEARCH: RefCell<SearchState> = RefCell::new(SearchState::default());
+    /// Whether the user went to another match since the search began.
+    static MOVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HIGHLIGHTS: RefCell<HashMap<DocId, Highlights>> = RefCell::new(HashMap::new());
 }
 
@@ -236,6 +241,7 @@ fn schedule_search(doc: Doc) {
     let ui = ui();
     if ui.doc.get_untracked() != Some(doc.id) {
         batch(|| {
+            HIGHLIGHTS.with(|h| h.borrow_mut().clear());
             ui.doc.set(Some(doc.id));
             ui.matches.set(Arc::new(Vec::new()));
             ui.current.set(0);
@@ -282,7 +288,20 @@ fn begin_search(doc: Doc, generation: u64) {
     }
 
     let total = doc.pages.with_untracked(|p| p.len());
-    SEARCH.with(|s| s.borrow_mut().matches_key = Some(key));
+    let same_doc = bar.doc.get_untracked() == Some(doc.id);
+    let again = SEARCH.with(|s| {
+        let mut s = s.borrow_mut();
+        s.matches_key = Some(key);
+        let search = (query.clone(), case_sensitive, whole_words);
+        s.shown.replace(search.clone()) == Some(search)
+    });
+    // Where to be among the matches: at the one of before, or else at the
+    // first from the page being read.
+    let before = bar.matches.get_untracked().get(bar.current.get_untracked()).filter(|_| same_doc).cloned();
+    MOVED.set(false);
+    let near = again.then(|| {
+        before.and_then(|m| Some((m.page, m.rects.first()?[1]))).unwrap_or((doc.current.get_untracked(), 0.))
+    });
     publish(doc.id, Arc::new(Vec::new()), 0, (total > 0).then_some((0, total)));
     let Some((bytes, config)) = crate::text::doc_source(doc.id) else {
         return;
@@ -328,9 +347,20 @@ fn begin_search(doc: Doc, generation: u64) {
             shown = matches.len();
             let existing = ui.matches.get_untracked();
             let had_matches = !existing.is_empty();
-            let current = if had_matches { ui.current.get_untracked() } else { 0 };
+            let current = match near {
+                Some((page, top)) if !MOVED.get() => {
+                    let from =
+                        |m: &FindMatch| (m.page, m.rects.first().map_or(0., |r| r[1])) >= (page, top - 1.);
+                    matches.iter().position(from).unwrap_or(0)
+                }
+                _ if had_matches => ui.current.get_untracked(),
+                _ => 0,
+            };
             publish(doc.id, Arc::new(matches.clone()), current, searching);
-            if !had_matches && let Some(first) = matches.first() {
+            if !had_matches
+                && near.is_none()
+                && let Some(first) = matches.first()
+            {
                 reveal_match(doc, first);
             }
         }
@@ -413,6 +443,18 @@ pub fn current_matches(doc: Doc) -> Vec<FindMatch> {
         return Vec::new();
     }
     ui.matches.get_untracked().as_ref().clone()
+}
+
+/// Which match is the current one.
+#[cfg(test)]
+pub fn current_index() -> usize {
+    ui().current.get_untracked()
+}
+
+/// Whether pages are still being searched: there may be more matches.
+pub fn is_searching(doc: Doc) -> bool {
+    let ui = ui();
+    ui.doc.get_untracked() == Some(doc.id) && ui.searching.get_untracked().is_some()
 }
 
 /// Runs a search to completion on the UI thread (extracting synchronously when
@@ -545,19 +587,21 @@ pub fn close() {
         return;
     }
     next_generation();
-    let doc = ui.doc.get_untracked();
     batch(|| {
         ui.open.set(false);
         ui.doc.set(None);
         ui.matches.set(Arc::new(Vec::new()));
         ui.current.set(0);
         ui.searching.set(None);
-        if let Some(doc) = doc {
-            remove_highlights(doc);
-        }
+        // Also those of a tab searched before this one.
+        HIGHLIGHTS.with(|h| h.borrow_mut().clear());
         ui.tick.update(|n| *n = n.wrapping_add(1));
     });
-    SEARCH.with(|s| s.borrow_mut().matches_key = None);
+    SEARCH.with(|s| {
+        let mut s = s.borrow_mut();
+        s.matches_key = None;
+        s.shown = None;
+    });
 }
 
 /// Selects the next match, wrapping around, and reveals it.
@@ -572,6 +616,15 @@ pub fn previous(doc: Doc) {
 
 fn step(doc: Doc, forward: bool) {
     let ui = ui();
+    MOVED.set(true);
+    // Closed: the last search again.
+    if !ui.open.get_untracked()
+        && ui.doc.get_untracked().is_none()
+        && !ui.query.with_untracked(|q| q.trim().is_empty())
+    {
+        ui.open.set(true);
+        return;
+    }
     if ui.doc.get_untracked() != Some(doc.id) {
         return;
     }

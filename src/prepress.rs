@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use pdfcraft_engine::{ColourTarget, ConvertColours, Edit, Hairlines, MarkKind, PrinterMarks, Session};
+use pdfcraft_engine::{ColourTarget, ConvertColours, Edit, Hairlines, MarkKind, PrinterMarks};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -453,7 +453,7 @@ fn start_convert(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: ConvertCo
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -629,7 +629,7 @@ fn start_hairlines(ws: Workspace, doc: Doc, pages: Vec<usize>, settings: Hairlin
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

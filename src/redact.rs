@@ -410,6 +410,11 @@ fn command_mark_selection(ws: Workspace) -> CommandResult {
 fn command_mark_matches(ws: Workspace) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
     ensure_editable(doc)?;
+    if find::is_searching(doc) {
+        return Err(
+            "Still searching: mark the matches when all pages are read, so that none is missed".into()
+        );
+    }
     let matches = find::current_matches(doc);
     if matches.is_empty() {
         return Err("There are no find matches to mark; search with find.search first".to_string());

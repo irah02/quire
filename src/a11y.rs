@@ -18,7 +18,7 @@ use pdfcraft_engine::a11y::{
     Category, Figure, Finding, Options, Report, Rule, Status, TagContentItem, TagInfo, TagPlacement,
     TagProperty,
 };
-use pdfcraft_engine::{DocId, Edit, Session};
+use pdfcraft_engine::{DocId, Edit};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::dialogs;
 use ripplet::gpui::{Bounds, Hsla, Pixels, Window, fill, px, size};
@@ -64,6 +64,8 @@ impl Default for CheckSettings {
 struct ReportEntry {
     doc: DocId,
     look: usize,
+    /// The rules and pages it looked at.
+    options: (BTreeSet<Rule>, Option<Vec<usize>>),
     report: Report,
 }
 
@@ -192,6 +194,10 @@ struct Ui {
 }
 
 thread_local! {
+    /// The document the remembered page range was chosen for.
+    static RANGE_OF: std::cell::Cell<Option<DocId>> = const { std::cell::Cell::new(None) };
+    /// The tag last scrolled to in the tree.
+    static TAG_SHOWN: std::cell::Cell<Option<ObjRef>> = const { std::cell::Cell::new(None) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
     static SIDEBAR: RefCell<Option<Sidebar>> = const { RefCell::new(None) };
@@ -449,6 +455,16 @@ fn ensure_editable(doc: Doc) -> Result<(), String> {
 }
 
 /// Builds the engine options from UI settings and the shown document's pages.
+/// The remembered settings. The pages are those of the document they were
+/// chosen for, and mean nothing in another.
+fn settings_for(doc: Doc) -> CheckSettings {
+    let mut settings = SETTINGS.with(|s| s.borrow().clone());
+    if RANGE_OF.get() != Some(doc.id) {
+        settings.range = String::new();
+    }
+    settings
+}
+
 fn options_from_settings(doc: Doc, settings: &CheckSettings) -> Result<Options, String> {
     let pages = if settings.range.trim().is_empty() {
         None
@@ -472,6 +488,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
     let (bytes, password) =
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
+    let checked = (options.rules.clone(), options.pages.clone());
     let name_work = name.clone();
     let name_finish = name.clone();
     let look = doc.look.get_untracked();
@@ -493,7 +510,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.05);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name_work, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -525,6 +542,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                         ui.report.set_always(Some(Arc::new(ReportEntry {
                             doc: doc_id,
                             look,
+                            options: checked.clone(),
                             report: report.clone(),
                         })));
                     }
@@ -677,6 +695,11 @@ fn report_body(doc: Doc, ui: Ui, report: &Report, stale: bool) -> impl IntoEleme
             div()
                 .id(("a11y-cat", ci))
                 .debug_selector(move || format!("a11y-category-{ci}"))
+                .role(ripplet::gpui::Role::ListItem)
+                .aria_label(format!("{category:?}"))
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -744,6 +767,11 @@ fn report_body(doc: Doc, ui: Ui, report: &Report, stale: bool) -> impl IntoEleme
             let mut rule_row = div()
                 .id(("a11y-rule", rule as usize))
                 .debug_selector(move || format!("a11y-rule-{}", rule.id()))
+                .role(ripplet::gpui::Role::ListItem)
+                .aria_label(rule.id())
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -777,6 +805,11 @@ fn report_body(doc: Doc, ui: Ui, report: &Report, stale: bool) -> impl IntoEleme
                         div()
                             .id(("a11y-finding", rule as usize * 10_000 + fi))
                             .debug_selector(move || format!("a11y-finding-{}-{fi}", rule.id()))
+                            .role(ripplet::gpui::Role::ListItem)
+                            .aria_label(text.clone())
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                             .flex()
                             .items_start()
                             .gap_2()
@@ -875,11 +908,39 @@ fn jump_to_finding(doc: Doc, page: Option<usize>, bbox: Option<[f64; 4]>, object
         if let Some(side) = SIDEBAR.with(|slot| *slot.borrow()) {
             side.panel.set(Some(sidebar::TAGS));
         }
+        // In sight: a tag above it may be folded, or the list elsewhere.
+        let tags = tags_for(doc).tags.clone();
+        let parent = |of: ObjRef| tags.iter().find(|t| t.object == of).and_then(|t| t.parent);
+        let mut above = parent(object);
+        let mut folded = ui.tag_collapsed.get_untracked();
+        for _ in 0..=256 {
+            let Some(tag) = above else { break };
+            folded.remove(&tag);
+            above = parent(tag);
+        }
+        ui.tag_query.set(String::new());
+        ui.tag_collapsed.set(folded);
         ui.tag_selected.set(Some(object));
+        TAG_SHOWN.set(None);
     }
-    untrack(|| {
-        ui.flash.set(page.map(|p| Flash { doc: doc.id, page: p, rect: rect.unwrap_or([0., 0., 0., 0.]) }));
-    });
+    match page.zip(rect) {
+        Some((page, rect)) => flash(doc, page, rect),
+        None => ui.flash.set(None),
+    }
+}
+
+/// Outlines a place on a page for a few seconds.
+pub fn flash(doc: Doc, page: usize, rect: [f32; 4]) {
+    let Some(ui) = try_ui() else { return };
+    let flash = Some(Flash { doc: doc.id, page, rect });
+    ui.flash.set(flash);
+    spawn_local(async move {
+        sleep(std::time::Duration::from_secs(5)).await;
+        if ui.flash.is_alive() && ui.flash.get_untracked() == flash {
+            ui.flash.set(None);
+        }
+    })
+    .detach();
 }
 
 // ===========================================================================
@@ -948,6 +1009,8 @@ pub fn tags_panel(doc: Doc) -> Component {
     component(move || {
         let ui = ui();
         let list_state = ListHandle::new();
+        // The tag the property fields were filled from.
+        let filled = std::rc::Rc::new(RefCell::new(None::<(ObjRef, TagDraft)>));
         // Keep the property fields in step with the selection and the document state.
         effect(move || {
             // The selection is shared: while another document's panel is being
@@ -960,6 +1023,30 @@ pub fn tags_panel(doc: Doc) -> Component {
             let selected = ui.tag_selected.get();
             let cache = tags_for(doc);
             let found = selected.and_then(|o| cache.tags.iter().find(|t| t.object == o));
+            // What was typed for another tag, or before an undo, isn't lost.
+            let typed = untrack(|| TagDraft {
+                kind: ui.tag_kind.get(),
+                title: ui.tag_title.get(),
+                actual_text: ui.tag_actual_text.get(),
+                alt: ui.tag_alt.get(),
+                language: ui.tag_language.get(),
+                summary: ui.tag_summary.get(),
+                scope: ui.tag_scope.get(),
+            });
+            let before = filled.replace(found.map(|tag| (tag.object, TagDraft::from_tag(tag))));
+            if let Some((object, old)) = before.filter(|(_, old)| *old != typed) {
+                if selected == Some(object) && found.is_some() {
+                    return;
+                }
+                let tag = cache.tags.iter().find(|t| t.object == object);
+                let edit = tag.filter(|tag| TagDraft::from_tag(tag) == old).and_then(|tag| typed.edit(tag));
+                if let Some(edit) = edit.filter(|_| !typed.kind.trim().is_empty()) {
+                    match untrack(|| doc.apply(edit)) {
+                        Ok(()) => _ = toast::success("The changed tag properties were saved"),
+                        Err(e) => _ = toast::error(e),
+                    }
+                }
+            }
             if let Some(tag) = found {
                 let draft = TagDraft::from_tag(tag);
                 untrack(|| {
@@ -992,6 +1079,11 @@ pub fn tags_panel(doc: Doc) -> Component {
             let cache = tags_for(doc);
             let tags = cache.tags.clone();
             let selected = ui.tag_selected.get();
+            if TAG_SHOWN.replace(selected) != selected
+                && let Some(at) = rows.with(|r| r.iter().position(|t| Some(t.object) == selected))
+            {
+                list_state.scroll_to_reveal(at);
+            }
             let editable = doc.read_only.get().is_none();
             let count = rows.with(|r| r.len());
             let collapsed_set = ui.tag_collapsed.get_untracked();
@@ -1007,6 +1099,11 @@ pub fn tags_panel(doc: Doc) -> Component {
                 div()
                     .id(("tag-row", i))
                     .debug_selector(move || format!("tag-row-{}", obj.num))
+                    .role(ripplet::gpui::Role::ListItem)
+                    .aria_label(label.clone())
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1371,7 +1468,7 @@ pub fn dialogs() -> AnyElement {
 
 fn open_options(doc: Doc) {
     let ui = ui();
-    let settings = SETTINGS.with(|s| s.borrow().clone());
+    let settings = settings_for(doc);
     let _ = doc;
     batch(|| {
         ui.opt_range.set(settings.range);
@@ -1495,6 +1592,7 @@ fn start_from_options(ui: Ui) {
         ui.opt_open.set(false);
         return;
     };
+    RANGE_OF.set(Some(doc.id));
     let options = match options_from_settings(doc, &settings) {
         Ok(o) => o,
         Err(e) => {
@@ -1661,7 +1759,7 @@ fn open_reading(doc: Doc) {
         ui.read_layout.set(layout_index(view.layout));
         ui.read_mag.set(mag_index(view.magnification));
         ui.read_percent.set(match view.magnification {
-            pdfcraft_engine::Magnification::Percent(p) => format!("{p:.0}"),
+            pdfcraft_engine::Magnification::Percent(p) => format!("{}", (p * 100.).round() / 100.),
             _ => "100".to_string(),
         });
         ui.read_page.set((view.page + 1).to_string());
@@ -1794,16 +1892,14 @@ fn apply_reading(ui: Ui) {
         view.display_title = ui.read_display_title.get_untracked();
         view.navigation = nav_from_index(ui.read_nav.get_untracked());
         view.layout = layout_from_index(ui.read_layout.get_untracked());
-        let percent = ui
-            .read_percent
-            .get_untracked()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|p| p.is_finite() && *p > 0.0)
-            .unwrap_or(100.0)
-            .clamp(1.0, 6400.0);
-        view.magnification = mag_from_index(ui.read_mag.get_untracked(), percent);
+        let percent = ui.read_percent.get_untracked().trim().replace(',', ".").parse::<f64>().ok();
+        let percent = percent.filter(|p| (1.0..=6400.0).contains(p));
+        // Only looked at when it is used.
+        let chosen = mag_from_index(ui.read_mag.get_untracked(), percent.unwrap_or(100.));
+        if percent.is_none() && matches!(chosen, pdfcraft_engine::Magnification::Percent(_)) {
+            return Err("The zoom must be a number from 1 to 6400 percent".to_string());
+        }
+        view.magnification = chosen;
         let page = ui
             .read_page
             .get_untracked()
@@ -2052,7 +2148,7 @@ fn check_pages(doc: Doc, args: &Args) -> Result<Option<Vec<usize>>, String> {
 
 /// Runs a check with the stored settings from the report panel's "Check again".
 fn quick_check(ws: Workspace, doc: Doc) -> CommandResult {
-    let settings = SETTINGS.with(|s| s.borrow().clone());
+    let settings = settings_for(doc);
     let options = options_from_settings(doc, &settings)?;
     let mode = if settings.create_report { CheckMode::Report { path: None } } else { CheckMode::Panel };
     start_check(ws, doc, options, mode)
@@ -2103,7 +2199,10 @@ fn check_command(ws: Workspace, args: &Args) -> CommandResult {
     } else {
         options_from_settings(doc, &settings)?
     };
-    if rules.is_some() || has_pages || create_report || report_path.is_some() {
+    // What a program asked for is not what the person chose.
+    if !command::from_automation() && (rules.is_some() || has_pages || create_report || report_path.is_some())
+    {
+        RANGE_OF.set(Some(doc.id));
         SETTINGS.with(|s| *s.borrow_mut() = settings.clone());
     }
     let mode = if create_report || report_path.is_some() {
@@ -2170,13 +2269,15 @@ fn report_command(ws: Workspace, args: &Args) -> CommandResult {
     let path = args.opt::<String>("path")?;
     let path_buf = path.map(PathBuf::from);
     let look = doc.look.get_untracked();
-    let cached =
-        ui().report.get_untracked().filter(|r| r.doc == doc.id && r.look == look).map(|r| r.report.clone());
-    if let Some(report) = cached {
-        return report_from_cached(doc, &report, path_buf);
-    }
-    let settings = SETTINGS.with(|s| s.borrow().clone());
+    let settings = settings_for(doc);
     let options = options_from_settings(doc, &settings)?;
+    // One of a few rules only, as "Find untagged content" makes, is no report.
+    let same = |r: &Arc<ReportEntry>| {
+        r.doc == doc.id && r.look == look && r.options.0 == options.rules && r.options.1 == options.pages
+    };
+    if let Some(entry) = ui().report.get_untracked().filter(same) {
+        return report_from_cached(doc, &entry.report, path_buf);
+    }
     let mode = CheckMode::Report { path: path_buf };
     start_check(ws, doc, options, mode)
 }
@@ -2297,6 +2398,8 @@ fn reading_command(doc: Doc, args: &Args) -> CommandResult {
     Ok(json!({ "applied": true, "initial_view": initial_view_json(&view) }))
 }
 
+const NO_ALT: &str = "Give `alt`, empty to remove the text there is, or `decorative`";
+
 /// The `a11y.alt_text` command.
 fn alt_text_command(doc: Doc, args: &Args) -> CommandResult {
     let figures = with_document(doc.id, |d| d.figure_listing())
@@ -2316,11 +2419,8 @@ fn alt_text_command(doc: Doc, args: &Args) -> CommandResult {
                 };
                 let figure = figure.ok_or_else(|| "a listed figure does not exist".to_string())?;
                 let decorative = item.get("decorative").and_then(|v| v.as_bool()).unwrap_or(false);
-                let alt = if decorative {
-                    None
-                } else {
-                    item.get("alt").and_then(|v| v.as_str()).map(|s| s.to_string())
-                };
+                let alt = item.get("alt").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let alt = if decorative { None } else { Some(alt.ok_or(NO_ALT)?) };
                 out.push((figure.obj, alt, decorative));
             }
         } else if let Some(num) = args.opt::<u64>("figure")? {
@@ -2330,7 +2430,8 @@ fn alt_text_command(doc: Doc, args: &Args) -> CommandResult {
                 .find(|f| u64::from(f.obj.num) == num)
                 .ok_or_else(|| format!("There is no figure object {num}"))?;
             let decorative = args.opt::<bool>("decorative")?.unwrap_or(false);
-            let alt = if decorative { None } else { args.opt::<String>("alt")? };
+            let alt = args.opt::<String>("alt")?;
+            let alt = if decorative { None } else { Some(alt.ok_or(NO_ALT)?) };
             out.push((figure.obj, alt, decorative));
         }
         out
@@ -2357,7 +2458,7 @@ fn alt_text_command(doc: Doc, args: &Args) -> CommandResult {
         if *decorative {
             edits.push(Edit::MarkDecorative { figure: object.num });
         } else {
-            edits.push(Edit::SetAltText { figure: object.num, alt: alt.clone() });
+            edits.push(Edit::SetAltText { figure: object.num, alt: alt.clone().filter(|a| !a.is_empty()) });
         }
     }
     let edit = match edits.len() {

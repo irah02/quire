@@ -80,7 +80,11 @@ fn matches(info: &CommandInfo, needle: &str) -> bool {
 /// Every command matching `needle`, grouped by category in the catalogue's order.
 fn filtered_commands(needle: &str) -> Vec<CommandInfo> {
     let needle = needle.trim().to_lowercase();
-    let mut all: Vec<CommandInfo> = command::commands().into_iter().filter(|c| matches(c, &needle)).collect();
+    let mut all: Vec<CommandInfo> = command::commands()
+        .into_iter()
+        // Those for programs that drive Quire have no place here.
+        .filter(|c| (c.in_palette || c.keys.is_some()) && matches(c, &needle))
+        .collect();
     let order = |category: Option<&str>| -> usize {
         crate::home::category_order(category.unwrap_or("Other")).unwrap_or(usize::MAX)
     };
@@ -190,7 +194,7 @@ fn shortcuts_body(ui: Ui) -> impl IntoElement {
 /// The text of Help ▸ About.
 fn about_text() -> String {
     format!(
-        "Quire {}\n\nA native PDF reader and workbench built with Ripplet on the PDF engine crates pdfcraft-engine, pdfcraft-render and friends (engine {}).\n\nLicenses\nQuire: MIT OR Apache-2.0\nRipplet: MIT OR Apache-2.0\nPDF engine crates (pdfcraft-engine, pdfcraft-render and friends): MIT OR Apache-2.0\nInstrument Sans: SIL Open Font License 1.1\n\nThe PDF engine is used under the MIT OR Apache-2.0 licenses; its credits and license texts are in the README and LICENSE files.",
+        "Quire {}\n\nA native PDF reader and workbench built with Ripplet on the PDF engine crates pdfcraft-engine, pdfcraft-render and friends (engine {}).\n\nLicenses\nQuire: MIT OR Apache-2.0\nRipplet: MIT OR Apache-2.0\nPDF engine crates (pdfcraft-engine, pdfcraft-render and friends): MIT OR Apache-2.0\nInstrument Sans: SIL Open Font License 1.1\nNoto fonts, downloaded when needed: SIL Open Font License 1.1\nKokoro and Misaki, the voice of Read Aloud: Apache-2.0\nvoice-g2p: MIT\nocrs, which recognizes text: MIT OR Apache-2.0; its models: CC BY-SA 4.0\n\nThe PDF engine is used under the MIT OR Apache-2.0 licenses; its credits and license texts are in the README and LICENSE files.",
         version(),
         engine_version()
     )
@@ -208,6 +212,13 @@ fn about_json() -> Value {
             {"name": "Quire", "license": "MIT OR Apache-2.0"},
             {"name": "Ripplet", "license": "MIT OR Apache-2.0"},
             {"name": "pdfcraft-engine, pdfcraft-render and friends", "license": "MIT OR Apache-2.0"},
+            {"name": "Instrument Sans", "license": "OFL-1.1"},
+            {"name": "Noto fonts", "license": "OFL-1.1"},
+            {"name": "Kokoro", "license": "Apache-2.0"},
+            {"name": "Misaki", "license": "Apache-2.0"},
+            {"name": "voice-g2p", "license": "MIT"},
+            {"name": "ocrs", "license": "MIT OR Apache-2.0"},
+            {"name": "ocrs models", "license": "CC-BY-SA-4.0"},
         ],
         "credits": "PDF engine crates pdfcraft-engine, pdfcraft-render and friends, used under MIT OR Apache-2.0; Ripplet (MIT OR Apache-2.0).",
     })

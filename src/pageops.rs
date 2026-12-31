@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pdfcraft_engine::{BoxSpec, Edit, LabelStyle, PageBox, Session, TabOrder};
+use pdfcraft_engine::{BoxSpec, Edit, LabelStyle, PageBox, TabOrder};
 use ripplet::command::CommandResult;
 use ripplet::dialogs::OpenDialog;
 use ripplet::prelude::*;
@@ -1536,7 +1536,7 @@ fn read_replace_source(path: &std::path::Path) -> Result<(String, Arc<Vec<u8>>, 
     let name =
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let bytes = Arc::new(bytes);
-    let pages = Session::new().page_count_of(&name, &bytes).map_err(|e| e.to_string())?;
+    let pages = crate::doc::worker_session().page_count_of(&name, &bytes).map_err(|e| e.to_string())?;
     Ok((name, bytes, pages))
 }
 

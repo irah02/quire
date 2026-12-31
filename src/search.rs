@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use pdfcraft_engine::Edit;
 use pdfcraft_engine::find_replace::{Replace, Replacement, Which};
-use pdfcraft_engine::{Edit, Session};
 use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
@@ -215,9 +215,7 @@ fn start_replace(ws: Workspace, doc: Doc, request: ReplaceRequest) -> CommandRes
     jobs::run(
         if all { "Replacing text…" } else { "Replacing match…" },
         move |ctx| {
-            let mut session = Session::new();
-            // Searching a file must not run its scripts.
-            session.set_javascript(false);
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("replace.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -441,6 +439,9 @@ fn flatten(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// How many results the dialog lists.
+const SHOWN: usize = 500;
+
 #[derive(Clone)]
 struct AdvRequest {
     query: String,
@@ -474,6 +475,7 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
         untrack(|| {
             ui.adv_status.set("Searching…".to_string());
             ui.adv_error.set(String::new());
+            ui.adv_results.set(Arc::new(Vec::new()));
             if interactive {
                 ui.adv_query.set(query.clone());
                 ui.adv_folder.set(folder.clone());
@@ -509,9 +511,7 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
                         continue;
                     }
                 };
-                let mut session = Session::new();
-                // Searching a file must not run its scripts.
-                session.set_javascript(false);
+                let mut session = crate::doc::worker_session();
                 let id =
                     match session.open(name.clone(), Some(path.display().to_string()), Arc::new(bytes), None)
                     {
@@ -621,11 +621,26 @@ fn start_advanced_search(ws: Workspace, request: AdvRequest) -> CommandResult {
                 }
             }
             if let Some(ui) = try_ui() {
-                let status = if count == 0 {
-                    format!("No matches in {} file(s)", work.files)
-                } else {
-                    format!("{count} match(es) in {} file(s)", work.files)
+                let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                let mut status = match count {
+                    0 => format!("No matches in {}", files(work.files)),
+                    1 => format!("1 match in {}", files(work.files)),
+                    _ => format!("{count} matches in {}", files(work.files)),
                 };
+                if count >= limit {
+                    status.push_str(". The search stopped there: there may be more");
+                } else if work.files + work.errors.len() >= MAX_SEARCH_FILES {
+                    status.push_str(&format!(". Only the first {MAX_SEARCH_FILES} files were read"));
+                }
+                if count > SHOWN {
+                    status.push_str(&format!(". The first {SHOWN} are shown"));
+                }
+                if !work.errors.is_empty() {
+                    let some = work.errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+                    let more = if work.errors.len() > 3 { "…" } else { "" };
+                    status
+                        .push_str(&format!(". {} couldn't be read: {some}{more}", files(work.errors.len())));
+                }
                 batch(|| {
                     untrack(|| {
                         ui.adv_status.set(status);
@@ -656,6 +671,7 @@ fn open_hit(ws: Workspace, hit: &SearchHit) -> Result<Value, String> {
         let page = hit.page.min(doc.page_count() - 1);
         if let Some(rect) = union_rects(&hit.rects) {
             crate::viewer::reveal(doc, page, rect);
+            crate::a11y::flash(doc, page, rect);
         } else {
             crate::viewer::show_page(doc, page);
             doc.current.set(page);
@@ -782,7 +798,6 @@ pub fn register_commands(ws: Workspace) {
             .param(Param::boolean("recursive", "Search subfolders (default true)").optional())
             .param(Param::integer("limit", "Maximum matches to return (default 2000)").optional())
             .param(Param::json("open", "Open this result: true for the first, or a 0-based match index").optional())
-            .enabled_when(move || ws.doc().is_some() || command::from_automation())
             .run_with(move |args| {
                 let query = args.opt::<String>("query")?.unwrap_or_default();
                 if query.trim().is_empty() {
@@ -930,7 +945,7 @@ fn adv_body(ui: Ui, ws: Workspace) -> impl IntoElement {
             .flex()
             .flex_col()
             .gap_1()
-            .children(results.iter().take(500).enumerate().map(|(i, hit)| {
+            .children(results.iter().take(SHOWN).enumerate().map(|(i, hit)| {
                 let hit_click = hit.clone();
                 let label = format!(
                     "{} · page {}{}",
@@ -947,6 +962,9 @@ fn adv_body(ui: Ui, ws: Workspace) -> impl IntoElement {
                     .debug_selector(move || format!("adv-hit-{i}"))
                     .focusable()
                     .tab_stop(true)
+                    .role(ripplet::gpui::Role::ListItem)
+                    .aria_label(format!("{label}: {} {} {}", hit.before, hit.text, hit.after))
+                    .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                     .cursor_pointer()
                     .px_2()
                     .py_1()

@@ -823,7 +823,7 @@ pub fn add_area(doc: Doc, page: usize, rect: [f32; 4]) -> Result<Value, String> 
     let path = file_of(doc)?;
     let folder = pictures().ok_or("There is no folder to keep pictures in")?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;
-    let (png, ..) = crate::snapshot::render_area_png(doc, page, rect, Some(FIGURE_SCALE))?;
+    let (png, ..) = crate::snapshot::render_area_png(doc, page, rect, Some(FIGURE_SCALE), 0)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let picture = format!("{}-{}.png", now.as_nanos(), std::process::id());
     crate::doc::write_atomically(&folder.join(&picture), &png)?;

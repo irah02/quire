@@ -338,10 +338,14 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                     draw_w = draw_h / aspect;
                 }
                 let selector = format!("thumb-{i}");
+                let spoken = format!("Page {label}");
                 let label_color = if is_current { t.text } else { t.muted };
                 div()
                     .id(("thumb-row", i))
                     .debug_selector(move || selector.clone())
+                    .role(ripplet::gpui::Role::ListItem)
+                    .aria_label(spoken)
+                    .aria_selected(is_current)
                     .w_full()
                     .px_1()
                     .pt(px(8.))
@@ -416,7 +420,35 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
                             .child(label),
                     )
             });
-            panel_frame(THUMBNAILS, None, div().size_full().child(list.size_full()))
+            let pages = div()
+                .id("thumbnails-list")
+                .debug_selector(|| "thumbnails-list".into())
+                .role(ripplet::gpui::Role::List)
+                .aria_label("Pages")
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
+                .on_key_down(move |e: &ripplet::gpui::KeyDownEvent, window, cx| {
+                    if e.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let (now, last) = (doc.current.get_untracked(), count - 1);
+                    let to = match e.keystroke.key.as_str() {
+                        "up" | "left" => now.saturating_sub(1),
+                        "down" | "right" => (now + 1).min(last),
+                        "home" => 0,
+                        "end" => last,
+                        _ => return,
+                    };
+                    doc.selected.set(BTreeSet::from([to]));
+                    doc.select_anchor.set(Some(to));
+                    viewer::show_page(doc, to);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .size_full()
+                .child(list.size_full());
+            panel_frame(THUMBNAILS, None, pages)
         }
     })
     .key(("thumbnails", doc.id.0 as usize))

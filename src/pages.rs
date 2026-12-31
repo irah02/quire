@@ -139,6 +139,13 @@ pub fn tick() -> u64 {
     TICK.with(|t| t.get()).map_or(0, |s| s.get())
 }
 
+/// Has the views that paint pages draw again.
+pub fn redraw() {
+    if let Some(tick) = TICK.with(|t| t.get()).filter(|t| t.is_alive()) {
+        tick.update(|n| *n += 1);
+    }
+}
+
 /// The width in device pixels to render a `width_pt` × `height_pt` page at,
 /// for `wanted` pixels on screen: `wanted`, unless that would put the image
 /// over [`MAX_PIXELS`].
@@ -418,7 +425,7 @@ fn request(key: &Key) -> RenderRequest {
 
 /// Rotates RGBA8 pixels clockwise by a quarter-turn multiple, returning the
 /// new dimensions and buffer.
-fn rotate_rgba(bytes: &[u8], width: u32, height: u32, rotation: u16) -> (u32, u32, Vec<u8>) {
+pub(crate) fn rotate_rgba(bytes: &[u8], width: u32, height: u32, rotation: u16) -> (u32, u32, Vec<u8>) {
     let (w, h) = (width as usize, height as usize);
     let Some(len) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else { return (0, 0, Vec::new()) };
     if bytes.len() != len {
@@ -617,11 +624,27 @@ pub fn paint_page_rotated(
             let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
         } else {
             BLANK.set(BLANK.get() + 1);
+            if CACHE.with(|c| c.borrow().failed.contains(&whole)) {
+                paint_failed(window, rect);
+            }
         }
     }
     // A hairline edge, drawn over the image so light pages stand out.
     window.paint_quad(outline(rect, edge, BorderStyle::Solid).border_widths(px(1. / device)));
     rect
+}
+
+/// A cross over a page that can't be drawn: left white, it looks empty.
+fn paint_failed(window: &mut Window, rect: Bounds<Pixels>) {
+    let red = Hsla { h: 0., s: 0.6, l: 0.55, a: 0.5 };
+    let mut path = ripplet::gpui::PathBuilder::stroke(px(1.5));
+    path.move_to(rect.origin);
+    path.line_to(rect.bottom_right());
+    path.move_to(rect.top_right());
+    path.line_to(rect.bottom_left());
+    if let Ok(path) = path.build() {
+        window.paint_path(path, red);
+    }
 }
 
 /// Requests and paints the visible tiles of a deep-zoom page: only the part

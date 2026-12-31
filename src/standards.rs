@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use pdfcraft_engine::pdfa::{Issue, Level};
-use pdfcraft_engine::{Edit, Session, Standard};
+use pdfcraft_engine::{Edit, Standard};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -185,7 +185,7 @@ fn start_verify(ws: Workspace, doc: Doc, level: Level, converted: bool) -> Comma
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

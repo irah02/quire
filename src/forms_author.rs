@@ -15,8 +15,7 @@ use std::sync::{Arc, Mutex};
 use pdfcraft_engine::field_table::{self, FieldTable, TableColumn};
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, Validate, format_value};
 use pdfcraft_engine::{
-    CheckStyle, DataFormat, DocId, Edit, FieldLookPatch, FieldProps, NewField, Session, TabOrder,
-    field_flags as ff,
+    CheckStyle, DataFormat, DocId, Edit, FieldLookPatch, FieldProps, NewField, TabOrder, field_flags as ff,
 };
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
@@ -2760,7 +2759,7 @@ fn start_detect(ws: Workspace, doc: Doc, pages: Vec<usize>) -> CommandResult {
     jobs::run(
         "Detecting form fields…",
         move |ctx| {
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -2900,7 +2899,7 @@ fn start_export_data(
     jobs::run(
         "Exporting form data…",
         move |ctx| {
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

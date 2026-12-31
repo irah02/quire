@@ -273,7 +273,7 @@ fn ensure_snaps(doc: Doc, page: usize) -> bool {
                 return Err("the document is no longer open".to_string());
             };
             pdfcraft_engine::guard(move || {
-                let mut session = pdfcraft_engine::Session::new();
+                let mut session = crate::doc::worker_session();
                 let id = session
                     .open("measure-snap.pdf".to_string(), None, bytes, password.as_deref())
                     .map_err(|e| format!("Couldn't read the document for snapping: {e}"))?;
@@ -1188,7 +1188,7 @@ fn info_command(ws: Workspace, args: &Args) -> CommandResult {
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -1299,7 +1299,7 @@ fn snap_command(ws: Workspace, args: &Args) -> CommandResult {
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -1389,7 +1389,7 @@ fn start_export(ws: Workspace, doc: Doc, out: PathBuf) -> CommandResult {
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

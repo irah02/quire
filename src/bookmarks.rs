@@ -275,7 +275,7 @@ fn start_styles(_ws: Workspace, doc: Doc, levels_arg: Option<Vec<Value>>) -> Com
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("styles.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -391,8 +391,9 @@ fn confirm_styles(ui: Ui) {
     let mut levels = Vec::new();
     for level in ui.levels {
         let picked = level.get_untracked();
+        // A level left empty, as where a style is only in some chapters.
         if picked == 0 {
-            break;
+            continue;
         }
         if let Some(style) = styles.get(picked - 1) {
             levels.push(style.engine());

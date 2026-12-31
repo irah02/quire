@@ -2189,7 +2189,7 @@ fn command_summarize(ws: Workspace, args: &Args) -> CommandResult {
                 return Err(jobs::CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("comments.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -2237,7 +2237,7 @@ fn start_comment_export(
                 return Err(jobs::CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("comments.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;

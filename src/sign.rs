@@ -13,11 +13,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use pdfcraft_engine::DocId;
 use pdfcraft_engine::sign::{
     self as digital, Appearance, AppearanceLabels, Certificate, Modification, SignOptions, SignatureInfo,
     Status as SigStatus,
 };
-use pdfcraft_engine::{DocId, Session};
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{Bounds, Hsla, Pixels, Window, fill, point, px, size};
@@ -988,9 +988,8 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 appearance_labels: AppearanceLabels::default(),
                 graphic: None,
             };
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             // Its scripts have run where it is open.
-            session.set_javascript(false);
             // With the password that lifts its restrictions, if one was given
             // and still is the one: signing may be among them.
             let as_owner = owner_password

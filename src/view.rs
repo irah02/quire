@@ -274,7 +274,7 @@ thread_local! {
 
 /// Creates the persisted view state and records the window for full screen.
 /// Call once in the app's root component setup.
-pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
+pub fn init(window: &mut Window, cx: &mut ripplet::gpui::App) {
     let mode = persisted_with(
         "view_mode",
         ViewMode::Continuous,
@@ -307,6 +307,26 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
             system_light.set(matches!(window.appearance(), Light | VibrantLight));
         })
         .detach();
+    let watcher = cx.new(|cx| {
+        // The window manager can leave full screen too.
+        cx.observe_window_bounds(window, |_: &mut (), window, _| {
+            if let Some(state) = STATE.with(|s| *s.borrow())
+                && state.full_screen.is_alive()
+                && state.full_screen.get_untracked() != window.is_fullscreen()
+            {
+                state.full_screen.set(window.is_fullscreen());
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |_: &mut (), window, _| {
+            // The key's release goes to another window.
+            if !window.is_window_active() {
+                crate::viewer::let_go_of_space();
+            }
+        })
+        .detach();
+    });
+    on_cleanup(move || drop(watcher));
     let page_gaps = persisted("view_page_gaps", true);
     let rulers = persisted("view_rulers", false);
     let mode_now = theme_mode.get_untracked();
@@ -808,7 +828,7 @@ fn preferences_body() -> impl IntoElement {
                 .child("Page view"),
         )
         .child(checkbox("prefs-page-gaps", s.page_gaps, "Show gaps between pages"))
-        .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges"))
+        .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges, in points"))
         .child(checkbox("prefs-highlight-fields", s.highlight_fields, "Highlight form fields"))
         .child(checkbox("prefs-read-mode", s.read_mode, "Read mode"))
         .child(

@@ -142,7 +142,9 @@ pub fn draft_finish_snapshot(doc: Doc) -> Result<Option<Value>, String> {
         view::set_tool(Tool::Select);
         return crate::board::add_area(doc, page, rect).map(Some);
     }
-    let value = copy_area(doc, page, rect, None, None)?;
+    // As it is seen: a page turned in the view is turned in the picture.
+    let turned = viewer::layout(doc).map_or(0, |l| l.rotation);
+    let value = copy_area(doc, page, rect, None, None, turned)?;
     toast::success(format!(
         "Copied a {} × {} image to the clipboard",
         value.get("width").and_then(Value::as_u64).unwrap_or(0),
@@ -226,6 +228,7 @@ pub fn render_area_png(
     page: usize,
     rect: [f32; 4],
     scale_override: Option<f32>,
+    turned: u16,
 ) -> Result<(Vec<u8>, u32, u32, f32), String> {
     let pages = doc.pages.get_untracked();
     let info = pages.get(page).ok_or_else(|| "The page no longer exists".to_string())?;
@@ -267,8 +270,12 @@ pub fn render_area_png(
     if let Some(error) = out.error {
         return Err(error);
     }
-    let png = pdfcraft_engine::export::encode_png(out.width, out.height, &out.rgba)?;
-    Ok((png, out.width, out.height, scale))
+    let (width, height, rgba) = match turned % 360 {
+        0 => (out.width, out.height, out.rgba.to_vec()),
+        turned => crate::pages::rotate_rgba(&out.rgba, out.width, out.height, turned),
+    };
+    let png = pdfcraft_engine::export::encode_png(width, height, &rgba)?;
+    Ok((png, width, height, scale))
 }
 
 /// Renders `rect` of `page` and copies it to the clipboard; optionally writes
@@ -279,9 +286,10 @@ pub fn copy_area(
     rect: [f32; 4],
     scale: Option<f32>,
     path: Option<&std::path::Path>,
+    turned: u16,
 ) -> Result<Value, String> {
     crate::export::ensure_copying(doc)?;
-    let (png, width, height, scale) = render_area_png(doc, page, rect, scale)?;
+    let (png, width, height, scale) = render_area_png(doc, page, rect, scale, turned)?;
     let png_len = png.len();
     view::write_image_to_clipboard(png.clone());
     let mut value = json!({
@@ -362,7 +370,7 @@ pub fn register_commands(ws: Workspace) {
                     None => args.opt::<f64>("dpi")?.map(|dpi| (dpi / 72.0) as f32),
                 };
                 let path = args.opt::<String>("path")?.map(std::path::PathBuf::from);
-                let value = copy_area(doc, page, rect, scale, path.as_deref())?;
+                let value = copy_area(doc, page, rect, scale, path.as_deref(), 0)?;
                 Ok(value)
             }),
     );

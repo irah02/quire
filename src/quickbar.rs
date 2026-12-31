@@ -95,11 +95,43 @@ fn text_anchor(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> Option<(f32, f3
     let info = pages.get(start.page)?;
     let text = crate::text::cached_page(doc, start.page)?;
     let range = selection.range_on(start.page, text.glyphs.len())?;
-    let first = *text.line_rects(range).first()?;
+    let lines = text.line_rects(range);
+    let first = *lines.first()?;
+    // Scrolled away, it takes the bar along.
+    let last = match end.page == start.page {
+        true => *lines.last()?,
+        false => {
+            let info = pages.get(end.page)?;
+            [0., 0., info.width, info.height]
+        }
+    };
+    if !in_sight(layout, scroll, start.page, first, end.page, last, &pages) {
+        return None;
+    }
     let r = viewer::rotate_rect(first, info.width, info.height, layout.rotation);
     let page = layout.rects.get(start.page)?;
     let zoom = layout.zoom;
     Some((page[0] + r[0] * zoom - scroll.0, page[1] + r[1] * zoom - scroll.1))
+}
+
+/// Whether anything between the top of `first` and the bottom of `last`, in
+/// points of their pages, is in the view.
+fn in_sight(
+    layout: &Layout,
+    scroll: (f32, f32),
+    first_page: usize,
+    first: [f32; 4],
+    last_page: usize,
+    last: [f32; 4],
+    pages: &[crate::doc::PageInfo],
+) -> bool {
+    let place = |page: usize, rect: [f32; 4]| {
+        let (info, on) = (pages.get(page)?, layout.rects.get(page)?);
+        let r = viewer::rotate_rect(rect, info.width, info.height, layout.rotation);
+        Some((on[1] + r[1] * layout.zoom - scroll.1, on[1] + r[3] * layout.zoom - scroll.1))
+    };
+    let (Some(a), Some(b)) = (place(first_page, first), place(last_page, last)) else { return false };
+    a.1.max(b.1) > 0. && a.0.min(b.0) < layout.viewport.1
 }
 
 /// The selected comment and where its top-left is on screen.
@@ -110,6 +142,9 @@ fn annot_anchor(doc: Doc, layout: &Layout, scroll: (f32, f32)) -> Option<((usize
     let pages = doc.pages.get();
     let info = pages.get(key.0)?;
     let rect = annot::annotation_view_rect(a, info);
+    if !in_sight(layout, scroll, key.0, rect, key.0, rect, &pages) {
+        return None;
+    }
     let r = viewer::rotate_rect(rect, info.width, info.height, layout.rotation);
     let page = layout.rects.get(key.0)?;
     let zoom = layout.zoom;
@@ -138,8 +173,12 @@ fn divider() -> Div {
     div().w(px(1.)).h(px(18.)).mx_0p5().bg(use_theme().border)
 }
 
-fn action(id: &'static str, ic: Icon, tip: &'static str, cmd: &'static str) -> impl IntoElement {
-    icon_button(id, ic, tip, false).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
+fn with_keys(name: &str, keys: &str) -> String {
+    format!("{name} ({})", command::format_keys(keys))
+}
+
+fn action(id: &'static str, ic: Icon, tip: &str, cmd: &'static str) -> impl IntoElement + use<> {
+    icon_button(id, ic, tip.to_string(), false).on_click(move |_, _, _| command::trigger(cmd, Args::new()))
 }
 
 fn text_bar() -> Div {
@@ -148,19 +187,19 @@ fn text_bar() -> Div {
             .child(action(
                 "quick-highlight",
                 Icon::Highlighter,
-                "Highlight (Ctrl+Alt+H)",
+                &with_keys("Highlight", "mod-alt-h"),
                 "selection.highlight",
             ))
             .child(action(
                 "quick-underline",
                 Icon::Underline,
-                "Underline (Ctrl+Alt+U)",
+                &with_keys("Underline", "mod-alt-u"),
                 "selection.underline",
             ))
             .child(action(
                 "quick-strikeout",
                 Icon::Strikethrough,
-                "Strike out (Ctrl+Alt+S)",
+                &with_keys("Strike out", "mod-alt-s"),
                 "selection.strikeout",
             ))
             .child(action("quick-squiggly", Icon::LineSquiggle, "Squiggly underline", "selection.squiggly"))
@@ -168,7 +207,7 @@ fn text_bar() -> Div {
             .child(action(
                 "quick-comment",
                 Icon::MessageSquare,
-                "Highlight and comment (Ctrl+Alt+M)",
+                &with_keys("Highlight and comment", "mod-alt-m"),
                 "selection.comment",
             ))
             .child(action("quick-copy", Icon::Copy, "Copy", "edit.copy"))
@@ -195,6 +234,11 @@ fn annot_bar(doc: Doc, key: (usize, usize)) -> Div {
                 .border_1()
                 .border_color(t.border)
                 .hover(|s| s.border_2())
+                .role(ripplet::gpui::Role::Button)
+                .aria_label(name)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                 .tooltip(tooltip(name))
                 .on_click(move |_, _, _| {
                     let edit = Edit::StyleAnnotation {

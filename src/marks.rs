@@ -1692,7 +1692,7 @@ fn start_bates_files_with_targets(
     jobs::run(
         "Numbering files…",
         move |ctx| {
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let mut ids = Vec::with_capacity(count);
             let mut page_counts = Vec::with_capacity(count);
             let mut read_total = 0u64;

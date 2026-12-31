@@ -503,7 +503,7 @@ pub fn start_blank(ws: Workspace, width: f64, height: f64, pages: usize) -> Comm
         "Creating a blank PDF…",
         move |ctx| {
             ctx.progress(0.1);
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let bytes = session.create_blank(width, height, pages).map_err(|e| e.to_string())?;
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
@@ -541,7 +541,7 @@ pub fn start_create_images(ws: Workspace, paths: Vec<PathBuf>, resolution: Image
                 images.push((name, bytes));
                 ctx.progress(0.15 * (i + 1) as f32 / count as f32);
             }
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let bytes =
                 session.create_from_images_with_resolution(&images, resolution).map_err(|e| e.to_string())?;
             if ctx.cancelled() {
@@ -582,7 +582,7 @@ const MAX_TEXT_PAGES: usize = 5_000;
 /// Cyrillic; for the rest there are the fonts fetched on demand. The error for
 /// a character without one names it.
 fn text_to_pdf(title: &str, text: &str) -> Result<Arc<Vec<u8>>, String> {
-    let mut session = Session::new();
+    let mut session = crate::doc::worker_session();
     let refused = match session.create_from_text(title, text) {
         Ok(bytes) => return Ok(bytes),
         Err(e) => e.to_string(),
@@ -685,7 +685,7 @@ fn start_clipboard_image(ws: Workspace, bytes: Vec<u8>) -> CommandResult {
         "Creating a PDF from the clipboard image…",
         move |ctx| {
             ctx.progress(0.1);
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let images = vec![("Clipboard.png".to_string(), bytes)];
             let pdf = session
                 .create_from_images_with_resolution(&images, ImageResolution::Embedded)
@@ -747,7 +747,7 @@ pub fn start_create_multiple(ws: Workspace, paths: Vec<PathBuf>) -> CommandResul
     jobs::run(
         "Creating a PDF from multiple files…",
         move |ctx| {
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let mut refused: Vec<String> = Vec::new();
             let mut converted = 0usize;
             let mut index = 0usize;
@@ -826,7 +826,7 @@ pub fn start_create_separate(ws: Workspace, paths: Vec<PathBuf>, dir: PathBuf) -
         "Creating separate PDFs…",
         move |ctx| {
             std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let mut used: HashSet<String> = HashSet::new();
             let mut made: Vec<Value> = Vec::new();
             let mut refused: Vec<String> = Vec::new();
@@ -913,7 +913,7 @@ fn start_create_from_file(ws: Workspace, path: PathBuf) -> CommandResult {
             ctx.progress(0.05);
             let name = file_name(&path);
             let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {display}: {e}"))?;
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let (kind, pdf) = to_pdf(&session, &name, &Arc::new(bytes))?;
             if kind == SourceKind::Pdf {
                 return Err("This file is already a PDF; open it with File > Open".to_string());

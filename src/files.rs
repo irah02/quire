@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::view::use_theme;
-use pdfcraft_engine::{Session, SplitBy};
+use pdfcraft_engine::SplitBy;
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -355,7 +355,7 @@ pub fn combine(ws: Workspace, paths: &[PathBuf]) -> Result<Value, String> {
                 sources.push((name, Arc::new(bytes)));
                 ctx.progress(0.3 * (i + 1) as f32 / count as f32);
             }
-            let bytes = Session::new().combine(&sources).map_err(|e| e.to_string())?;
+            let bytes = crate::doc::worker_session().combine(&sources).map_err(|e| e.to_string())?;
             let files = if count == 1 { "file" } else { "files" };
             let message = format!("Combined {count} {files} into Combined.pdf");
             Ok(Outcome::open("Combined.pdf", bytes, false, message, json!({})))

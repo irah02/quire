@@ -20,7 +20,7 @@ use pdfcraft_engine::ocr::{
     PlacedWord, band_for, is_suspect, validate_ocr_words,
 };
 use pdfcraft_engine::scan_clean::{ScanCleanSettings, SkippedImage};
-use pdfcraft_engine::{DocId, Edit, EditError, Session};
+use pdfcraft_engine::{DocId, Edit, EditError};
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::gpui::{Bounds, Hsla, PathBuilder, Pixels, Window, fill, point, px, size};
@@ -588,7 +588,7 @@ fn run_recognition(ctx: &jobs::JobCtx, input: RecognitionInput) -> Result<OcrWor
     if ctx.cancelled() {
         return Err(CANCELLED.to_string());
     }
-    let mut session = Session::new();
+    let mut session = crate::doc::worker_session();
     let id = session
         .open(input.name.clone(), None, input.bytes.clone(), input.password.as_deref())
         .map_err(|e| format!("Couldn't read {}: {e}", input.name))?;
@@ -1497,7 +1497,7 @@ fn start_camera_job(
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.05);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read {name}: {e}"))?;
@@ -1594,7 +1594,7 @@ fn start_camera_job(
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
             }
-            let replacement = Session::new();
+            let replacement = crate::doc::worker_session();
             let pdf = replacement
                 .create_from_images_with_resolution(
                     &[(img_name, encoded)],
@@ -1915,7 +1915,7 @@ fn detect_camera_command(ws: Workspace, args: &Args) -> CommandResult {
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read {name}: {e}"))?;
@@ -2307,7 +2307,7 @@ fn start_editable_pages(ws: Workspace, doc: Doc, pages: Vec<OcrPage>, out: PathB
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name.clone(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read {name}: {e}"))?;
@@ -3607,7 +3607,7 @@ mod tests {
     #[test]
     fn verify_preview_renders_word_boxes() {
         let bytes = Arc::new(std::fs::read("samples/scan-sample.pdf").expect("sample exists"));
-        let mut session = Session::new();
+        let mut session = crate::doc::worker_session();
         let id = session.open("scan.pdf".to_string(), None, bytes.clone(), None).expect("sample opens");
         let render_info = session.get(id).expect("doc").info.pages[0].clone();
         let info = PageInfo {

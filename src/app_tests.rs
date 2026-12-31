@@ -509,7 +509,7 @@ fn nothing_is_copied_from_a_document_that_forbids_it(cx: &mut TestAppContext) {
     let doc = q.open("restricted.pdf");
     let refused = [
         q.cx.update(|_, _| crate::selection::copy(doc)),
-        q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None)),
+        q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None, 0)),
         q.cx.update(|_, _| crate::board::add_area(doc, 0, [10., 10., 90., 90.])),
         q.try_run("comment.export", json!({ "path": q.dir.join("out.xfdf") })),
         q.try_run("text.get", json!({ "all": true })),
@@ -3514,4 +3514,161 @@ fn a_page_edit_keeps_the_paragraph_being_typed(cx: &mut TestAppContext) {
     q.run("pages.insert-blank", json!({}));
     settle(q.cx);
     assert!(all_text(doc).contains("KEPT"), "applied, not dropped");
+}
+
+/// Turns the wheel over the page view: a notch down is negative.
+fn wheel(q: &mut Quire, notches: f32) {
+    let position = q.cx.debug_bounds("page-view").unwrap().center();
+    let delta = gpui::ScrollDelta::Lines(gpui::point(0., notches * 3.));
+    q.cx.simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+    settle(q.cx);
+}
+
+#[gpui::test]
+fn the_wheel_turns_whole_pages_shown_one_at_a_time(cx: &mut TestAppContext) {
+    let mut q = start(cx, "one-page");
+    let doc = q.open("field-guide.pdf");
+    q.run("view.single-page", json!({}));
+    q.run("view.fit-page", json!({}));
+    settle(q.cx);
+    let whole = |doc: Doc| {
+        let l = crate::viewer::layout(doc).unwrap();
+        let page = doc.current.get_untracked();
+        (l.scroll_to(page) - doc.scroll.get_untracked().1).abs() < 1.
+    };
+    for page in [1, 2, 3] {
+        wheel(&mut q, -1.);
+        assert_eq!(doc.current.get_untracked(), page);
+        assert!(whole(doc), "not half of two pages");
+    }
+    wheel(&mut q, 1.);
+    assert_eq!(doc.current.get_untracked(), 2);
+    // Larger than the view: through the page first.
+    q.run("view.zoom", json!({ "percent": 200 }));
+    q.run("go.page", json!({ "page": 2 }));
+    settle(q.cx);
+    let top = doc.scroll.get_untracked().1;
+    wheel(&mut q, -1.);
+    assert_eq!(doc.current.get_untracked(), 1);
+    assert!(doc.scroll.get_untracked().1 > top);
+    for _ in 0..5 {
+        press(q.cx, "pagedown");
+    }
+    assert!(doc.current.get_untracked() > 1, "Page Down comes to the next page");
+}
+
+#[gpui::test]
+fn selecting_goes_on_by_words_and_past_the_edge(cx: &mut TestAppContext) {
+    let mut q = start(cx, "select-far");
+    let doc = q.open("field-guide.pdf");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    settle(q.cx);
+    let text = crate::text::cached_page(doc, 0).expect("read before anything is pressed");
+    // Two words of one line.
+    let (first, last) = (0..text.glyphs.len())
+        .find_map(|g| {
+            let word = text.word_at(g)?;
+            let line = text.line_at(g)?;
+            (line.1 > word.1 + 6 && word.1 > word.0 + 2).then_some((word, line))
+        })
+        .map(|(word, line)| (word, text.word_at(line.1).unwrap()))
+        .unwrap();
+    let middle = |glyph: usize| {
+        let r = text.line_rects(glyph..glyph + 1)[0];
+        ((r[0] + r[2]) / 2., (r[1] + r[3]) / 2.)
+    };
+    let (a, b) = (middle(first.0 + 1), middle(last.0));
+    let from = on_page(&mut q, doc, 0, a.0, a.1);
+    let to = on_page(&mut q, doc, 0, b.0, b.1);
+    click_at(&mut q, from, 1);
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    let down = |position, click_count| gpui::MouseDownEvent {
+        position,
+        modifiers,
+        button,
+        click_count,
+        first_mouse: false,
+    };
+    q.cx.simulate_event(down(from, 2));
+    q.cx.simulate_mouse_move(to, button, modifiers);
+    settle(q.cx);
+    let selection = doc.selection.get_untracked().unwrap().ordered();
+    assert_eq!((selection.0.glyph, selection.1.glyph), (first.0, last.1), "whole words at both ends");
+    // Below the view, it scrolls and selects on, for as long as it is held.
+    let view = q.cx.debug_bounds("page-view").unwrap();
+    let below = gpui::point(from.x, view.bottom() + px(60.));
+    q.cx.simulate_mouse_move(below, button, modifiers);
+    for _ in 0..80 {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(17));
+        settle(q.cx);
+    }
+    let far = doc.scroll.get_untracked().1;
+    assert!(far > 500., "{far}");
+    assert!(doc.selection.get_untracked().unwrap().ordered().1.page > 0);
+    q.cx.simulate_mouse_up(below, button, modifiers);
+    for _ in 0..5 {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(17));
+        settle(q.cx);
+    }
+    assert!((doc.scroll.get_untracked().1 - far).abs() < 20., "released, it stays");
+}
+
+#[gpui::test]
+fn a_snapshot_is_turned_like_the_view(cx: &mut TestAppContext) {
+    let mut q = start(cx, "turned-snapshot");
+    let doc = q.open("field-guide.pdf");
+    let size = |turned| {
+        let (_, w, h, _) =
+            crate::snapshot::render_area_png(doc, 0, [0., 0., 100., 40.], Some(1.), turned).unwrap();
+        (w, h)
+    };
+    assert_eq!((size(0), size(90), size(180)), ((100, 40), (40, 100), (100, 40)));
+    click(q.cx, "thumbnails-list");
+    press(q.cx, "end");
+    assert_eq!(doc.current.get_untracked() + 1, doc.page_count());
+    press(q.cx, "up home down");
+    assert_eq!(doc.current.get_untracked(), 1);
+}
+
+#[gpui::test]
+fn searching_again_after_an_edit_or_in_another_tab_keeps_the_place(cx: &mut TestAppContext) {
+    let mut q = start(cx, "find-place");
+    let doc = q.open("field-guide.pdf");
+    let wait = |q: &mut Quire| {
+        for _ in 0..4 {
+            q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            settle(q.cx);
+        }
+    };
+    press(q.cx, "ctrl-f");
+    q.cx.simulate_input("the");
+    wait(&mut q);
+    let at = || crate::find::current_matches(doc);
+    assert!(at().len() > 5, "{}", at().len());
+    for _ in 0..5 {
+        press(q.cx, "f3");
+    }
+    let place = doc.scroll.get_untracked();
+    let last = crate::find::current_index();
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [300, 300], "text": "x" }));
+    wait(&mut q);
+    assert_eq!(doc.scroll.get_untracked(), place, "an edit doesn't move the view");
+    assert_eq!(crate::find::current_index(), last, "nor the match");
+    assert_eq!(last, 5);
+    // Closed, the next match opens the search again.
+    press(q.cx, "escape");
+    assert!(!crate::find::is_open());
+    press(q.cx, "f3");
+    wait(&mut q);
+    assert!(crate::find::is_open() && !at().is_empty());
+}
+
+#[gpui::test]
+fn commands_from_programs_say_what_is_missing(cx: &mut TestAppContext) {
+    let mut q = start(cx, "missing");
+    q.open("field-guide.pdf");
+    for id in ["file.save-as", "file.combine", "pages.insert-from-file"] {
+        assert!(q.try_run(id, json!({})).unwrap_err().contains("missing argument"), "{id}");
+    }
+    assert!(q.try_run("a11y.alt_text", json!({ "figure": 1 })).is_err());
 }

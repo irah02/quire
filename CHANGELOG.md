@@ -66,6 +66,8 @@ seconds after launch, down from 0.38.
   reported as failed when the document changed meanwhile.
 - Clicking a research board's name opens the menu to change, add, rename and delete boards. It did nothing.
 - `optimize.advanced` with `image_downsample` false leaves grey pictures alone too.
+- Read Aloud says 1,000th, 3.50 and very long numbers as they are written, and 9:00 before a word like "among".
+- Fetching the voice later no longer starts reading something that was given up before.
 - Long messages wrap instead of running out of the window.
 - Files opened for comparing, checking or converting never run their scripts.
 - Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click

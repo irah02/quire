@@ -423,8 +423,8 @@ fn spoken<'a>(words: &[&'a str], i: usize) -> Cow<'a, str> {
     {
         let time = first < 25 && second < 60 && b.len() == 2;
         let half = words.get(i + 1).is_some_and(|n| {
-            let n = n.to_lowercase();
-            n.starts_with("a.m") || n.starts_with("p.m") || n.starts_with("am") || n.starts_with("pm")
+            let n = n.to_lowercase().replace('.', "");
+            matches!(n.trim_end_matches(|c: char| !c.is_alphanumeric()), "am" | "pm")
         });
         return within(&match second {
             _ if !time => format!("{first} to {second}"),
@@ -542,6 +542,19 @@ mod tests {
         assert_eq!(said(&s, "What A Ripple Is")[1], "ɐ");
         assert_eq!(said(&s, "Vitamin A helps")[1], "ˈA");
         assert_eq!(said(&s, "Plan A.")[1], "ˈA.");
+    }
+
+    #[test]
+    fn numbers_are_read_as_written() {
+        let Some(s) = speller() else { return };
+        let same = |a: &str, b: &str| assert_eq!(said(&s, a).join(" "), said(&s, b).join(" "), "{a} as {b}");
+        same("the 1,000th time", "the 1000th time");
+        let price = said(&s, "about 3.50 of").join(" ");
+        assert!(price.contains("fˈIv zˈɪɹO"), "{price}");
+        same("at 9:00 among friends", "at 9 o'clock among friends");
+        assert_ne!(said(&s, "at 9:00 am, or"), said(&s, "at 9 o'clock am, or"));
+        let long = said(&s, "code 99999999999999999999 is").join(" ");
+        assert_eq!(long.matches("nˈIn").count(), 20, "{long}");
     }
 
     #[test]

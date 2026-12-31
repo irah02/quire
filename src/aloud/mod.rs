@@ -810,6 +810,8 @@ pub fn register_commands(ws: Workspace) {
                 toast::info("The voice is already here");
                 return Ok(json!({ "downloaded": 0 }));
             }
+            // Only the offer goes on to read what was asked for before it.
+            WANTED.with(|w| w.borrow_mut().take());
             download()
         }),
     );

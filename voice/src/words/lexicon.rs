@@ -637,9 +637,11 @@ impl Lexicon {
                 if !prefix.is_empty() {
                     // For ordinals (st, nd, rd, th), only match if prefix is all digits
                     if ORDINALS.contains(s) {
-                        if is_digit_str(prefix) {
+                        // Also in groups of thousands, or below zero.
+                        let digits = prefix.replace(',', "");
+                        if is_digit_str(digits.strip_prefix('-').unwrap_or(&digits)) {
                             suffix = Some(s);
-                            word_str = prefix.to_string();
+                            word_str = digits;
                         }
                     } else {
                         suffix = Some(s);
@@ -805,8 +807,7 @@ impl Lexicon {
         } else {
             // General case
             let converted = if is_digit_str(&word_str) {
-                let n: i64 = word_str.parse().unwrap_or(0);
-                int_to_words(n)
+                decimal_to_words(&word_str)
             } else if !word_str.contains('.') {
                 let cleaned = word_str.replace(',', "");
                 let n: i64 = cleaned.parse().unwrap_or(0);
@@ -826,8 +827,7 @@ impl Lexicon {
                 } else {
                     // Parse as float -> num2words equivalent
                     // Use our own decimal handling
-                    let f: f64 = cleaned.parse().unwrap_or(0.0);
-                    float_to_words(f)
+                    decimal_to_words(&cleaned)
                 }
             };
             extend_num(&mut result, &converted, true, true, num_flags, self);
@@ -1007,25 +1007,21 @@ fn is_vs(word: &str) -> bool {
     w == "vs" || w == "vs."
 }
 
-/// Simple float-to-words for numbers like 3.14 -> "three point one four".
-fn float_to_words(f: f64) -> String {
-    let s = format!("{}", f);
-    if let Some(dot_pos) = s.find('.') {
-        let integer_part = &s[..dot_pos];
-        let decimal_part = &s[dot_pos + 1..];
-        let int_n: i64 = integer_part.parse().unwrap_or(0);
-        let int_words = int_to_words(int_n);
-        let decimal_words: Vec<String> = decimal_part
-            .chars()
-            .map(|c| {
-                let n = c.to_digit(10).unwrap_or(0) as i64;
-                int_to_words(n)
-            })
-            .collect();
-        format!("{} point {}", int_words, decimal_words.join(" "))
-    } else {
-        int_to_words(f as i64)
-    }
+/// A number as it is written: "3.50" is "three point five zero". One too long for a value is read
+/// digit by digit.
+fn decimal_to_words(number: &str) -> String {
+    let digits = |s: &str| {
+        let words: Vec<String> =
+            s.chars().filter_map(|c| c.to_digit(10)).map(|n| int_to_words(n.into())).collect();
+        words.join(" ")
+    };
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    let whole = match whole.parse::<i64>() {
+        Ok(n) => int_to_words(n),
+        Err(_) if whole.is_empty() => int_to_words(0),
+        Err(_) => digits(whole),
+    };
+    if part.is_empty() { whole } else { format!("{whole} point {}", digits(part)) }
 }
 
 // ---------------------------------------------------------------------------

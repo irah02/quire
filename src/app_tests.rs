@@ -490,7 +490,7 @@ fn redacting_finds_text_in_hidden_layers(cx: &mut TestAppContext) {
 fn the_picture_of_a_file_goes_as_soon_as_it_is_saved(cx: &mut TestAppContext) {
     let mut q = start(cx, "cover-redacted");
     let doc = q.open("compare-old.pdf");
-    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    let path = crate::files::real_path(&doc.path.get_untracked().unwrap()).display().to_string();
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
     assert!(q.cx.update(|_, _| crate::covers::of(&path)).is_some());
@@ -1981,13 +1981,43 @@ fn a_change_to_a_document_is_seen_whole(cx: &mut TestAppContext) {
     assert_eq!(*seen.borrow(), [(count - 1, count), (0, 1)]);
 }
 
+/// Quire 0.5 wrote paths on Windows as `\\?\C:\…`: where each file was read,
+/// the recent files and their pictures are still there after the update.
+#[gpui::test]
+fn what_an_older_quire_remembered_is_kept(cx: &mut TestAppContext) {
+    let dir = {
+        let mut q = start(cx, "old-paths");
+        let doc = q.open("field-guide.pdf");
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        settle(q.cx);
+        q.cx.update(|_, _| crate::viewer::show_page(doc, 3));
+        settle(q.cx);
+        crate::reading::note_all(q.ws);
+        crate::home::age_paths();
+        crate::reading::age_paths();
+        let dir = q.dir.clone();
+        // Its folder goes with it.
+        std::mem::forget(q);
+        dir
+    };
+    let q = start_in(cx, dir.clone());
+    settle(q.cx);
+    let path = crate::files::real_path(&dir.join("field-guide.pdf"));
+    let name = path.display().to_string();
+    assert!(crate::home::is_recent(&name));
+    assert!(q.cx.update(|_, _| crate::covers::of(&name)).is_some(), "its picture");
+    let doc = q.ws.open_path(&path).unwrap();
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 3, "where it was read");
+}
+
 // ---- The window's look ----------------------------------------------------
 
 #[gpui::test]
 fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestAppContext) {
     let mut q = start(cx, "covers");
     let doc = q.open("field-guide.pdf");
-    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    let path = crate::files::real_path(&doc.path.get_untracked().unwrap()).display().to_string();
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
     let cover = q.cx.update(|_, _| crate::covers::of(&path)).expect("a picture of the first page");
@@ -2013,7 +2043,7 @@ fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestA
     q.run("file.open", json!({ "path": locked, "password": "open sesame" }));
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
-    let locked = locked.canonicalize().unwrap().display().to_string();
+    let locked = crate::files::real_path(&locked).display().to_string();
     assert!(q.cx.update(|_, _| crate::home::is_recent(&locked)));
     assert!(q.cx.update(|_, _| crate::covers::of(&locked)).is_none());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);

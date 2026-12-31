@@ -79,6 +79,10 @@ fn try_state() -> Option<State> {
 /// component setup, before opening any files.
 pub fn init() {
     let recent = persisted("recent_files", Vec::<RecentEntry>::new());
+    // Quire 0.5 wrote paths on Windows in a longer form.
+    if recent.with_untracked(|all| all.iter().any(|e| crate::files::plain_path(&e.path) != e.path)) {
+        recent.update(|all| all.iter_mut().for_each(|e| e.path = crate::files::plain_path(&e.path)));
+    }
     let pinned = persisted("pinned_folders", Vec::<String>::new());
     let state = State {
         recent,
@@ -96,6 +100,13 @@ pub fn init() {
     for &(id, _, name, _) in TOOL_GROUPS.iter().flat_map(|(_, tools)| *tools).chain(EVERYDAY) {
         command::also_called(id, name);
     }
+}
+
+/// Writes the paths and pictures as Quire 0.5 did on Windows.
+#[cfg(test)]
+pub fn age_paths() {
+    covers::age_names(&recent_paths());
+    state().recent.update(|all| all.iter_mut().for_each(|e| e.path = format!(r"\\?\{}", e.path)));
 }
 
 /// The persisted recent files, newest first (tracked).

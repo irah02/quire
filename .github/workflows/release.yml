@@ -73,9 +73,6 @@ jobs:
       - run: cargo build --release --locked
         env:
           RUSTFLAGS: -C target-feature=+crt-static
-      - name: Needs nothing that Windows doesn't have
-        shell: bash
-        run: "! grep -qaiE 'vcruntime140|msvcp140' target/release/$APP.exe"
       - name: Zip
         shell: pwsh
         run: |
@@ -86,6 +83,10 @@ jobs:
         with:
           name: windows
           path: "*.zip"
+      # After the upload, to be able to look at one that fails.
+      - name: Needs nothing that Windows doesn't have
+        shell: bash
+        run: python packaging/windows_dlls.py target/release/$APP.exe
 
   macos:
     needs: ready

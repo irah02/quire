@@ -706,7 +706,7 @@ fn props_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(100.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     let fonts: Vec<(usize, SharedString)> =
         OverlayFont::ALL.iter().enumerate().map(|(i, f)| (i, SharedString::from(f.name()))).collect();

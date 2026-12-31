@@ -1825,7 +1825,7 @@ fn label_row(label: &str, control: impl IntoElement) -> Div {
                 .text_color(t.muted)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label.to_string(), control)))
 }
 
 fn preview_panel(kind: PreviewKind) -> AnyElement {

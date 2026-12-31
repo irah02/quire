@@ -376,6 +376,7 @@ pub fn watch_active(ws: Workspace) {
         move || ui.doc.get_untracked().map(|d| d.id),
         move || {
             ui.advanced_open.set(false);
+            ui.audit_open.set(false);
             ui.doc.set(None);
         },
     );
@@ -511,7 +512,7 @@ fn advanced_body(ui: Ui, ws: Workspace) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(150.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     let input = |signal: Signal<String>| text_input(signal).text_size(t.scaled(13.)).into_any_element();
     div()
@@ -633,17 +634,7 @@ fn command_advanced(ws: Workspace, args: &Args) -> CommandResult {
     if let Some(reason) = doc.read_only.get_untracked() {
         return Err(reason);
     }
-    let has_args = args.opt::<String>("preset")?.is_some()
-        || args.opt::<String>("compatibility")?.is_some()
-        || args.opt::<f64>("target_ppi")?.is_some()
-        || args.opt::<f64>("above_ppi")?.is_some()
-        || args.opt::<f64>("mono_target_ppi")?.is_some()
-        || args.opt::<f64>("mono_above_ppi")?.is_some()
-        || args.opt::<String>("compression")?.is_some()
-        || args.opt::<i64>("quality")?.is_some()
-        || args.opt::<String>("mono_compression")?.is_some()
-        || args.opt::<Value>("discard")?.is_some()
-        || args.opt::<String>("path")?.is_some();
+    let has_args = args.as_map().values().any(|v| !v.is_null());
     if !has_args && !command::from_automation() {
         open_advanced(doc);
         return Ok(json!({ "prompted": true }));
@@ -656,7 +647,6 @@ fn command_advanced(ws: Workspace, args: &Args) -> CommandResult {
 }
 
 fn start_audit(ws: Workspace, doc: Doc) -> CommandResult {
-    let _ = ws;
     let job = with_session(|s| s.get(doc.id).map(|d| d.space_audit_job()))
         .ok_or_else(|| "The document is no longer open".to_string())?;
     let file_size = with_document(doc.id, |d| d.bytes.len() as u64).unwrap_or(0);
@@ -701,7 +691,9 @@ fn start_audit(ws: Workspace, doc: Doc) -> CommandResult {
         move |result| {
             let outcome = result?;
             let value = outcome.value.clone();
+            // Another document may be in front by now.
             if !command::from_automation()
+                && ws.active.get_untracked() == Some(doc.id)
                 && let Some(ui) = try_ui()
             {
                 let rows: Vec<AuditRow> = value
@@ -719,6 +711,7 @@ fn start_audit(ws: Workspace, doc: Doc) -> CommandResult {
                     .unwrap_or_default();
                 let total = value["total_bytes"].as_u64().unwrap_or(0);
                 batch(|| {
+                    ui.doc.set(Some(doc));
                     ui.audit_rows.set(Arc::new(rows));
                     ui.audit_total.set(total);
                     ui.audit_file_size.set(file_size);

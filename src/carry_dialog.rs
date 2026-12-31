@@ -51,6 +51,8 @@ struct Ui {
     ask: AskPassword,
     /// Choosing the older version among the open documents.
     choose: Signal<bool>,
+    /// For which document that is, and whether unsure places are taken too.
+    choosing: Signal<Option<(Doc, bool)>>,
 }
 
 /// Asks for a protected older version's password.
@@ -68,6 +70,21 @@ thread_local! {
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
 }
 
+/// Closes the dialogs here when another document is in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    let close = |open: Signal<bool>, of: fn(Ui) -> Option<Doc>| {
+        crate::doc::close_with_document(
+            ws,
+            move || of(ui).filter(|_| open.get_untracked()).map(|d| d.id),
+            move || open.set(false),
+        );
+    };
+    close(ui.open, |ui| ui.doc.get_untracked());
+    close(ui.choose, |ui| ui.choosing.get_untracked().map(|c| c.0));
+    close(ui.ask.open, |ui| ui.ask.job.with_untracked(|j| j.as_ref().map(|j| j.0)));
+}
+
 pub fn init() {
     let ask = AskPassword {
         open: signal(false),
@@ -82,6 +99,7 @@ pub fn init() {
         of: signal(0),
         ask,
         choose: signal(false),
+        choosing: signal(None),
     };
     // However a dialog is dismissed: nothing is lost silently, and no
     // password stays around.
@@ -238,18 +256,21 @@ fn start(
     if open.is_some_and(|d| d.id == doc.id) {
         return Err("That is the open document itself: choose its older version".to_string());
     }
-    let old = match open {
-        Some(d) => WorkerCopy::of(d.id)?,
-        None => WorkerCopy::of_file(path, password)?,
-    };
+    let old = open.map(|d| WorkerCopy::of(d.id)).transpose()?;
     let new = WorkerCopy::of(doc.id)?;
     let (bytes, _) = working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
     let slot: Arc<Mutex<Vec<Carried>>> = Arc::default();
     let out = slot.clone();
     let path = path.to_path_buf();
+    let file = path.clone();
     jobs::run(
         "Finding where the comments belong…",
         move |ctx| {
+            // Read here: the file may be large, or far away.
+            let old = match old {
+                Some(old) => old,
+                None => WorkerCopy::of_file(&file, password)?,
+            };
             *out.lock().unwrap_or_else(|e| e.into_inner()) = find(ctx, old, new)?;
             Ok(Outcome { value: json!({}), open: None, toast: None })
         },
@@ -615,6 +636,7 @@ fn choose_body(ui: Ui) -> impl IntoElement {
     let Some((ws, doc)) = ws.and_then(|ws| Some((ws, ws.doc()?))) else {
         return div().into_any_element();
     };
+    let place_unsure = ui.choosing.get().is_some_and(|c| c.1);
     let rows = others(ws, doc).into_iter().enumerate().map(|(i, (old, path))| {
         let n = old.annotations.with(|l| l.iter().filter(|a| a.is_comment()).count());
         button(("carry-from", i), format!("{} ({})", old.name.get(), comments(n)), Variant::Ghost)
@@ -624,7 +646,7 @@ fn choose_body(ui: Ui) -> impl IntoElement {
             .border_color(t.border)
             .on_click(move |_, _, _| {
                 ui.choose.set(false);
-                if let Err(error) = start(ws, doc, &path, None, false) {
+                if let Err(error) = start(ws, doc, &path, None, place_unsure) {
                     toast::error(error);
                 }
             })
@@ -653,7 +675,7 @@ fn choose_body(ui: Ui) -> impl IntoElement {
         .child(div().flex().justify_end().child(
             button("carry-file", "Choose a File…", Variant::Primary).on_click(move |_, _, _| {
                 ui.choose.set(false);
-                choose_file(ws, doc, false);
+                choose_file(ws, doc, place_unsure);
             }),
         ))
         .into_any_element()
@@ -675,7 +697,10 @@ fn run(ws: Workspace, args: &Args) -> CommandResult {
     }
     let ui = UI.with(|slot| *slot.borrow());
     match ui {
-        Some(ui) if !others(ws, doc).is_empty() => ui.choose.set(true),
+        Some(ui) if !others(ws, doc).is_empty() => {
+            ui.choosing.set(Some((doc, place_unsure)));
+            ui.choose.set(true);
+        }
         _ => choose_file(ws, doc, place_unsure),
     }
     Ok(json!({ "prompted": true }))

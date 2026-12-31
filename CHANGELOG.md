@@ -33,6 +33,16 @@ seconds after launch, down from 0.38.
 
 ### Fixed
 
+- Screen readers are told what every field and list in the dialogs is called.
+- The words in Verify Text can be reached with Tab, and Next low scrolls to the word.
+- The research board can be reached with Tab, and nothing lands on it once it is closed.
+- Dialogs about unsure comments and about what takes up space close with their document.
+- Recognizing text in many files works without an open document, and says so when files couldn't be read.
+- A file chosen to be replaced by recognized text is replaced. Quire asks for another name only if it was typed.
+- Files for text recognition are fetched only once it is sure that the document may be read.
+- Read Aloud goes on properly when pages were changed or deleted while it was paused.
+- Closing the offer of a font with Escape counts as Not Now.
+- The older version of a document is read in the background when its comments are carried over.
 - The previews for watermarks, backgrounds, headers and Bates numbers are drawn by the engine: they show exactly what
   will be on the page, with its picture, rotation, date and page number.
 - Fit Page no longer jumps to other pages in a document with pages of different sizes.

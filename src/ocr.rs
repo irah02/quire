@@ -86,6 +86,8 @@ struct Ui {
     rec_denoise: Signal<bool>,
     rec_binarize: Signal<bool>,
     rec_out: Signal<String>,
+    /// The file chosen for it, where replacing it was agreed to.
+    rec_chosen: Signal<String>,
     rec_error: Signal<String>,
     enhance_open: Signal<bool>,
     enh_pages: Signal<PageChoice>,
@@ -138,6 +140,7 @@ pub fn init(ws: Workspace) {
         rec_denoise: signal(false),
         rec_binarize: signal(false),
         rec_out: signal(String::new()),
+        rec_chosen: signal(String::new()),
         rec_error: signal(String::new()),
         enhance_open: signal(false),
         enh_pages: signal(PageChoice::All),
@@ -168,6 +171,8 @@ pub fn init(ws: Workspace) {
     effect(move || {
         if !ui.verify_open.get() {
             untrack(|| {
+                VERIFY_SOURCE.with(|s| *s.borrow_mut() = None);
+                ui.verify_error.set(String::new());
                 ui.verify_pages.set(None);
                 for words in [ui.verify_removed, ui.verify_verified, ui.verify_corrected] {
                     words.set(Arc::new(BTreeSet::new()));
@@ -229,7 +234,12 @@ pub fn watch_active(ws: Workspace) {
             VERIFY_SOURCE.with(|s| *s.borrow_mut() = None);
         }
         if ui.camera.get_untracked().is_some_and(|c| Some(c.doc) != active) {
-            untrack(|| ui.camera.set(None));
+            untrack(|| {
+                ui.camera.set(None);
+                if view::tool() == Tool::Camera {
+                    view::set_tool(Tool::Select);
+                }
+            });
         }
         if active.is_none() {
             untrack(|| {
@@ -681,13 +691,14 @@ fn start_recognize_job(
 ) -> CommandResult {
     let again = pages.clone();
     let go = move |settings| start_recognize_job(ws, doc, again, settings, region_view);
-    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     if let Some(reason) = doc.read_only.get_untracked() {
         return Err(reason);
     }
     if region_view.is_some() && pages.len() != 1 {
         return Err("region reads one page: name it in page or pages".to_string());
     }
+    // Asked last: nobody should fetch files for what is refused anyway.
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     let Some((bytes, password)) = doc::working_source(doc.id) else {
         return Err("The document is no longer open".to_string());
     };
@@ -800,7 +811,6 @@ fn start_editable_recognition(
 ) -> CommandResult {
     let (again, to) = (pages.clone(), out.clone());
     let go = move |settings| start_editable_recognition(ws, doc, again, settings, region_view, to);
-    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     if !doc.security.get_untracked().permissions.copying {
         return Err("This document doesn't allow copying text and images".to_string());
     }
@@ -809,6 +819,8 @@ fn start_editable_recognition(
     if region_view.is_some() && pages.len() != 1 {
         return Err("region reads one page: name it in page or pages".to_string());
     }
+    // Asked last: nobody should fetch files for what is refused anyway.
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     let Some((bytes, password)) = doc::working_source(doc.id) else {
         return Err("The document is no longer open".to_string());
     };
@@ -942,16 +954,22 @@ fn confirm_recognize(ws: Workspace, ui: Ui) {
         return;
     }
     if !out_text.is_empty() {
+        let agreed = ui.rec_chosen.get_untracked() == out_text;
         let out = PathBuf::from(out_text);
         // Typed, so nobody was asked about replacing it.
-        if out.exists() {
+        if out.exists() && !agreed {
             ui.rec_error.set(format!("{} already exists; choose another name", out.display()));
             return;
         }
         ui.recognize_open.set(false);
+        ui.rec_chosen.set(String::new());
         if let Err(e) = start_editable_recognition(ws, doc, pages, settings, None, Some(out)) {
             toast::error(e);
         }
+        return;
+    }
+    if !doc.security.get_untracked().permissions.copying {
+        ui.rec_error.set("This document doesn't allow copying text and images".to_string());
         return;
     }
     let dir = doc
@@ -1160,7 +1178,6 @@ fn start_batch_job(
     }
     let (again, to) = (paths.clone(), folder.clone());
     let go = move |settings| start_batch_job(ws, again, to, settings);
-    let Some(settings) = crate::ocr_files::ready(settings, None, go)? else { return asking() };
     let names: Vec<String> = paths
         .iter()
         .map(|p| {
@@ -1198,6 +1215,7 @@ fn start_batch_job(
             collisions.join(", ")
         ));
     }
+    let Some(settings) = crate::ocr_files::ready(settings, None, go)? else { return asking() };
     let total_files = paths.len();
     let models = crate::ocr_files::folder().ok();
     jobs::run(
@@ -1306,8 +1324,17 @@ fn start_batch_job(
                 "skipped_files": skipped_files,
                 "folder": folder.display().to_string(),
             });
-            let message =
+            let failed: Vec<&str> = files.iter().filter_map(|f| f["error"].as_str()).collect();
+            if let Some(first) = failed.first().filter(|_| failed.len() == total_files) {
+                let more =
+                    if total_files > 1 { format!(" (none of {total_files} files)") } else { String::new() };
+                return Err(format!("No text was recognized{more}: {first}"));
+            }
+            let mut message =
                 format!("Recognized text in {ok} {} ({words} words)", if ok == 1 { "file" } else { "files" });
+            if !failed.is_empty() {
+                message += &format!("; {} couldn't be read", failed.len());
+            }
             Ok(Outcome::toast(message, value))
         },
         move |result| jobs::finish(ws, result),
@@ -1409,6 +1436,10 @@ fn camera_command(ws: Workspace, args: &Args) -> CommandResult {
             return Err("The document has no pages".to_string());
         };
         let draft = camera_draft(doc, page, info);
+        // Another tool may still hold something that can't be kept.
+        if view::set_tool(Tool::Camera) != Tool::Camera {
+            return Ok(view::json(Some(doc)));
+        }
         untrack(|| {
             ui.camera.set(Some(draft));
             ui.camera_status
@@ -1417,7 +1448,6 @@ fn camera_command(ws: Workspace, args: &Args) -> CommandResult {
             ui.camera_level.set(50.0);
         });
         CAMERA_DRAG.with(|d| d.set(None));
-        view::set_tool(Tool::Camera);
         let mut value = view::json(Some(doc));
         if let Some(obj) = value.as_object_mut() {
             obj.insert("camera".into(), json!({ "page": page + 1, "edges_inset": true }));
@@ -1798,7 +1828,8 @@ pub fn camera_toolbar(doc: Doc) -> Component {
                 .flex_col()
                 .gap_1()
                 .px_2()
-                .h(px(crate::view::TOOL_ROW_HEIGHT))
+                .py_1()
+                .min_h(px(crate::view::TOOL_ROW_HEIGHT))
                 .flex_none()
                 .bg(t.surface)
                 .mx(px(12.))
@@ -1832,9 +1863,11 @@ pub fn camera_toolbar(doc: Doc) -> Component {
                                 .text_color(t.muted)
                                 .child("Clean-up")
                                 .child(
-                                    div()
-                                        .w(px(120.))
-                                        .child(slider("camera-level", ui.camera_level, 0.0..=100.0).step(1.)),
+                                    div().w(px(120.)).child(
+                                        slider("camera-level", ui.camera_level, 0.0..=100.0)
+                                            .step(1.)
+                                            .aria_label("Clean-up"),
+                                    ),
                                 )
                                 .child(div().w(px(28.)).child(format!("{:.0}", level.round()))),
                         )
@@ -2440,7 +2473,6 @@ fn start_correct_job(
             open_verify,
         )
     };
-    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
     let apply = corrections.is_some() || action.as_deref() == Some("apply");
     let searchable = output_mode == OutputMode::Searchable;
     if searchable
@@ -2449,14 +2481,19 @@ fn start_correct_job(
     {
         return Err(reason);
     }
+    let mut extracted = None;
     if !searchable {
         if !doc.security.get_untracked().permissions.copying {
             return Err("This document doesn't allow copying text and images".to_string());
         }
-        let extracted =
+        let out =
             out.ok_or_else(|| "output_mode editable needs out: the new PDF file to write".to_string())?;
-        validate_output_path(doc, &extracted, true)?;
-        return finish_correct_editable(ws, doc, pages, settings, corrections, open_verify, Some(extracted));
+        validate_output_path(doc, &out, true)?;
+        extracted = Some(out);
+    }
+    let Some(settings) = crate::ocr_files::ready(settings, Some(doc), go)? else { return asking() };
+    if !searchable {
+        return finish_correct_editable(ws, doc, pages, settings, corrections, open_verify, extracted);
     }
     let Some((bytes, password)) = doc::working_source(doc.id) else {
         return Err("The document is no longer open".to_string());
@@ -2790,7 +2827,6 @@ pub fn register_commands(ws: Workspace) {
             .param(Param::boolean("deskew", "Deskew skewed scans before reading").optional())
             .param(Param::boolean("denoise", "Apply a median denoise filter before reading").optional())
             .param(Param::boolean("binarize", "Binarize scans before reading").optional())
-            .enabled_when(move || command::from_automation() || ws.doc().is_some())
             .run_with(move |args| batch_command(ws, args)),
     );
     command::register(
@@ -2914,7 +2950,7 @@ fn recognize_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
             .flex_col()
             .gap_1()
             .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(label))
-            .child(control)
+            .child(ripplet::labelled(label, control))
     };
     let editable = output == "editable";
     div()
@@ -2981,10 +3017,11 @@ fn recognize_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                             .and_then(|d| d.path.get_untracked())
                             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
                             .unwrap_or_else(|| PathBuf::from("."));
-                        let out = ui.rec_out;
+                        let (out, chosen) = (ui.rec_out, ui.rec_chosen);
                         spawn_local(async move {
                             if let Some(path) = ripplet::dialogs::save(dir, Some("editable_ocr.pdf")).await {
                                 out.set(path.display().to_string());
+                                chosen.set(path.display().to_string());
                             }
                         })
                         .detach();
@@ -3035,7 +3072,7 @@ fn enhance_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
             .flex_col()
             .gap_1()
             .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(label))
-            .child(control)
+            .child(ripplet::labelled(label, control))
     };
     div()
         .w(px(520.))
@@ -3100,6 +3137,12 @@ struct WordRow {
 fn verify_view(ui: Ui) -> Component {
     component(move || {
         let list_state = ListHandle::new();
+        let shown = list_state.clone();
+        effect(move || {
+            if let Some((_, word)) = ui.verify_selected.get() {
+                shown.scroll_to_reveal(word);
+            }
+        });
         let preview: Signal<Option<Result<Arc<[u8]>, String>>> = signal(None);
         let serial = Rc::new(Cell::new(0u64));
         let rows = derived(move || -> Vec<WordRow> {
@@ -3218,6 +3261,15 @@ fn verify_view(ui: Ui) -> Component {
                 div()
                     .id(("verify-word-row", i))
                     .debug_selector(move || ident.clone())
+                    .role(ripplet::gpui::Role::ListItem)
+                    .aria_label(match row.confidence {
+                        Some(c) => format!("{}, {c:.0}% sure", row.text),
+                        None => row.text.clone(),
+                    })
+                    .aria_selected(selected == Some(row.key))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                     .w_full()
                     .px_2()
                     .py_1()

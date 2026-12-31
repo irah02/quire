@@ -1301,8 +1301,7 @@ pub fn register_commands(ws: Workspace) {
                     toast::info("Click the page to place a text box");
                     return Ok(json!({ "tool": "add-text" }));
                 }
-                open_add_text_dialog(doc, doc.current.get_untracked(), 72.0, 72.0);
-                Ok(json!({ "prompted": true }))
+                Err("Give the text to add".to_string())
             }),
     );
     command::register(
@@ -1321,8 +1320,7 @@ pub fn register_commands(ws: Workspace) {
                     return apply_add_image_edit(doc, args);
                 }
                 if command::from_automation() {
-                    open_image_dialog(doc);
-                    return Ok(json!({ "prompted": true }));
+                    return Err("Give the path of an image file".to_string());
                 }
                 open_image_dialog(doc);
                 Ok(json!({ "prompted": true }))
@@ -1596,7 +1594,7 @@ fn label_row(label: &str, control: impl IntoElement) -> Div {
                 .text_color(t.muted)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label.to_string(), control)))
 }
 
 fn text_body(ui: Ui) -> impl IntoElement {
@@ -1631,17 +1629,24 @@ fn text_body(ui: Ui) -> impl IntoElement {
                 )
                 .child(div().text_size(t.scaled(12.)).text_color(t.muted).child("X"))
                 .child(
-                    div().w(px(64.)).child(text_input(ui.text_x).key("add-text-x").text_size(t.scaled(12.))),
+                    div().w(px(64.)).child(
+                        text_input(ui.text_x).aria_label("X").key("add-text-x").text_size(t.scaled(12.)),
+                    ),
                 )
                 .child(div().text_size(t.scaled(12.)).text_color(t.muted).child("Y"))
                 .child(
-                    div().w(px(64.)).child(text_input(ui.text_y).key("add-text-y").text_size(t.scaled(12.))),
+                    div().w(px(64.)).child(
+                        text_input(ui.text_y).aria_label("Y").key("add-text-y").text_size(t.scaled(12.)),
+                    ),
                 )
                 .child(div().text_size(t.scaled(12.)).text_color(t.muted).child("W"))
                 .child(
-                    div()
-                        .w(px(64.))
-                        .child(text_input(ui.text_width).key("add-text-width").text_size(t.scaled(12.))),
+                    div().w(px(64.)).child(
+                        text_input(ui.text_width)
+                            .aria_label("Width")
+                            .key("add-text-width")
+                            .text_size(t.scaled(12.)),
+                    ),
                 ),
         ))
         .child(label_row(

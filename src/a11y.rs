@@ -1282,6 +1282,7 @@ fn tag_properties(
             .child(
                 div().flex_1().min_w_0().child(
                     text_input(signal)
+                        .aria_label(label)
                         .key(SharedString::from(format!("tag-field-{key}")))
                         .text_size(t.scaled(12.)),
                 ),
@@ -1783,7 +1784,7 @@ fn reading_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_2()
             .child(div().w(px(130.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().min_w_0().child(control))
+            .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
     };
     let navs: Vec<(usize, SharedString)> =
         NAVIGATIONS.iter().enumerate().map(|(i, s)| (i, SharedString::from(*s))).collect();

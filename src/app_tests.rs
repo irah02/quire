@@ -3233,7 +3233,8 @@ fn fonts_in_a_quire_of_their_own(cx: &mut TestAppContext) {
     args = args.with("name", "name").with("value", "日本語です。(1) 価格");
     q.choose("form.set", args.clone()).unwrap();
     assert!(asked(&mut q));
-    click(q.cx, "fonts-offer-no");
+    // Escape is a no as well.
+    press(q.cx, "escape");
     assert!(!asked(&mut q));
     q.choose("form.set", args.with("value", "日本語")).unwrap();
     assert!(!asked(&mut q), "asked once is enough while the text is kept");
@@ -3664,6 +3665,17 @@ fn searching_again_after_an_edit_or_in_another_tab_keeps_the_place(cx: &mut Test
     press(q.cx, "f3");
     wait(&mut q);
     assert!(crate::find::is_open() && !at().is_empty());
+    // A search in another tab finds what is there; back here, all is as it was.
+    let (place, here) = (doc.scroll.get_untracked(), at().len());
+    let other = q.open("compare-old.pdf");
+    wait(&mut q);
+    press(q.cx, "f3");
+    wait(&mut q);
+    let there = crate::find::current_matches(other).len();
+    assert!(there > 0 && there != here, "{there} {here}");
+    q.open("field-guide.pdf");
+    wait(&mut q);
+    assert_eq!(doc.scroll.get_untracked(), place);
 }
 
 #[gpui::test]
@@ -3706,8 +3718,12 @@ fn a_polygon_is_clicked_corner_by_corner(cx: &mut TestAppContext) {
 fn a_scale_belongs_to_the_page_it_was_asked_for(cx: &mut TestAppContext) {
     let mut q = start(cx, "scale-page");
     q.open("field-guide.pdf");
+    q.run("measure.scale", json!({ "page": 2, "units_per_point": 0.5, "unit": "m" }));
     // Only a page number is a full request.
-    assert!(!q.try_run("measure.scale", json!({ "page": 2 })).is_err_and(|e| e.contains("string")));
+    let two = q.run("measure.scale", json!({ "page": 2 }));
+    let one = q.run("measure.scale", json!({ "page": 1 }));
+    assert_eq!((&two["page"], &two["unit"]), (&json!(2), &json!("m")), "{two}");
+    assert!(one["page"] == 1 && one["unit"] != "m", "{one}");
     // On a turned page a callout would lie on its side: that is said.
     q.run("pages.rotate-right", json!({}));
     let error = q.try_run("annot.add", json!({ "type": "callout", "text": "x" })).unwrap_err();
@@ -3765,4 +3781,95 @@ fn a_boards_name_opens_the_menu_of_boards(cx: &mut TestAppContext) {
     assert!(said(q.cx), "the menu is open");
     click(q.cx, "board-name");
     assert!(!said(q.cx), "and closes again");
+}
+
+#[gpui::test]
+fn the_board_refuses_what_it_cannot_do(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-refuses");
+    let doc = q.open("compare-old.pdf");
+    q.run("view.select-tool", json!({}));
+    q.run("view.board", json!({}));
+    assert!(q.try_run("board.note", json!({ "text": "a", "x": 5 })).unwrap_err().contains("both"));
+    q.run("board.note", json!({ "text": "a", "x": 5, "y": 5 }));
+    // A note that is being written takes the new text, and keeps it.
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 2);
+    q.cx.simulate_input(" and b");
+    q.run("board.edit", json!({ "id": 1, "text": "c" }));
+    press(q.cx, "escape");
+    assert_eq!(card_texts(&mut q), ["c"]);
+
+    // Nothing lands on a board that was closed during the drag.
+    let (from, to) = (on_page(&mut q, doc, 0, 270., 195.), on_page(&mut q, doc, 0, 391., 195.));
+    drag_by_hand(&mut q, from, to);
+    let place = q.cx.debug_bounds("board-view").unwrap().center();
+    let on = on_page(&mut q, doc, 0, 330., 195.);
+    q.cx.simulate_mouse_down(on, gpui::MouseButton::Left, gpui::Modifiers::default());
+    for step in 1..=4 {
+        let at = on + (place - on) * (step as f32 / 4.);
+        q.cx.simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    }
+    q.run("view.board", json!({}));
+    q.cx.simulate_mouse_up(place, gpui::MouseButton::Left, gpui::Modifiers::default());
+    settle(q.cx);
+    q.run("view.board", json!({}));
+    assert_eq!(card_texts(&mut q), ["c"]);
+}
+
+#[gpui::test]
+fn files_that_cannot_be_read_are_not_called_a_success(cx: &mut TestAppContext) {
+    let mut q = start(cx, "batch-fails");
+    let bad = q.dir.join("bad.pdf");
+    std::fs::write(&bad, "nothing").unwrap();
+    let request = json!({ "paths": [bad], "folder": q.dir.join("out") });
+    // Without a document too. Without its files it says so, which is an error as well.
+    let error = q.try_run("ocr.recognize_batch", request).unwrap_err();
+    assert!(!error.contains("not available"), "{error}");
+}
+
+#[gpui::test]
+fn settings_given_to_the_optimizer_are_used_whichever_they_are(cx: &mut TestAppContext) {
+    let mut q = start(cx, "optimize-args");
+    q.open("field-guide.pdf");
+    let shown = |q: &mut Quire| ripplet::testing::exists(q.cx, "modal");
+    let _ = q.choose("optimize.advanced", Args::new().with("discard_thumbnails", true));
+    assert!(!shown(&mut q), "it was told what to do");
+    q.choose("optimize.advanced", Args::new()).unwrap();
+    assert!(shown(&mut q));
+    press(q.cx, "escape");
+    // What takes up space is told of the document in front only.
+    q.choose("optimize.audit", Args::new()).unwrap();
+    settle(q.cx);
+    assert!(shown(&mut q));
+    q.open("compare-old.pdf");
+    settle(q.cx);
+    assert!(!shown(&mut q), "another document is in front");
+}
+
+#[gpui::test]
+fn an_agent_is_told_what_is_missing_instead_of_shown_a_dialog(cx: &mut TestAppContext) {
+    let mut q = start(cx, "agent-args");
+    q.open("field-guide.pdf");
+    for id in ["edit.text", "edit.image"] {
+        assert!(q.try_run(id, json!({ "page": 1 })).unwrap_err().starts_with("Give the "), "{id}");
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id}");
+    }
+}
+
+#[gpui::test]
+fn a_paused_voice_follows_pages_that_change(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-edit");
+    let doc = q.open("field-guide.pdf");
+    let last = doc.page_count();
+    q.run("view.focus_page_input", json!({ "page": last }));
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    assert_eq!(marked(doc).unwrap().0, last - 1);
+    q.run("aloud.toggle", json!({}));
+    q.run("pages.delete", json!({ "pages": format!("{last}") }));
+    settle(q.cx);
+    assert!(crate::aloud::is_open(doc), "it goes on with what is left");
+    assert!(marked(doc).is_none_or(|m| m.0 < last - 1));
 }

@@ -741,7 +741,7 @@ fn label_row(label: &'static str, control: impl IntoElement) -> Div {
         .items_center()
         .gap_2()
         .child(div().w(px(160.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
 }
 
 fn marks_body(ui: Ui) -> impl IntoElement {

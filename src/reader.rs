@@ -107,6 +107,9 @@ fn parts(doc: Doc, page: usize) -> Option<Rc<Vec<Part>>> {
         PAGES.with(|p| {
             if let Some(slot) = p.borrow_mut().get_mut(&key) {
                 *slot = Some(Rc::new(read));
+            } else {
+                // Closed or changed meanwhile: its file isn't kept.
+                drop_file();
             }
         });
         arrived.update(|n| *n += 1);
@@ -231,6 +234,11 @@ pub fn kept() -> usize {
 /// Forgets the file kept for the next page.
 pub fn forget(id: DocId) {
     PAGES.with(|p| p.borrow_mut().retain(|(doc, ..), _| *doc != id));
+    drop_file();
+}
+
+/// If a page is being read just now, that does it when it is done.
+fn drop_file() {
     if let Ok(mut open) = OPEN.try_lock() {
         *open = None;
     }

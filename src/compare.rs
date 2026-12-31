@@ -1575,7 +1575,7 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
             .flex_col()
             .gap_1()
             .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(label))
-            .child(control)
+            .child(ripplet::labelled(label, control))
     };
     div()
         .w(px(540.))

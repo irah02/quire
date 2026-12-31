@@ -568,7 +568,7 @@ pub fn bar(ws: Workspace) -> Component {
                                 .for_each(|o| o.set(false));
                         }
                     })
-                    .on_click(move |_, _, _| open.update(|o| *o = !*o))
+                    .on_click(|_, _, _| {})
                     .child(name);
                 menu(("quire-menu", i), open, trigger, move || items(ws, &entries)).key(("quire-menu", i))
             }))

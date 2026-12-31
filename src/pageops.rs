@@ -787,7 +787,11 @@ fn boxes_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_2()
             .child(div().w(px(64.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(text_input(field).text_size(t.scaled(13.)).placeholder("0")))
+            .child(
+                div()
+                    .flex_1()
+                    .child(text_input(field).aria_label(label).text_size(t.scaled(13.)).placeholder("0")),
+            )
     };
     div()
         .flex()
@@ -805,11 +809,11 @@ fn boxes_body(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap_3()
                 .child(div().w(px(64.)).text_size(t.scaled(12.)).text_color(t.muted).child("Box"))
-                .child(div().w(px(180.)).child(select(
+                .child(div().w(px(180.)).child(ripplet::labelled("Box", select(
                     "page-box-box",
                     ui.box_kind,
                     BoxKind::ALL.into_iter().map(|b| (b, SharedString::from(b.label()))).collect(),
-                ))),
+                )))),
         )
         .child(
             div()
@@ -1065,7 +1069,7 @@ fn number_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(80.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     div()
         .flex()
@@ -1308,7 +1312,7 @@ fn rotate_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(80.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     div()
         .flex()
@@ -1488,11 +1492,14 @@ fn properties_body(ui: Ui) -> impl IntoElement {
                 .text_color(t.muted)
                 .child("Choose the tab order for the pages' form fields and links."),
         )
-        .child(select(
-            "page-props-order",
-            ui.tab_order,
-            TabOrderChoice::ALL.into_iter().map(|o| (o, SharedString::from(o.label()))).collect(),
-        ))
+        .child(
+            select(
+                "page-props-order",
+                ui.tab_order,
+                TabOrderChoice::ALL.into_iter().map(|o| (o, SharedString::from(o.label()))).collect(),
+            )
+            .aria_label("Tab order"),
+        )
         .child(
             div()
                 .flex()
@@ -1775,7 +1782,7 @@ fn replace_body(ui: Ui) -> impl IntoElement {
                 .child(
                     div().flex_1().child(
                         text_input(ui.replace_src_from)
-                            .key("replace-src-from")
+                            .aria_label("From page").key("replace-src-from")
                             .text_size(t.scaled(13.))
                             .placeholder("1"),
                     ),

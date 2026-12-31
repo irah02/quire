@@ -373,7 +373,16 @@ thread_local! {
 
 /// Call once in the app's root component setup.
 pub fn init(ws: Workspace) {
-    UI.set(Some(Ui { ws, open: signal(false) }));
+    let open = signal(false);
+    UI.set(Some(Ui { ws, open }));
+    // Closed in any way but by downloading, it is not offered again.
+    effect(move || {
+        if !open.get()
+            && let Some(wanted) = WANTED.take()
+        {
+            DECLINED.with_borrow_mut(|d| d.push(wanted.font.family));
+        }
+    });
     on_cleanup(|| {
         UI.set(None);
         WANTED.take();
@@ -480,11 +489,6 @@ fn close() {
 
 fn offer(font: &'static Font) -> impl IntoElement {
     let t = use_theme();
-    let no = move || {
-        DECLINED.with_borrow_mut(|d| d.push(font.family));
-        WANTED.take();
-        close();
-    };
     div()
         .w(px(440.))
         .flex()
@@ -505,12 +509,13 @@ fn offer(font: &'static Font) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .child(
-                    ui::button("fonts-offer-no", "Not Now", ui::Variant::Ghost).on_click(move |_, _, _| no()),
+                    ui::button("fonts-offer-no", "Not Now", ui::Variant::Ghost).on_click(move |_, _, _| close()),
                 )
                 .child(ui::button("fonts-offer-yes", "Download", ui::Variant::Primary).on_click(
                     move |_, _, _| {
+                        let wanted = WANTED.take();
                         close();
-                        report(download(font));
+                        report(download(font, wanted));
                     },
                 )),
         )
@@ -553,7 +558,7 @@ fn list() -> impl IntoElement {
                     ui::button(SharedString::from(format!("fonts-get-{i}")), label, ui::Variant::Ghost)
                         .on_click(move |_, _, _| {
                             close();
-                            report(download(font));
+                            report(download(font, None));
                         }),
                 )
             }),
@@ -561,7 +566,7 @@ fn list() -> impl IntoElement {
 }
 
 /// Fetches `font`, then has it drawn where it was missing.
-fn download(font: &'static Font) -> CommandResult {
+fn download(font: &'static Font, wanted: Option<Wanted>) -> CommandResult {
     let folder = folder()?;
     let mut files: Vec<_> = [&FONTS[0], font].into_iter().filter(|f| !f.there(&folder)).collect();
     files.dedup_by_key(|f| f.family);
@@ -573,7 +578,7 @@ fn download(font: &'static Font) -> CommandResult {
             std::fs::copy(from.join(f.name()), folder.join(f.name())).map_err(|e| e.to_string())?;
         }
         if !files.is_empty() {
-            return arrived(font, &folder);
+            return arrived(font, &folder, wanted);
         }
     }
     crate::outside_the_app()?;
@@ -597,14 +602,13 @@ fn download(font: &'static Font) -> CommandResult {
         },
         move |result| {
             result?;
-            arrived(font, &folder)
+            arrived(font, &folder, wanted)
         },
     )
 }
 
-fn arrived(font: &'static Font, folder: &Path) -> CommandResult {
+fn arrived(font: &'static Font, folder: &Path, wanted: Option<Wanted>) -> CommandResult {
     give(folder);
-    let wanted = WANTED.take().filter(|w| std::ptr::eq(w.font, font));
     let redrawn = match wanted.as_ref().and_then(|w| w.shows_marks) {
         // It may have been closed meanwhile.
         Some(doc)
@@ -672,16 +676,20 @@ pub fn register_commands() {
                     UI.get().ok_or("Quire is still starting")?.open.set(true);
                     return Ok(json!({}));
                 };
+                let built_in = ["Latin", "Latn", "Greek", "Grek", "Cyrillic", "Cyrl"];
+                if built_in.iter().any(|s| s.eq_ignore_ascii_case(&wanted)) {
+                    return Ok(json!({ "downloaded": false, "writes": "Latin, Greek and Cyrillic" }));
+                }
                 let is = |f: &&Font| {
                     f.scripts.iter().any(|s| s.eq_ignore_ascii_case(&wanted))
-                        || f.writes.split([',', ' ']).any(|w| w.eq_ignore_ascii_case(&wanted))
+                        || f.writes.split([',', ' ']).any(|w| w != "and" && w.eq_ignore_ascii_case(&wanted))
                 };
                 let font = FONTS.iter().find(is).ok_or_else(|| format!("Quire knows no font for \"{wanted}\""))?;
                 if folder().is_ok_and(|f| font.there(&f) && FONTS[0].there(&f)) {
                     ready();
                     return Ok(json!({ "downloaded": false, "writes": font.writes }));
                 }
-                download(font)
+                download(font, None)
             }),
     );
 }

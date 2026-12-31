@@ -197,6 +197,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         measure::init_with_workspace(ws);
         compare::init(ws);
         carry_dialog::init();
+        carry_dialog::watch_active(ws);
         ocr::init(ws);
         ocr_files::init(ws);
         font_files::init(ws);

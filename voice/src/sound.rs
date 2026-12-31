@@ -25,6 +25,8 @@ struct Queue {
     /// The last sentence that was played to its end.
     done: Option<u64>,
     failed: bool,
+    /// Not every device can pause: those are given silence.
+    paused: bool,
 }
 
 /// What is to be heard, shared with the thread that feeds the device.
@@ -79,7 +81,8 @@ impl Playlist {
         let step = RATE as f64 / rate as f64;
         for frame in out.chunks_mut(channels) {
             let mut value = 0.;
-            if let Some(item) = queue.items.front() {
+            let paused = queue.paused;
+            if let Some(item) = queue.items.front().filter(|_| !paused) {
                 value = table.at(&item.speech.samples, queue.at);
                 let end = item.speech.samples.len() as f64;
                 queue.at += step;
@@ -156,7 +159,7 @@ impl Output {
 
     pub fn play(&mut self, on: bool) -> Result<(), String> {
         if on != self.playing {
-            // Not every system can pause; those go on with silence.
+            self.playlist.lock().paused = !on;
             let done = if on { self.stream.play() } else { self.stream.pause() };
             if on {
                 done.map_err(|e| format!("Sound can't be played: {e}"))?;
@@ -241,6 +244,12 @@ mod tests {
         }
         assert_eq!(words, [(7, 0), (7, 2), (7, 2), (8, 0), (8, 0)]);
         assert_eq!(list.done(), Some(7));
+        // Paused on a device that can't: silence, and nothing is missed.
+        list.lock().paused = true;
+        let at = list.lock().at;
+        list.fill(&mut quarter, 1, RATE, &table);
+        assert!(quarter.iter().all(|x| *x == 0.) && list.lock().at == at);
+        list.lock().paused = false;
         list.lock().behind = 0.2;
         list.clear();
         assert_eq!((list.now(), list.done()), (None, None));

@@ -132,6 +132,8 @@ struct Ui {
 }
 
 thread_local! {
+    /// Counts how often reading was started or paused.
+    static TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     /// Where to start once the voice is there.
@@ -176,6 +178,16 @@ pub fn init(ws: Workspace) {
             });
             if changed.is_some() {
                 go_on_here();
+            }
+        });
+    });
+    // Paused, nothing else sees that the pages changed.
+    effect(move || {
+        let Some(doc) = ui.doc.get().filter(|d| d.name.is_alive()) else { return };
+        doc.look.get();
+        untrack(|| {
+            if !ui.playing.get() {
+                tick();
             }
         });
     });
@@ -288,10 +300,15 @@ fn on_screen(doc: Doc) -> Option<GlyphPos> {
 }
 
 /// Goes on reading at the sentence and word around `to`.
-pub fn jump(to: GlyphPos) {
+pub fn jump(mut to: GlyphPos) {
     SESSION.with(|s| {
         let mut slot = s.borrow_mut();
         let Some(s) = slot.as_mut() else { return };
+        // The page may have been deleted.
+        let last = s.doc.page_count().saturating_sub(1);
+        if to.page > last {
+            to = GlyphPos { page: last, glyph: 0 };
+        }
         let script = s.script(to.page);
         let index = script.iter().position(|x| x.glyphs().end > to.glyph).unwrap_or(script.len());
         s.restart(to.page, index);
@@ -358,13 +375,16 @@ fn set_playing(on: bool) {
         return;
     }
     ui.playing.set(on);
+    let turn = TURN.get() + 1;
+    TURN.set(turn);
     ui.waiting.set(on && ui.at.get_untracked().is_none());
     if on {
         // Only as long as the window: it can be closed in mid-sentence.
         spawn_for(ui.playing, async move {
             loop {
                 sleep(TICK).await;
-                if !ui.playing.get_untracked() {
+                // Paused, or paused and started again in the meantime.
+                if !ui.playing.get_untracked() || TURN.get() != turn {
                     break;
                 }
                 tick();
@@ -599,8 +619,16 @@ pub fn bar(doc: Doc) -> AnyElement {
                     icon_button("aloud-next", Icon::SkipForward, "Next sentence", false)
                         .on_click(|_, _, _| step(true)),
                 )
-                .child(div().flex_none().child(ripplet::controls::select("aloud-voice", ui.speaker, voices)))
-                .child(div().flex_none().child(ripplet::controls::select("aloud-speed", ui.speed, speeds)))
+                .child(
+                    div().flex_none().child(
+                        ripplet::controls::select("aloud-voice", ui.speaker, voices).aria_label("Voice"),
+                    ),
+                )
+                .child(
+                    div().flex_none().child(
+                        ripplet::controls::select("aloud-speed", ui.speed, speeds).aria_label("Speed"),
+                    ),
+                )
                 .when(ui.waiting.get(), |d| {
                     d.child(
                         div()

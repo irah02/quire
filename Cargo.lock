@@ -7421,6 +7421,7 @@ dependencies = [
 [[package]]
 name = "ripplet"
 version = "2.4.3"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#826f6eb8c3b3cb8bd651e410f1a539bc129920a1"
 dependencies = [
  "ashpd 0.13.13",
  "futures",
@@ -7441,6 +7442,7 @@ dependencies = [
 [[package]]
 name = "ripplet-macros"
 version = "2.4.3"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#826f6eb8c3b3cb8bd651e410f1a539bc129920a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7450,10 +7452,12 @@ dependencies = [
 [[package]]
 name = "ripplet-reactive"
 version = "2.4.3"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#826f6eb8c3b3cb8bd651e410f1a539bc129920a1"
 
 [[package]]
 name = "ripplet-update"
 version = "2.4.3"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#826f6eb8c3b3cb8bd651e410f1a539bc129920a1"
 dependencies = [
  "ed25519-dalek",
  "ripplet",
@@ -8578,7 +8582,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.42.1",
+ "skrifa 0.47.0",
  "yazi",
  "zeno",
 ]

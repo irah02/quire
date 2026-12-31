@@ -69,6 +69,10 @@ struct Ui {
     levels: [Signal<usize>; LEVELS],
     styles: Signal<Arc<Vec<StyleInfo>>>,
     error: Signal<String>,
+    title_open: Signal<bool>,
+    title: Signal<String>,
+    /// The bookmark being renamed; `None` for a new one.
+    renamed: Signal<Option<Vec<usize>>>,
 }
 
 thread_local! {
@@ -83,6 +87,9 @@ pub fn init() {
         levels: std::array::from_fn(|_| signal(0usize)),
         styles: signal(Arc::new(Vec::new())),
         error: signal(String::new()),
+        title_open: signal(false),
+        title: signal(String::new()),
+        renamed: signal(None),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
@@ -244,14 +251,9 @@ fn style_from_value(styles: &[StyleInfo], value: &Value) -> Result<TextStyle, St
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = try_ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            ui.open.set(false);
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.open, ui.title_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 /// Reads the styles off the UI thread, then either applies the chosen levels
@@ -267,7 +269,7 @@ fn start_styles(_ws: Workspace, doc: Doc, levels_arg: Option<Vec<Value>>) -> Com
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("styles.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -383,8 +385,9 @@ fn confirm_styles(ui: Ui) {
     let mut levels = Vec::new();
     for level in ui.levels {
         let picked = level.get_untracked();
+        // A level left empty, as where a style is only in some chapters.
         if picked == 0 {
-            break;
+            continue;
         }
         if let Some(style) = styles.get(picked - 1) {
             levels.push(style.engine());
@@ -425,11 +428,16 @@ fn styles_body(ui: Ui) -> impl IntoElement {
                     .text_color(t.muted)
                     .child(format!("Level {}", level + 1)),
             )
-            .child(div().flex_1().child(select(
-                SharedString::from(format!("bookmark-style-level-{level}")),
-                *signal,
-                options.clone(),
-            )))
+            .child(
+                div().flex_1().child(
+                    select(
+                        SharedString::from(format!("bookmark-style-level-{level}")),
+                        *signal,
+                        options.clone(),
+                    )
+                    .aria_label(format!("Level {}", level + 1)),
+                ),
+            )
     });
     div()
         .w(px(520.))
@@ -456,16 +464,141 @@ fn styles_body(ui: Ui) -> impl IntoElement {
         )
 }
 
-/// The app-wide New bookmarks from text styles modal.
+/// Asks what a new bookmark for the shown page, or the one at `path`, is to
+/// be called.
+pub fn ask_title(doc: Doc, path: Option<Vec<usize>>) {
+    let Some(ui) = try_ui() else { return };
+    let now = path.as_ref().and_then(|path| {
+        doc.outline.with_untracked(|items| sidebar::bookmark_at(items, path).map(|b| b.title.clone()))
+    });
+    batch(|| {
+        ui.doc.set(Some(doc));
+        // The selected text is most often the heading the bookmark is for.
+        ui.title.set(now.or_else(|| selected_line(doc)).unwrap_or_default());
+        ui.renamed.set(path);
+        ui.error.set(String::new());
+        ui.title_open.set(true);
+    });
+}
+
+/// The selected text, if it's short enough for a title.
+fn selected_line(doc: Doc) -> Option<String> {
+    let text = crate::selection::selected_text(doc)?;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty() && line.chars().count() <= 120).then_some(line)
+}
+
+fn confirm_title(ui: Ui) {
+    let Some(doc) = ui.doc.get_untracked() else { return ui.title_open.set(false) };
+    let title = ui.title.get_untracked().trim().to_string();
+    if title.is_empty() {
+        return ui.error.set("Type a title".into());
+    }
+    let result = ensure_editable(doc).and_then(|()| match ui.renamed.get_untracked() {
+        Some(path) => doc.apply(Edit::RenameBookmark { path, title }),
+        None => {
+            let index = doc.outline.with_untracked(|items| items.len());
+            let page = doc.current.get_untracked();
+            doc.apply(Edit::AddBookmark { parent: Vec::new(), index, title, page, left: None, top: None })
+        }
+    });
+    match result {
+        Ok(()) => ui.title_open.set(false),
+        Err(why) => ui.error.set(why),
+    }
+}
+
+fn title_body(ui: Ui) -> impl IntoElement {
+    let t = use_theme();
+    let error = ui.error.get();
+    div()
+        .w(px(380.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            text_input(ui.title)
+                .key("bookmark-title")
+                .placeholder("Title")
+                .autofocus()
+                .on_submit(move |_| confirm_title(ui)),
+        )
+        .when(!error.is_empty(), |d| {
+            d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    button("bookmark-title-cancel", "Cancel", Variant::Ghost)
+                        .on_click(move |_, _, _| ui.title_open.set(false)),
+                )
+                .child(
+                    button("bookmark-title-ok", "OK", Variant::Primary)
+                        .on_click(move |_, _, _| confirm_title(ui)),
+                ),
+        )
+}
+
+/// The app-wide bookmark modals.
 pub fn dialogs() -> AnyElement {
     let Some(ui) = try_ui() else { return div().into_any_element() };
-    crate::view::dialog(ui.open, "New bookmarks from text styles", move || styles_body(ui)).into_any_element()
+    let name = if ui.renamed.get().is_some() { "Rename bookmark" } else { "New bookmark" };
+    div()
+        .child(crate::view::dialog(ui.open, "New bookmarks from text styles", move || styles_body(ui)))
+        .child(crate::view::dialog(ui.title_open, name, move || title_body(ui)))
+        .into_any_element()
+}
+
+/// The bookmark a command names.
+fn path_arg(doc: Doc, args: &Args) -> Result<Vec<usize>, String> {
+    let path = parse_path(args.opt::<Value>("path")?)?;
+    let found = doc.outline.with_untracked(|items| sidebar::bookmark_at(items, &path).is_some());
+    if found { Ok(path) } else { Err("There is no bookmark at that path".to_string()) }
 }
 
 /// Registers the bookmark commands.
 pub fn register_commands(ws: Workspace, side: Sidebar) {
+    let path = || Param::json("path", "The bookmark's path as child indices, such as [0, 1]");
+    let editable = move || ws.doc().is_some_and(|d| d.read_only.get().is_none());
     command::register(
-        Command::new("bookmark.add", "New bookmark")
+        Command::new("bookmark.rename", "Rename bookmark")
+            .category("Pages")
+            .description("Give the bookmark at a path another title")
+            .param(path())
+            .param(Param::string("title", "The new title"))
+            .hide_from_palette()
+            .enabled_when(editable)
+            .run_with(move |args| {
+                let doc = ws.doc().ok_or("No document is open")?;
+                ensure_editable(doc)?;
+                let title: String = args.get("title")?;
+                if title.trim().is_empty() {
+                    return Err("Type a title".to_string());
+                }
+                doc.apply(Edit::RenameBookmark { path: path_arg(doc, args)?, title })?;
+                Ok(json!({ "renamed": true }))
+            }),
+    );
+    command::register(
+        Command::new("bookmark.delete", "Delete bookmark")
+            .category("Pages")
+            .description("Delete the bookmark at a path, and the bookmarks under it")
+            .param(path())
+            .hide_from_palette()
+            .enabled_when(editable)
+            .run_with(move |args| {
+                let doc = ws.doc().ok_or("No document is open")?;
+                ensure_editable(doc)?;
+                doc.apply(Edit::DeleteBookmark { path: path_arg(doc, args)? })?;
+                let left = doc.outline.with_untracked(|items| bookmark_count(items));
+                Ok(json!({ "deleted": true, "bookmarks": left }))
+            }),
+    );
+    command::register(
+        Command::new("bookmark.add", "New bookmark…")
             .category("Pages")
             .description("Add a bookmark to the current page, or to a given page, title and outline position")
             .param(Param::string("title", "Bookmark title (default \"Untitled\")").optional())
@@ -480,6 +613,12 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
             .param(Param::number("top", "Destination top in user space").optional())
             .enabled_when(move || ws.doc().is_some_and(|d| d.read_only.get().is_none()))
             .run_with(move |args| {
+                if !command::from_automation() && args.as_map().is_empty() {
+                    let doc = ws.doc().ok_or("No document is open")?;
+                    side.panel.set(Some(sidebar::OUTLINE));
+                    ask_title(doc, None);
+                    return Ok(json!({ "prompted": true }));
+                }
                 let result = command_add(ws, args)?;
                 side.panel.set(Some(sidebar::OUTLINE));
                 Ok(result)

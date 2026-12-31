@@ -58,6 +58,7 @@ pub fn init(recent: Vec<String>) {
     let Some(dir) = folder() else { return };
     spawn_local(async move {
         let found = spawn_background(async move {
+            recent.iter().for_each(|path| rename_old(&dir, path));
             sweep(&dir, &recent);
             recent.into_iter().filter_map(|p| Some((p.clone(), read(&dir, &p)?))).collect::<Vec<_>>()
         })
@@ -82,6 +83,28 @@ pub fn keep_only(recent: &[String]) {
     covers.update(|c| c.retain(|path, _| recent.contains(path)));
     if let Some(dir) = folder() {
         sweep(&dir, recent);
+    }
+}
+
+/// Finds the picture Quire 0.5 made for `path`, named after a longer form of
+/// it on Windows.
+fn rename_old(dir: &Path, path: &str) {
+    let old = file_stem(&format!(r"\\?\{path}"));
+    for part in PARTS {
+        let _ = std::fs::rename(
+            dir.join(format!("{old}{part}.png")),
+            dir.join(format!("{}{part}.png", file_stem(path))),
+        );
+    }
+}
+
+/// Names the pictures of `paths` as Quire 0.5 did on Windows.
+#[cfg(test)]
+pub fn age_names(paths: &[String]) {
+    let dir = folder().unwrap();
+    for (path, part) in paths.iter().flat_map(|p| PARTS.map(|part| (p, part))) {
+        let named = |path: &str| dir.join(format!("{}{part}.png", file_stem(path)));
+        std::fs::rename(named(path), named(&format!(r"\\?\{path}"))).unwrap();
     }
 }
 
@@ -110,7 +133,7 @@ fn read(dir: &Path, path: &str) -> Option<Cover> {
 /// a password. Waits first, so the page itself is on the screen before this.
 pub fn remember(doc: Doc, path: &Path) {
     let (Some(covers), Some(dir)) = (COVERS.get(), folder()) else { return };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).display().to_string();
+    let path = crate::files::real_path(path).display().to_string();
     let asked = doc::working_source(doc.id).is_none_or(|(_, password)| password.is_some());
     let forget = {
         let (dir, path) = (dir.clone(), path.clone());

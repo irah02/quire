@@ -337,15 +337,12 @@ impl AnnotTool {
 
     /// Whether the tool collects a freehand path while dragging.
     fn collects_path(self) -> bool {
-        matches!(
-            self,
-            AnnotTool::Ink
-                | AnnotTool::FreehandHighlight
-                | AnnotTool::Polygon
-                | AnnotTool::PolyLine
-                | AnnotTool::Cloud
-                | AnnotTool::Eraser
-        )
+        matches!(self, AnnotTool::Ink | AnnotTool::FreehandHighlight | AnnotTool::Eraser)
+    }
+
+    /// Whether its corners are clicked one by one, as when measuring.
+    pub fn has_corners(self) -> bool {
+        matches!(self, AnnotTool::Polygon | AnnotTool::PolyLine | AnnotTool::Cloud)
     }
 
     /// A sample shape of this tool, for the engine's default style.
@@ -433,6 +430,9 @@ pub(crate) fn parse_color(value: &Value) -> Result<Rgb, String> {
         Value::String(text) => {
             let hex = text.trim().trim_start_matches('#');
             let digits = |s: &str| u8::from_str_radix(s, 16).ok().map(|v| f64::from(v) / 255.0);
+            if !hex.is_ascii() {
+                return Err(format!("invalid colour `{text}` (use #rrggbb)"));
+            }
             let rgb = match hex.len() {
                 3 => {
                     let d = |i: usize| digits(&hex[i..=i].repeat(2));
@@ -529,6 +529,9 @@ struct Draft {
     page: usize,
     tool: AnnotTool,
     points: Vec<[f32; 2]>,
+    /// Where the pointer is, for shapes made of clicked corners.
+    hover: Option<[f32; 2]>,
+    look: usize,
 }
 
 thread_local! {
@@ -595,11 +598,25 @@ pub fn watch_active(ws: Workspace) {
         if ui.composer_open.get_untracked()
             && COMPOSER_DOC.with(|d| d.borrow().is_some_and(|doc| Some(doc.id) != active))
         {
+            // What was typed is kept, as when saving.
+            if let Some(doc) = COMPOSER_DOC.with(|d| *d.borrow())
+                && still_there(doc)
+                && let Err(error) = commit_open(doc)
+            {
+                toast::error(error);
+            }
             ui.composer_open.set(false);
             COMPOSER.with(|c| *c.borrow_mut() = None);
             COMPOSER_DOC.with(|d| *d.borrow_mut() = None);
         }
     });
+    if let Some(ui) = UI.with(|slot| *slot.borrow()) {
+        crate::doc::close_with_document(ws, ui.stamp_open, move || ui.stamp_doc.get().map(|d| d.id));
+    }
+}
+
+fn still_there(doc: Doc) -> bool {
+    crate::doc::with_document(doc.id, |_| ()).is_some()
 }
 
 /// The login name new comments are authored under.
@@ -796,6 +813,9 @@ pub fn annotation_at(
     content_x: f32,
     content_y: f32,
 ) -> Option<(usize, usize)> {
+    if crate::doc::with_document(doc.id, |d| d.comments_hidden()).unwrap_or(false) {
+        return None;
+    }
     let page = layout.page_at_point(content_x, content_y)?;
     let info = pages.get(page)?;
     let [vx, vy] = content_to_view(layout, page, info, content_x, content_y)?;
@@ -862,6 +882,11 @@ pub fn focus_annotation(doc: Doc, page: usize, index: usize) {
 /// text markup's quads.
 fn stroke_touches(points: &[[f32; 2]], a: &AnnotInfo, info: &PageInfo, reach: f32) -> bool {
     let rects: Vec<[f32; 4]> = a.quads.iter().map(|q| quad_view_rect(info, q)).collect();
+    stroke_near(points, &rects, reach)
+}
+
+/// Whether a stroke comes within `reach` of one of the boxes.
+fn stroke_near(points: &[[f32; 2]], rects: &[[f32; 4]], reach: f32) -> bool {
     let near = |p: &[f32; 2]| {
         rects.iter().any(|r| {
             p[0] >= r[0] - reach && p[0] <= r[2] + reach && p[1] >= r[1] - reach && p[1] <= r[3] + reach
@@ -1010,38 +1035,19 @@ fn confirm_composer() {
         close_composer();
         return;
     };
-    let text = ui.composer_text.get_untracked();
+    // A text box or reply without text would be there without being seen.
+    let needs_text = match &composer {
+        Composer::Add { shape, .. } => matches!(shape, Shape::TextBox { .. }),
+        Composer::Reply { .. } => true,
+        _ => false,
+    };
+    if needs_text && ui.composer_text.with_untracked(|t| t.trim().is_empty()) {
+        close_composer();
+        return;
+    }
     let before: HashSet<(usize, usize)> = doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
     let is_new = matches!(composer, Composer::Add { .. } | Composer::Reply { .. });
-    let result = match &composer {
-        Composer::Add { page, shape, style } => doc.apply(Edit::AddAnnotation(NewAnnotation {
-            page: *page,
-            shape: shape.clone(),
-            style: (**style).clone(),
-            contents: text.trim_end_matches(['\n', '\r']).to_string(),
-            author: author(),
-        })),
-        Composer::Edit { page, index } => {
-            doc.apply(Edit::SetAnnotationContents { page: *page, index: *index, text })
-        }
-        Composer::Reply { page, index } => {
-            doc.apply(Edit::ReplyToAnnotation { page: *page, index: *index, text, author: author() })
-        }
-        Composer::Replace { page, quads } => {
-            let strike =
-                Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
-            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
-            doc.apply(Edit::ReplaceText {
-                page: *page,
-                quads: quads.clone(),
-                text,
-                author: author(),
-                strike,
-                caret,
-            })
-        }
-    };
-    match result {
+    match doc.apply(composer_edit(&composer, ui.composer_text.get_untracked())) {
         Ok(()) => {
             if is_new {
                 let after = doc.annotations.get_untracked();
@@ -1058,6 +1064,63 @@ fn confirm_composer() {
             ui.composer_error.set(e);
         }
     }
+}
+
+/// The edit that OK in the comment box makes.
+fn composer_edit(composer: &Composer, text: String) -> Edit {
+    match composer {
+        Composer::Add { page, shape, style } => Edit::AddAnnotation(NewAnnotation {
+            page: *page,
+            shape: shape.clone(),
+            style: (**style).clone(),
+            contents: text.trim_end_matches(['\n', '\r']).to_string(),
+            author: author(),
+        }),
+        Composer::Edit { page, index } => Edit::SetAnnotationContents { page: *page, index: *index, text },
+        Composer::Reply { page, index } => {
+            Edit::ReplyToAnnotation { page: *page, index: *index, text, author: author() }
+        }
+        Composer::Replace { page, quads } => {
+            let strike =
+                Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
+            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
+            Edit::ReplaceText { page: *page, quads: quads.clone(), text, author: author(), strike, caret }
+        }
+    }
+}
+
+/// Whether the comment box is open for `doc` with something typed (tracked).
+pub fn has_open_text(doc: Doc) -> bool {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return false };
+    if !ui.composer_open.get() || COMPOSER_DOC.with(|d| d.borrow().is_none_or(|d| d.id != doc.id)) {
+        return false;
+    }
+    let text = ui.composer_text.get();
+    COMPOSER.with(|c| match c.borrow().as_ref() {
+        Some(Composer::Edit { page, index }) => doc.annotations.with(|all| {
+            all.iter()
+                .any(|a| a.key() == (*page, *index) && a.contents.as_deref().unwrap_or_default() != text)
+        }),
+        Some(_) => !text.trim().is_empty(),
+        None => false,
+    })
+}
+
+/// What OK in the comment box would do to `doc`, for a backup.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    let ui = UI.with(|slot| *slot.borrow()).filter(|_| untrack(|| has_open_text(doc)))?;
+    COMPOSER.with(|c| c.borrow().as_ref().map(|c| composer_edit(c, ui.composer_text.get_untracked())))
+}
+
+/// Presses OK in the comment box if something is typed there, so that saving
+/// or quitting doesn't miss it. If it can't be written, the box stays open.
+pub fn commit_open(doc: Doc) -> Result<(), String> {
+    if !untrack(|| has_open_text(doc)) {
+        return Ok(());
+    }
+    confirm_composer();
+    let ui = ui();
+    if ui.composer_open.get_untracked() { Err(ui.composer_error.get_untracked()) } else { Ok(()) }
 }
 
 /// The app-wide comment composer modal, shown while it is open.
@@ -1139,7 +1202,14 @@ fn composer_body(ui: Ui) -> impl IntoElement {
 /// Starts a drawing/placing gesture for `doc` on `page`, at a view-space point.
 pub fn draft_start(doc: Doc, page: usize, tool: AnnotTool, view_pt: [f32; 2]) {
     DRAFT.with(|d| {
-        *d.borrow_mut() = Some(Draft { doc: doc.id, page, tool, points: vec![view_pt] });
+        *d.borrow_mut() = Some(Draft {
+            doc: doc.id,
+            page,
+            tool,
+            points: vec![view_pt],
+            hover: None,
+            look: doc.look.get_untracked(),
+        });
     });
 }
 
@@ -1167,6 +1237,7 @@ pub fn draft_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content_x: f32,
                 }
             }
             AnnotTool::Note => {}
+            tool if tool.has_corners() => draft.hover = Some(view_pt),
             _ => {
                 if draft.points.len() < 2 {
                     draft.points.push(view_pt);
@@ -1186,6 +1257,103 @@ pub fn cancel_draft() {
 
 /// Finishes the current gesture, applying the edit or opening the composer.
 pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
+    if with_corners(doc, |_| ()).is_none() {
+        return finish_draft(doc);
+    }
+    // One corner is placed; a drag placed two.
+    with_corners(doc, |draft| {
+        if let (Some(at), Some(last)) = (draft.hover, draft.points.last())
+            && (at[0] - last[0]).hypot(at[1] - last[1]) > 4.0
+        {
+            draft.points.push(at);
+        }
+    });
+    Ok(None)
+}
+
+/// Runs `f` with the shape whose corners are being placed, if there is one
+/// for the tool in use. A changed page or another tool ends it.
+fn with_corners<R>(doc: Doc, f: impl FnOnce(&mut Draft) -> R) -> Option<R> {
+    let commenting = crate::view::state().tool.get_untracked() == crate::view::Tool::Comment;
+    DRAFT.with(|d| {
+        let mut slot = d.borrow_mut();
+        let draft = slot.as_mut().filter(|d| d.tool.has_corners() && d.doc == doc.id)?;
+        if !commenting || draft.tool != active_tool() || draft.look != doc.look.get_untracked() {
+            *slot = None;
+            return None;
+        }
+        Some(f(draft))
+    })
+}
+
+/// Whether a shape's corners are being placed.
+pub fn placing_corners(doc: Doc) -> bool {
+    with_corners(doc, |_| ()).is_some()
+}
+
+/// A press with a tool whose corners are clicked. A double click, or one on
+/// the first corner, ends the shape.
+pub fn corner_pressed(
+    doc: Doc,
+    page: usize,
+    tool: AnnotTool,
+    at: [f32; 2],
+    clicks: usize,
+    zoom: f32,
+) -> Result<(), String> {
+    let near = |p: [f32; 2]| (p[0] - at[0]).hypot(p[1] - at[1]) * zoom <= 8.0;
+    let ends = with_corners(doc, |draft| {
+        if draft.page != page {
+            return None;
+        }
+        let closes = tool != AnnotTool::PolyLine && draft.points.len() >= 3 && near(draft.points[0]);
+        if clicks < 2 && !closes {
+            draft.points.push(at);
+        }
+        draft.hover = None;
+        Some(clicks >= 2 || closes)
+    });
+    match ends.flatten() {
+        Some(true) => finish_corners(doc),
+        Some(false) => Ok(()),
+        None => {
+            draft_start(doc, page, tool, at);
+            Ok(())
+        }
+    }
+}
+
+/// Makes the shape of the corners placed so far.
+pub fn finish_corners(doc: Doc) -> Result<(), String> {
+    let few = with_corners(doc, |draft| {
+        let least = if draft.tool == AnnotTool::PolyLine { 2 } else { 3 };
+        (draft.points.len() < least).then_some(least)
+    });
+    match few {
+        None => Ok(()),
+        Some(Some(least)) => Err(format!("It needs at least {least} corners")),
+        Some(None) => finish_draft(doc).map(|_| ()),
+    }
+}
+
+/// Takes the last corner back.
+pub fn undo_corner(doc: Doc) -> bool {
+    let left = with_corners(doc, |draft| {
+        draft.points.pop();
+        draft.points.len()
+    });
+    if left == Some(0) {
+        cancel_corners();
+    }
+    left.is_some()
+}
+
+/// Gives up the shape whose corners are being placed.
+pub fn cancel_corners() {
+    DRAFT.with(|d| _ = d.borrow_mut().take_if(|d| d.tool.has_corners()));
+}
+
+fn finish_draft(doc: Doc) -> Result<Option<Value>, String> {
     let Some(draft) = DRAFT.with(|d| d.borrow_mut().take()) else { return Ok(None) };
     if draft.doc != doc.id {
         return Ok(None);
@@ -1315,6 +1483,7 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             Ok(Some(added_result(doc, draft.page, &before)?.unwrap_or(Value::Null)))
         }
         AnnotTool::Callout => {
+            upright(&info, "A callout")?;
             let mut r =
                 [first[0].min(last[0]), first[1].min(last[1]), first[0].max(last[0]), first[1].max(last[1])];
             if r[2] - r[0] < 12.0 || r[3] - r[1] < 12.0 {
@@ -1354,6 +1523,7 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
         AnnotTool::Attach => {
             let at = view_point_to_user(&info, first);
             let page = draft.page;
+            let look = doc.look.get_untracked();
             spawn_local(async move {
                 let Some(paths) =
                     crate::doc::ask_open(doc, ripplet::dialogs::OpenDialog::files().prompt("Attach File"))
@@ -1362,6 +1532,10 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
                     return;
                 };
                 let Some(path) = paths.first() else { return };
+                if doc.look.get_untracked() != look {
+                    toast::error("The document changed in the meantime: attach the file again");
+                    return;
+                }
                 if let Err(error) = attach_file(doc, page, at, path) {
                     toast::error(error);
                 }
@@ -1374,17 +1548,22 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             let path: Vec<[f64; 2]> = points.iter().map(|p| view_point_to_user(&info, *p)).collect();
-            let radius = f64::from(ui().width.get_untracked().max(4.0));
+            let radius = f64::from(eraser_radius());
             let annotations = doc.annotations.get_untracked();
             let targets: Vec<usize> = annotations
                 .iter()
-                .filter(|a| a.page == draft.page && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight"))
+                .filter(|a| {
+                    a.page == draft.page
+                        && !a.locked
+                        && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight")
+                        && stroke_near(&points, &[annotation_view_rect(a, &info)], radius as f32)
+                })
                 .map(|a| a.index)
                 .collect();
             // Text highlights, underlines and strike-outs the stroke crosses
             // go as a whole (they have no strokes to rub out).
             let reach = radius as f32;
-            let mut markups: Vec<usize> = annotations
+            let markups: Vec<usize> = annotations
                 .iter()
                 .filter(|a| {
                     a.page == draft.page
@@ -1397,14 +1576,17 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             if targets.is_empty() && markups.is_empty() {
                 return Ok(Some(json!({ "erased": 0 })));
             }
-            let mut edits: Vec<Edit> = targets
+            // From the highest down, as one that goes shifts those after it:
+            // a drawing rubbed out whole goes too.
+            let mut edits: Vec<(usize, Edit)> = targets
                 .iter()
-                .map(|&index| Edit::EraseInk { page: draft.page, index, path: path.clone(), radius })
+                .map(|&index| (index, Edit::EraseInk { page: draft.page, index, path: path.clone(), radius }))
+                .chain(
+                    markups.iter().map(|&index| (index, Edit::DeleteAnnotation { page: draft.page, index })),
+                )
                 .collect();
-            // Erasing ink never removes an annotation, so these indices hold;
-            // delete from the highest so the others don't shift.
-            markups.sort_unstable_by(|a, b| b.cmp(a));
-            edits.extend(markups.iter().map(|&index| Edit::DeleteAnnotation { page: draft.page, index }));
+            edits.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+            let edits: Vec<Edit> = edits.into_iter().map(|(_, edit)| edit).collect();
             let erased = targets.len() + markups.len();
             if edits.len() == 1 {
                 if let Some(edit) = edits.into_iter().next() {
@@ -1842,6 +2024,7 @@ fn command_add(ws: Workspace, args: &Args) -> CommandResult {
             }
         }
         AnnotTool::Callout => {
+            upright(&info, "A callout")?;
             let r = rect.unwrap_or([72.0, 72.0, 262.0, 132.0]);
             let rect_user = view_rect_to_user(&info, r);
             let point_view = match args.opt::<Value>("point")?.as_ref() {
@@ -2116,7 +2299,7 @@ fn command_summarize(ws: Workspace, args: &Args) -> CommandResult {
                 return Err(jobs::CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("comments.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -2164,7 +2347,7 @@ fn start_comment_export(
                 return Err(jobs::CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open("comments.pdf".to_string(), None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -2265,6 +2448,10 @@ fn command_export(ws: Workspace, args: &Args) -> CommandResult {
     Ok(json!({ "prompted": true, "format": format_name }))
 }
 
+fn comments_text(n: usize) -> String {
+    if n == 1 { "1 comment".to_string() } else { format!("{n} comments") }
+}
+
 /// Imports comments from XFDF/FDF files or another PDF onto `doc`.
 fn import_comment_paths(doc: Doc, paths: &[std::path::PathBuf]) -> Result<Value, String> {
     ensure_editable(doc)?;
@@ -2274,11 +2461,20 @@ fn import_comment_paths(doc: Doc, paths: &[std::path::PathBuf]) -> Result<Value,
     let mut imported = 0usize;
     let mut files = Vec::new();
     for path in paths {
-        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         let name =
             path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let before = comment_count(doc);
-        doc.apply(Edit::ImportData { name: name.clone(), bytes: std::sync::Arc::new(bytes) })?;
+        let done =
+            std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display())).and_then(
+                |bytes| doc.apply(Edit::ImportData { name: name.clone(), bytes: std::sync::Arc::new(bytes) }),
+            );
+        if let Err(e) = done {
+            // Those before it are in the document already.
+            return Err(match files.len() {
+                0 => e,
+                _ => format!("{name}: {e}. Before it, {} came in", comments_text(imported)),
+            });
+        }
         let after = comment_count(doc);
         let added = after.saturating_sub(before);
         imported += added;
@@ -2289,7 +2485,9 @@ fn import_comment_paths(doc: Doc, paths: &[std::path::PathBuf]) -> Result<Value,
         }));
     }
     if imported > 0 {
-        toast::success(format!("Imported {imported} comment{}", if imported == 1 { "" } else { "s" }));
+        toast::success(format!("Imported {}", comments_text(imported)));
+    } else {
+        toast::info("There were no new comments to import");
     }
     Ok(json!({
         "imported": imported,
@@ -2549,6 +2747,16 @@ fn stamp_body(ui_handle: Ui) -> impl IntoElement {
 
 /// The `annot.replace` command: replaces selected text (or given quads/rect)
 /// with a grouped strikeout and caret holding replacement text.
+/// An error on turned pages, for what would be turned with them.
+fn upright(info: &PageInfo, what: &str) -> Result<(), String> {
+    match info.rotation % 360 {
+        0 => Ok(()),
+        _ => Err(format!(
+            "{what} would lie on its side on this turned page. Use a text box, or strike-out with a note"
+        )),
+    }
+}
+
 fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
     ensure_editable(doc)?;
@@ -2601,6 +2809,9 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
         }
         (page, quads)
     };
+    if let Some(info) = pages.get(page) {
+        upright(info, "Replacement text")?;
+    }
     if let Some(text) = text {
         let strike = Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
         let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
@@ -2816,9 +3027,13 @@ pub fn register_commands(ws: Workspace) {
             AnnotTool::Ellipse => "Drag an oval on the page".to_string(),
             AnnotTool::Line => "Drag a line on the page".to_string(),
             AnnotTool::Arrow => "Drag an arrow on the page".to_string(),
-            AnnotTool::Polygon => "Drag out a polygon on the page".to_string(),
-            AnnotTool::PolyLine => "Drag out connected lines on the page".to_string(),
-            AnnotTool::Cloud => "Drag out a cloud on the page".to_string(),
+            AnnotTool::Polygon => {
+                "Click the corners of a polygon; a double click or Enter ends it".to_string()
+            }
+            AnnotTool::PolyLine => {
+                "Click the points of connected lines; a double click or Enter ends them".to_string()
+            }
+            AnnotTool::Cloud => "Click the corners of a cloud; a double click or Enter ends it".to_string(),
             AnnotTool::Ink => "Draw freehand on the page".to_string(),
             AnnotTool::FreehandHighlight => "Sweep a translucent highlight across the page".to_string(),
             AnnotTool::FreeText => "Drag a box and type text in it".to_string(),
@@ -2989,6 +3204,11 @@ fn view_point_screen(
 }
 
 /// Paints a small filled square/dot at window coordinates.
+/// How far the eraser reaches, in points.
+fn eraser_radius() -> f32 {
+    (ui().width.get_untracked() / 2.).max(4.0)
+}
+
 fn paint_dot(window: &mut Window, x: f32, y: f32, radius: f32, color: Hsla) {
     let b = Bounds::new(point(px(x - radius), px(y - radius)), size(px(radius * 2.), px(radius * 2.)));
     window.paint_quad(fill(b, color));
@@ -3026,6 +3246,8 @@ pub fn paint_draft(
     let line = (ui.width.get_untracked().max(1.0) * zoom).max(1.5);
     match draft.tool {
         AnnotTool::Ink | AnnotTool::FreehandHighlight | AnnotTool::Eraser => {
+            // As wide as what it takes away.
+            let line = if draft.tool == AnnotTool::Eraser { eraser_radius() * 2. * zoom } else { line };
             if draft.points.len() < 2 {
                 let (x, y) = view_point_screen(first, page_bounds, zoom, rotation, info);
                 paint_dot(window, x, y, (line / 2.).max(1.5), preview);
@@ -3042,25 +3264,30 @@ pub fn paint_draft(
                 }
             }
         }
+        tool if tool.has_corners() && !placing_corners(doc) => {}
         AnnotTool::Line | AnnotTool::Arrow | AnnotTool::Polygon | AnnotTool::PolyLine | AnnotTool::Cloud => {
-            if draft.points.len() >= 2
-                && matches!(draft.tool, AnnotTool::Polygon | AnnotTool::PolyLine | AnnotTool::Cloud)
-            {
-                for pair in draft.points.windows(2) {
-                    let (x0, y0) = view_point_screen(pair[0], page_bounds, zoom, rotation, info);
-                    let (x1, y1) = view_point_screen(pair[1], page_bounds, zoom, rotation, info);
-                    paint_dot(window, x0, y0, (line / 2.).max(1.25), preview);
-                    paint_dot(window, x1, y1, (line / 2.).max(1.25), preview);
+            let mut corners = draft.points.clone();
+            corners.extend(draft.hover);
+            let screen: Vec<(f32, f32)> =
+                corners.iter().map(|p| view_point_screen(*p, page_bounds, zoom, rotation, info)).collect();
+            let mut side = |(x0, y0): (f32, f32), (x1, y1): (f32, f32), color: Hsla| {
+                let steps = (((x1 - x0).hypot(y1 - y0) / 2.0).ceil() as usize).clamp(1, 600);
+                for step in 0..=steps {
+                    let t = step as f32 / steps as f32;
+                    paint_dot(window, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (line / 2.).max(1.5), color);
                 }
+            };
+            for pair in screen.windows(2) {
+                side(pair[0], pair[1], preview);
             }
-            let last = *draft.points.last().unwrap_or(&first);
-            let (x0, y0) = view_point_screen(first, page_bounds, zoom, rotation, info);
-            let (x1, y1) = view_point_screen(last, page_bounds, zoom, rotation, info);
-            let dist = (x1 - x0).hypot(y1 - y0);
-            let steps = ((dist / 2.0).ceil() as usize).clamp(1, 600);
-            for step in 0..=steps {
-                let t = step as f32 / steps as f32;
-                paint_dot(window, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (line / 2.).max(1.5), preview);
+            // How it would close if it ended here.
+            if matches!(draft.tool, AnnotTool::Polygon | AnnotTool::Cloud) && screen.len() > 2 {
+                side(screen[screen.len() - 1], screen[0], Hsla { a: preview.a * 0.35, ..preview });
+            }
+            if draft.tool.has_corners() {
+                for &(x, y) in &screen[..draft.points.len()] {
+                    paint_dot(window, x, y, (line / 2.).max(3.), preview);
+                }
             }
         }
         AnnotTool::Rectangle
@@ -3218,6 +3445,11 @@ fn comment_card(doc: Doc, a: &AnnotInfo, depth: usize, selected: bool, read_only
     let card = div()
         .id(SharedString::from(format!("comment-card-{page}-{index}")))
         .debug_selector(move || format!("comment-{page}-{index}"))
+        .role(ripplet::gpui::Role::Button)
+        .aria_label(format!("{kind}, page {}, {author}: {text}", page + 1))
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
         .flex()
         .flex_col()
         .gap_1()
@@ -3571,6 +3803,16 @@ thread_local! {
     static GESTURE: std::cell::Cell<Option<Gesture>> = const { std::cell::Cell::new(None) };
 }
 
+/// Marks that belong to words of the page.
+fn on_text(a: &AnnotInfo) -> bool {
+    matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+}
+
+/// Forgets a running drag, changing nothing.
+pub fn cancel_gesture() {
+    GESTURE.set(None);
+}
+
 /// Subtypes the engine can resize (`Edit::ResizeAnnotation`).
 fn resizable(subtype: &str) -> bool {
     matches!(subtype, "Square" | "Circle" | "FreeText")
@@ -3604,6 +3846,7 @@ pub fn gesture_start(
     if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
         && let Some(a) = find(key)
         && !a.locked
+        && !on_text(a)
     {
         let rect = annotation_view_rect(a, info);
         if resizable(&a.subtype) {
@@ -3628,7 +3871,8 @@ pub fn gesture_start(
     if doc.current.get_untracked() != key.0 {
         doc.current.set(key.0);
     }
-    if a.locked {
+    // Text marks stay on their words: a drag there selects text.
+    if a.locked || on_text(a) {
         return false;
     }
     let rect = annotation_view_rect(a, info);
@@ -3665,6 +3909,7 @@ pub fn drag_cursor(
     if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
         && let Some(a) = find(key)
         && !a.locked
+        && !on_text(a)
     {
         let rect = annotation_view_rect(a, info);
         if resizable(&a.subtype) {
@@ -3682,7 +3927,7 @@ pub fn drag_cursor(
         return None;
     }
     let key = annotation_at(doc, layout, pages, content_x, content_y)?;
-    (!find(key)?.locked).then_some(CursorStyle::OpenHand)
+    find(key).filter(|a| !a.locked && !on_text(a)).map(|_| CursorStyle::OpenHand)
 }
 
 /// The resize arrows for a selection handle (0 = top-left, clockwise).
@@ -3702,9 +3947,25 @@ pub fn gesture_move(layout: &Layout, pages: &[PageInfo], content_x: f32, content
     let Some(mut g) = GESTURE.get() else { return };
     let Some(info) = pages.get(g.key.0) else { return };
     if let Some(pt) = content_to_view(layout, g.key.0, info, content_x, content_y) {
-        g.now = pt;
+        g.now = kept_on_page(&g, pt, info);
         GESTURE.set(Some(g));
     }
+}
+
+/// The point `to` moved so that what is dragged stays on its page.
+fn kept_on_page(g: &Gesture, to: [f32; 2], info: &PageInfo) -> [f32; 2] {
+    if g.handle.is_some() {
+        return [to[0].clamp(0., info.width), to[1].clamp(0., info.height)];
+    }
+    let keep = |from: f32, to: f32, low: f32, high: f32, size: f32| {
+        // One that is over the edge already may stay so, but not go farther.
+        let (least, most) = ((-low).min(0.), (size - high).max(0.));
+        from + (to - from).clamp(least, most)
+    };
+    [
+        keep(g.start[0], to[0], g.rect[0], g.rect[2], info.width),
+        keep(g.start[1], to[1], g.rect[1], g.rect[3], info.height),
+    ]
 }
 
 /// The view-space rect the gesture would give its annotation now.

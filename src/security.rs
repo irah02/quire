@@ -8,6 +8,7 @@
 //! open with an error so it can be retried.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pdfcraft_engine::{Algorithm, Changes, DocId, Document, Edit, Printing, Protection};
@@ -16,7 +17,7 @@ use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, OpenFailure, Workspace};
+use crate::doc::{Doc, OpenFailure, ReadFile, Workspace};
 use crate::view::use_theme;
 
 /// One permission bit of the opening password, as Document Properties shows
@@ -130,7 +131,8 @@ impl SecurityInfo {
             None if encrypted => (None, false, false, PermissionsInfo::default(), "unknown".to_string()),
             None => (None, false, false, PermissionsInfo::all(), "unencrypted".to_string()),
         };
-        let restricted = encrypted && !owner && !permissions.all_allowed();
+        // Not by protection that was just added: that is for others.
+        let restricted = encrypted && !owner && !pending && !permissions.all_allowed();
         Self {
             encrypted,
             method,
@@ -265,10 +267,74 @@ pub fn notice_bar(ws: Workspace) -> AnyElement {
 // Opening files with passwords
 // ===========================================================================
 
+/// Files up to this many bytes are opened at once.
+const READ_AT_ONCE: u64 = 4 << 20;
+
 /// Opens `path`, showing the password prompt when the file needs a password.
+/// A large file is read in the background, so that the window goes on working.
 pub fn open_path(ws: Workspace, path: &Path) {
-    match ws.open_path_with_password(path, None) {
-        Ok(_) => {}
+    if !is_large(path) || ws.opened(path).is_some() {
+        return open_path_now(ws, path);
+    }
+    let path = path.to_path_buf();
+    // Asked for twice, it is still read once.
+    if !READING.with(|r| r.borrow_mut().insert(path.clone())) {
+        return;
+    }
+    let context = crate::doc::with_session(|s| s.open_context());
+    let of = path.clone();
+    let done = channel(move |read: Result<ReadFile, OpenFailure>| {
+        READING.with(|r| r.borrow_mut().remove(&of));
+        opened(ws, &of, read.map(|file| _ = ws.show_read(file)));
+    });
+    let from = path.clone();
+    let reader = std::thread::Builder::new().name("quire-open".into()).spawn(move || {
+        done.send(ReadFile::read(&context, &from, None));
+    });
+    if reader.is_err() {
+        READING.with(|r| r.borrow_mut().remove(&path));
+        open_path_now(ws, &path);
+    }
+}
+
+type Reading = std::thread::JoinHandle<Result<ReadFile, OpenFailure>>;
+
+thread_local! {
+    /// Files being read before there is a window to show them in.
+    static AHEAD: RefCell<HashMap<PathBuf, Reading>> = RefCell::default();
+}
+
+/// Starts to read the files Quire was launched with, while the window opens.
+pub fn read_ahead(files: &[PathBuf]) {
+    let context = crate::doc::with_session(|s| s.open_context());
+    for path in files {
+        let (context, from) = (context.clone(), path.clone());
+        let read = move || ReadFile::read(&context, &from, None);
+        if let Ok(reader) = std::thread::Builder::new().name("quire-open".into()).spawn(read) {
+            AHEAD.with(|a| a.borrow_mut().insert(path.clone(), reader));
+        }
+    }
+}
+
+/// Opens `path` before going on, for what needs the document next.
+pub fn open_path_now(ws: Workspace, path: &Path) {
+    let ahead = AHEAD.with(|a| a.borrow_mut().remove(path));
+    if let Some(read) = ahead.and_then(|reader| reader.join().ok()) {
+        return opened(ws, path, read.map(|file| _ = ws.show_read(file)));
+    }
+    opened(ws, path, ws.open_path_with_password(path, None).map(|_| ()));
+}
+
+/// Whether a file takes long enough to read that the window shouldn't wait.
+pub fn is_large(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > READ_AT_ONCE)
+}
+
+/// Asks for the password of a file that needs one, and says why another
+/// couldn't be opened.
+fn opened(ws: Workspace, path: &Path, result: Result<(), OpenFailure>) {
+    match result {
+        Ok(()) => {}
         Err(OpenFailure::NeedsPassword | OpenFailure::WrongPassword) => {
             prompt_open(ws, path.to_path_buf());
         }
@@ -316,6 +382,8 @@ struct PasswordPrompt {
 thread_local! {
     static PROMPT: RefCell<Option<PasswordPrompt>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
+    /// Files being read in the background.
+    static READING: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// Protected files waiting for their password, oldest first.
     static PENDING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
@@ -774,12 +842,22 @@ fn confirm_protect(dialog: ProtectDialog) {
         protection.copy = false;
         protection.accessibility = true;
     }
-    if algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
+    let no_low = algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low;
+    if no_low {
         protection.printing = Printing::None;
     }
+    let owner = protection.permissions_password.clone();
     match doc.apply(Edit::Protect(protection)) {
         Ok(()) => {
             close_protect(dialog);
+            if let Some(owner) = owner {
+                doc.keep_owner_password(&owner);
+            }
+            if no_low {
+                toast::info(
+                    "40-bit protection can't allow only low-resolution printing, so it forbids printing",
+                );
+            }
             toast::success("Password protection will be applied when you save");
         }
         Err(e) => {
@@ -1130,7 +1208,11 @@ pub fn protect_command(doc: Doc, args: &Args) -> Result<Value, String> {
     if protection.algorithm == Algorithm::Rc4_40 && protection.printing == Printing::Low {
         protection.printing = Printing::None;
     }
+    let owner = protection.permissions_password.clone();
     doc.apply(Edit::Protect(protection))?;
+    if let Some(owner) = owner {
+        doc.keep_owner_password(&owner);
+    }
     let mut security = snapshot_json(doc);
     if let Some(obj) = security.as_object_mut() {
         obj.insert("pending".into(), json!(true));

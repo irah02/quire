@@ -15,6 +15,7 @@
 
 mod a11y;
 mod actions;
+mod aloud;
 mod annot;
 #[cfg(test)]
 mod app_tests;
@@ -35,6 +36,7 @@ mod export;
 mod files;
 mod fillsign;
 mod find;
+mod font_files;
 mod forms;
 mod forms_author;
 mod help;
@@ -47,6 +49,7 @@ mod marks;
 mod measure;
 mod menubar;
 mod ocr;
+mod ocr_files;
 mod optimize;
 mod organize;
 mod overwrite;
@@ -57,6 +60,7 @@ mod prepress;
 mod print;
 mod properties;
 mod quickbar;
+mod reader;
 mod reading;
 mod recovery;
 mod redact;
@@ -80,6 +84,7 @@ mod view;
 mod viewer;
 mod wordcount;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -94,10 +99,11 @@ use crate::view::use_theme;
 
 fn main() {
     bench::launched();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
     let files: Arc<Vec<PathBuf>> =
         Arc::new(pdf_args(args.into_iter()).into_iter().map(PathBuf::from).collect());
+    let early = files.clone();
     App::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
@@ -108,6 +114,15 @@ fn main() {
         .font(include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf"))
         .font_family("Instrument Sans")
         .automation(true)
+        .on_start(move |_, _| {
+            bench::stage("GPUI is up, fonts added");
+            security::read_ahead(&early);
+        })
+        .on_open_files(|files| {
+            for file in files {
+                command::trigger("file.open", Args::new().with("path", file));
+            }
+        })
         .remember_window()
         .run(move || {
             let files = files.clone();
@@ -139,16 +154,16 @@ fn outside_the_app() -> Result<(), String> {
 
 /// The files to open: arguments that aren't automation flags (or a `--run`
 /// command and its JSON arguments).
-fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
+fn pdf_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut files = Vec::new();
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         if arg == "--run" {
             args.next();
-            if args.peek().is_some_and(|a| a.trim_start().starts_with('{')) {
+            if args.peek().is_some_and(|a| a.to_string_lossy().trim_start().starts_with('{')) {
                 args.next();
             }
-        } else if !arg.starts_with("--") {
+        } else if !arg.to_string_lossy().starts_with("--") {
             files.push(arg);
         }
     }
@@ -157,12 +172,13 @@ fn pdf_args(args: impl Iterator<Item = String>) -> Vec<String> {
 
 fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
     component_with(move |window, cx| {
+        bench::stage("window open");
         if let Some(dir) = data_dir()
             && let Err(error) = files::create_private_dir(&dir)
         {
             eprintln!("{error}");
         }
-        view::init(window, cx);
+        view::init(ws, window, cx);
         if two_paged {
             view::apply_two_paged();
         }
@@ -174,19 +190,23 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         organize::watch_active(ws);
         pageops::init();
         pageops::watch_active(ws);
-        files::init();
+        files::init(ws);
         jobs::init();
         marks::init(ws);
         marks::watch_active(ws);
         measure::init_with_workspace(ws);
         compare::init(ws);
         carry_dialog::init();
+        carry_dialog::watch_active(ws);
         ocr::init(ws);
+        font_files::init(ws);
         ocr::watch_active(ws);
         content::init();
         reading::init(ws);
+        aloud::init(ws);
         links::init();
         content::watch_active(ws);
+        links::watch_active(ws);
         snapshot::init();
         snapshot::watch_active(ws);
         search::init(ws);
@@ -196,15 +216,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         optimize::init();
         optimize::watch_active(ws);
         recovery::init();
-        cx.on_app_quit(move |_| {
-            files::take_back_all();
-            board::keep_note();
-            // Saved state may already have been written: write it again.
-            reading::note_all(ws);
-            ripplet::persist::flush();
-            async {}
-        })
-        .detach();
         if !cfg!(test) {
             std::thread::spawn(|| files::take_back_old(&std::env::temp_dir()));
         }
@@ -226,8 +237,11 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         edit_text::init();
         edit_text::watch_active(ws);
         redact::init();
+        redact::watch_active(ws);
         sanitize::init();
+        sanitize::watch_active(ws);
         print::init();
+        print::watch_active(ws);
         forms::init();
         forms_author::init();
         forms_author::watch_active(ws);
@@ -249,16 +263,33 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         find::bind_keys(cx);
         commands::register(ws, side);
         board::init(cx);
+        reader::init(ws);
         panes::init(ws, side);
+        bench::stage("parts set up");
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
-        commands::open_paths(ws, files.iter().cloned());
+        for file in files.iter() {
+            security::open_path_now(ws, file);
+        }
         reading::keep_layout(false);
+        bench::stage("files opening");
         menubar::install(cx, ws);
         recovery::start_autosave(ws);
         safety::watch(window, cx);
+        // Last here, so that it comes before the other clean-ups.
+        on_exit(move || {
+            board::keep_note();
+            // Saved state may already have been written: write it again.
+            reading::note_all(ws);
+        });
+        cx.on_app_quit(|_| {
+            files::take_back_all();
+            async {}
+        })
+        .detach();
         move |_, _| {
             bench::root_render();
+            bench::stage("window drawn");
             let t = use_theme();
             provide_context(t);
             let read_mode = view::state().read_mode.get();
@@ -336,12 +367,13 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(marks::dialogs())
                 .child(content::dialogs())
                 .child(search::dialogs(ws))
-                .child(jobs::dialog())
+                .child(jobs::dialogs())
                 .child(measure::dialog())
                 .child(compare::dialogs())
                 .child(carry_dialog::dialog())
                 .child(board::overlay())
                 .child(ocr::dialogs())
+                .child(font_files::dialog())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())
                 .child(standards::dialog())
@@ -547,6 +579,7 @@ fn document_tab(ws: Workspace, doc: doc::Doc, index: usize, on: bool) -> impl In
         .id(("doc-tab", id.0 as usize))
         .debug_selector(move || selector.clone())
         .role(Role::Tab)
+        .aria_label(if dirty { format!("{name}, unsaved") } else { name.clone() })
         .aria_selected(on)
         .flex()
         .items_center()

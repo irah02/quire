@@ -431,7 +431,20 @@ fn moved_tag(tag: &str, spot: &Spot, main: bool) -> String {
                 tag.replace_range(at, &list(&all));
             }
         }
-        Put::Quads(_) => {}
+        // A reply or its window: beside the words, wherever those went.
+        Put::Quads(quads) => {
+            let to = quads.iter().map(|q| bounds(&q.map(|v| v as f32)));
+            let to = to.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+            if let (Some(at), Some(to)) = (attribute(&tag, "rect"), to) {
+                let old: Vec<f64> =
+                    tag[at.clone()].split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                if let [x0, y0, x1, y1] = old[..] {
+                    let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
+                    let (x, top) = (to[2], to[3]);
+                    tag.replace_range(at, &list(&[x, top - h, x + w, top]));
+                }
+            }
+        }
     }
     tag
 }
@@ -610,5 +623,9 @@ mod tests {
         let mark = "<highlight page=\"0\" coords=\"1,1,1,1,1,1,1,1\" rect=\"1,1,1,1\"/>";
         let out = moved(mark, &Spot { page: 1, put: Put::Quads(vec![[0., 9., 5., 9., 0., 0., 5., 0.]]) });
         assert_eq!(out, "<highlight page=\"1\" coords=\"0,9,5,9,0,0,5,0\" rect=\"0,0,5,9\"/>");
+        // A reply goes along, at its own size.
+        let two = mark.to_string() + "<text page=\"0\" rect=\"1,1,3,4\" inreplyto=\"x\"/>";
+        let out = moved(&two, &Spot { page: 1, put: Put::Quads(vec![[0., 9., 5., 9., 0., 0., 5., 0.]]) });
+        assert!(out.ends_with("<text page=\"1\" rect=\"5,6,7,9\" inreplyto=\"x\"/>"), "{out}");
     }
 }

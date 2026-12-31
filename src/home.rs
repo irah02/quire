@@ -79,6 +79,10 @@ fn try_state() -> Option<State> {
 /// component setup, before opening any files.
 pub fn init() {
     let recent = persisted("recent_files", Vec::<RecentEntry>::new());
+    // Quire 0.5 wrote paths on Windows in a longer form.
+    if recent.with_untracked(|all| all.iter().any(|e| crate::files::plain_path(&e.path) != e.path)) {
+        recent.update(|all| all.iter_mut().for_each(|e| e.path = crate::files::plain_path(&e.path)));
+    }
     let pinned = persisted("pinned_folders", Vec::<String>::new());
     let state = State {
         recent,
@@ -96,6 +100,13 @@ pub fn init() {
     for &(id, _, name, _) in TOOL_GROUPS.iter().flat_map(|(_, tools)| *tools).chain(EVERYDAY) {
         command::also_called(id, name);
     }
+}
+
+/// Writes the paths and pictures as Quire 0.5 did on Windows.
+#[cfg(test)]
+pub fn age_paths() {
+    covers::age_names(&recent_paths());
+    state().recent.update(|all| all.iter_mut().for_each(|e| e.path = format!(r"\\?\{}", e.path)));
 }
 
 /// The persisted recent files, newest first (tracked).
@@ -125,12 +136,12 @@ pub fn has_recent() -> bool {
 /// Records that `path` was opened, moving it to the top of the list.
 pub fn record_opened(path: &Path, pages: usize, size: u64) {
     let Some(state) = try_state() else { return };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = crate::files::real_path(path);
     let display = path.display().to_string();
     let name = path.file_name().map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
     let entry = RecentEntry { name, path: display, opened: now_secs(), pages, size };
     state.recent.update(|list| {
-        list.retain(|e| e.path != entry.path);
+        list.retain(|e| crate::files::plain_path(&e.path) != entry.path);
         list.insert(0, entry);
         list.truncate(MAX_RECENT);
     });
@@ -161,6 +172,10 @@ pub fn open_recent(ws: Workspace, index: i64) -> CommandResult {
     let path = PathBuf::from(&entry.path);
     if !path.is_file() {
         return Err(format!("Couldn't open {}: the file is missing", entry.name));
+    }
+    if !command::from_automation() && security::is_large(&path) {
+        security::open_path(ws, &path);
+        return Ok(json!({ "opening": true, "path": entry.path }));
     }
     match ws.open_path_with_password(&path, None) {
         Ok(doc) => Ok(json!({
@@ -220,7 +235,7 @@ fn pinned_untracked() -> Vec<String> {
 
 /// Adds a folder to the home screen's pinned folders.
 pub fn pin_folder(path: PathBuf) -> CommandResult {
-    let canonical = path.canonicalize().unwrap_or(path);
+    let canonical = crate::files::real_path(&path);
     if !canonical.is_dir() {
         return Err(format!("{} is not a folder", canonical.display()));
     }
@@ -744,7 +759,7 @@ fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
         tip = format!("{tip} · {}", file_size(entry.size as usize));
     }
     let (selector, remove_selector) = (format!("recent-{index}"), format!("recent-remove-{index}"));
-    let (name, click_name) = (entry.name.clone(), entry.name.clone());
+    let name = entry.name.clone();
     let group = SharedString::from(format!("recent-card-{index}"));
     let page = match covers::of(&entry.path) {
         Some(cover) => {
@@ -782,11 +797,8 @@ fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
         .when(missing, |d| d.opacity(0.55))
         .tooltip(tooltip(tip))
         .on_click(move |_, _, _| {
-            if missing {
-                toast::error(format!("Couldn't open {click_name}: the file is missing"));
-            } else {
-                command::trigger("file.recent", Args::new().with("index", index as i64));
-            }
+            // It says so itself if the file is still missing.
+            command::trigger("file.recent", Args::new().with("index", index as i64));
         })
         .child(
             div()
@@ -1101,7 +1113,7 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
         body = body.child(empty_state(
             Icon::Search,
             "No tools match your search",
-            "Every command is in the command palette: Ctrl+Shift+P.",
+            format!("Every command is in the command palette: {}.", command::format_keys("mod-shift-p")),
         ));
     }
     body = body.child(

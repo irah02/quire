@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::doc::{Doc, Workspace};
-use crate::selection::{self, GlyphPos, Selection};
+use crate::selection::{self, GlyphPos};
 use crate::{text, view, viewer};
 
 /// A new card's width, in board units (pixels at 100%).
@@ -271,7 +271,7 @@ pub fn init(cx: &mut gpui::App) {
         area: signal(false),
     };
     BOARD.set(Some(b));
-    FOCUS.with(|f| *f.borrow_mut() = Some(cx.focus_handle()));
+    FOCUS.with(|f| *f.borrow_mut() = Some(cx.focus_handle().tab_stop(true)));
     // Opened or changed to another board: its cards, readably.
     effect(move || {
         b.current.get();
@@ -595,6 +595,7 @@ fn keys(b: Board) {
     let on = move || {
         FOCUSED.get()
             && b.open.get_untracked()
+            && !view::is_read_mode()
             && b.editing.with_untracked(Option::is_none)
             && !b.menu.get_untracked()
             && !b.naming.get_untracked()
@@ -703,8 +704,9 @@ fn finish_note(b: Board) -> bool {
     let words = b.draft.get_untracked().trim().to_string();
     let fresh = b.fresh.get_untracked();
     if words.is_empty() {
-        if fresh {
-            // As if never added.
+        // As if never added, unless something else was done since: undoing
+        // would take that back instead.
+        if fresh && b.history.undo_label().is_some_and(|l| l == "Add note") {
             b.history.undo();
             b.selected.set(Vec::new());
         } else {
@@ -790,7 +792,8 @@ pub fn drop_at(doc: Doc, at: Point<Pixels>) -> bool {
     }
     b.carrying.set(None);
     let place = PLACE.get();
-    if place.contains(&at) {
+    let shown = b.open.get_untracked() && !crate::view::is_read_mode();
+    if shown && place.contains(&at) {
         match passage(doc) {
             Ok(content) => {
                 let (x, y) = untrack(|| b.view.map()).to_content(at - place.origin);
@@ -823,7 +826,7 @@ pub fn add_area(doc: Doc, page: usize, rect: [f32; 4]) -> Result<Value, String> 
     let path = file_of(doc)?;
     let folder = pictures().ok_or("There is no folder to keep pictures in")?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("Couldn't create {}: {e}", folder.display()))?;
-    let (png, ..) = crate::snapshot::render_area_png(doc, page, rect, Some(FIGURE_SCALE))?;
+    let (png, ..) = crate::snapshot::render_area_png(doc, page, rect, Some(FIGURE_SCALE), 0)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let picture = format!("{}-{}.png", now.as_nanos(), std::process::id());
     crate::doc::write_atomically(&folder.join(&picture), &png)?;
@@ -853,7 +856,7 @@ fn go(ws: Workspace, card: &Card) -> Result<Value, String> {
     let (top, same) = match &card.content {
         Content::Passage { text, from, to, .. } => {
             let at = |(page, glyph)| GlyphPos { page, glyph };
-            doc.selection.set(Some(Selection::new(at(*from), at(*to))));
+            selection::set(doc, at(*from), at(*to));
             // The file may have changed since: never point at other words.
             if selection::selected_text(doc).is_some_and(|t| t.trim() == text) {
                 let glyphs = text::ensure_pages_sync(doc, &[page])?;
@@ -1264,7 +1267,7 @@ fn sheet_menu(b: Board) -> Vec<MenuItem> {
     items
 }
 
-fn header(b: Board) -> impl IntoElement {
+fn header(ws: Workspace, b: Board) -> impl IntoElement {
     let t = use_theme();
     let empty = b.with_cards(<[Card]>::is_empty);
     let name = b.sheets.with(|s| s[b.index().min(s.len() - 1)].name.clone());
@@ -1278,6 +1281,12 @@ fn header(b: Board) -> impl IntoElement {
         .h(px(24.))
         .rounded_md()
         .cursor_pointer()
+        .role(ripplet::gpui::Role::Button)
+        .aria_label(format!("Board: {name}"))
+        .aria_expanded(b.menu.get())
+        .focusable()
+        .tab_stop(true)
+        .on_click(|_, _, _| {})
         .hover(move |s| s.bg(t.border.opacity(0.5)))
         .font_weight(FontWeight::MEDIUM)
         .child(div().max_w(px(150.)).truncate().child(name))
@@ -1326,10 +1335,12 @@ fn header(b: Board) -> impl IntoElement {
                 write_note(b, None);
             },
         ))
-        .child(
-            icon_button("board-area", Icon::Crop, "Add an area of the page", b.area.get())
-                .on_click(run("board.add-area")),
-        )
+        .when(ws.doc().is_some(), |d| {
+            d.child(
+                icon_button("board-area", Icon::Crop, "Add an area of the page", b.area.get())
+                    .on_click(run("board.add-area")),
+            )
+        })
         .when(!empty, |d| {
             d.child(icon_button("board-tidy", Icon::Grid2x2, "Tidy up", false).on_click(then_back(&tidy)))
                 .child(
@@ -1423,7 +1434,7 @@ fn pane(ws: Workspace, b: Board) -> impl IntoElement {
         .bg(t.background)
         .border_1()
         .border_color(t.border)
-        .child(header(b))
+        .child(header(ws, b))
         .child(
             div()
                 .id("board")
@@ -1581,7 +1592,11 @@ fn find(b: Board, args: &Args) -> Result<Card, String> {
 }
 
 fn place(args: &Args) -> Result<Option<(f32, f32)>, String> {
-    Ok(args.opt::<f32>("x")?.zip(args.opt::<f32>("y")?))
+    match (args.opt::<f32>("x")?, args.opt::<f32>("y")?) {
+        (Some(x), Some(y)) => Ok(Some((x, y))),
+        (None, None) => Ok(None),
+        _ => Err("Give both x and y".to_string()),
+    }
 }
 
 fn sheets_json(b: Board) -> Value {
@@ -1695,6 +1710,11 @@ pub fn register_commands(ws: Workspace) {
             .run_with(move |args| {
                 let b = ready()?;
                 let mut card = find(b, args)?;
+                if b.editing.get_untracked() == Some(card.id) {
+                    // What is being written counts as its text now.
+                    finish_note(b);
+                    card = find(b, args)?;
+                }
                 if let Some((x, y)) = place(args)? {
                     (card.x, card.y) = (x, y);
                 }

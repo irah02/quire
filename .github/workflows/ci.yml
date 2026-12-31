@@ -2,7 +2,7 @@ name: ci
 
 # Formatting, lints and tests on every push and pull request. Linux runs all
 # of them; Windows runs the tests too, since saving works differently there.
-# The Mac only checks that it compiles: its text system can't run headless.
+# The Mac runs those without a window: its text system can't run headless.
 on:
   push:
     branches: ["**"]
@@ -23,10 +23,43 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Quire's own text recognition, to read the sample scan with.
+      - shell: bash
+        run: |
+          mkdir -p ocr && cd ocr
+          for f in text-detection text-recognition; do
+            curl -sfL --retry 3 -o $f.onnx https://ocrs-models.s3-accelerate.amazonaws.com/$f.onnx
+          done
+          echo "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe  text-detection.onnx" > sums
+          echo "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5  text-recognition.onnx" >> sums
+          sha256sum -c sums
+      # The voice Read Aloud downloads, to try it with. Kept between runs.
+      - id: voice
+        uses: actions/cache@v4
+        with:
+          path: voice-files
+          key: voice-${{ hashFiles('voice/src/files.rs') }}
+      - if: steps.voice.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p voice-files && cd voice-files
+          curl -sfL --retry 3 -o kokoro.onnx https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/onnx/model_fp16.onnx
+          echo "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a  kokoro.onnx" | sha256sum -c
+          curl -sfL --retry 3 -o us_gold.json https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_gold.json
+          echo "dc414872a49a28ae6c141463d502fd945f3b2fde040484fdc47d00cc4612686f  us_gold.json" | sha256sum -c
+          curl -sfL --retry 3 -o us_silver.json https://raw.githubusercontent.com/hexgrad/misaki/fba1236595f2d2bf21d414ba6e57d25256afada3/misaki/data/us_silver.json
+          echo "de8f67be911bb6c659187b4a65fd966b6a30e56350e0f790d763210b053ac475  us_silver.json" | sha256sum -c
+          curl -sfL --retry 3 -o tagger.zip https://raw.githubusercontent.com/nltk/nltk_data/304a3c5432dd2fe08ae8b436dc6eec54c3593445/packages/taggers/averaged_perceptron_tagger_eng.zip
+          echo "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b  tagger.zip" | sha256sum -c
+          curl -sfL --retry 3 -o af_bella.bin https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/af_bella.bin
+          echo "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b  af_bella.bin" | sha256sum -c
+      - run: cargo test --locked --workspace
+        env:
+          QUIRE_OCR: ${{ github.workspace }}/ocr
+          QUIRE_VOICE: ${{ github.workspace }}/voice-files
 
   windows:
     runs-on: windows-latest
@@ -34,7 +67,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
+      # Quire's own text recognition, to read the sample scan with.
+      - shell: bash
+        run: |
+          mkdir -p ocr && cd ocr
+          for f in text-detection text-recognition; do
+            curl -sfL --retry 3 -o $f.onnx https://ocrs-models.s3-accelerate.amazonaws.com/$f.onnx
+          done
+          echo "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe  text-detection.onnx" > sums
+          echo "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5  text-recognition.onnx" >> sums
+          sha256sum -c sums
+      - run: cargo test --locked --workspace
+        env:
+          QUIRE_OCR: ${{ github.workspace }}/ocr
 
   macos:
     runs-on: macos-latest
@@ -43,3 +88,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked
+      - run: cargo test --locked --workspace -- save_tests carry::tests script::tests files::tests

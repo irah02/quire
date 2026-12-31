@@ -7,7 +7,8 @@
 //! background and cached by the preview component.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -17,7 +18,6 @@ use pdfcraft_compare::{
     Change, Comparison, Kind, Side, Word, compare as compare_words, report as compare_report,
     structural_similarity, visual_regions,
 };
-use pdfcraft_engine::Session;
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
 use ripplet::command::{Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
@@ -74,6 +74,8 @@ struct CompareResult {
     new_password: Option<String>,
     comparison: Comparison,
     visual: Vec<VisualDiff>,
+    /// Which pages are shown together: the old one's and the new one's index.
+    pairs: Vec<(Option<usize>, Option<usize>)>,
     replaced: usize,
     inserted: usize,
     deleted: usize,
@@ -83,8 +85,89 @@ struct CompareResult {
 
 impl CompareResult {
     fn page_count(&self) -> usize {
-        self.old_pages.len().max(self.new_pages.len())
+        self.pairs.len()
     }
+
+    /// Where a change is seen: on the page that has its words.
+    fn row_of(&self, change: &pdfcraft_compare::Change) -> usize {
+        let row = match change.kind {
+            Kind::Deleted => self.pairs.iter().position(|p| p.0 == Some(change.old.page)),
+            _ => self.pairs.iter().position(|p| p.1 == Some(change.new.page)),
+        };
+        row.unwrap_or(0)
+    }
+}
+
+/// Pairs pages by number.
+fn by_number(old: usize, new: usize) -> Vec<(Option<usize>, Option<usize>)> {
+    (0..old.max(new)).map(|p| ((p < old).then_some(p), (p < new).then_some(p))).collect()
+}
+
+/// Pairs the pages of two versions by what they say, so that a page put in or
+/// taken out doesn't shift all that follow.
+fn pair_pages(
+    old_words: &[Word],
+    new_words: &[Word],
+    old: usize,
+    new: usize,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    // Beyond this it would take longer than it is worth.
+    if old * new > 4_000_000 || old == 0 || new == 0 {
+        return by_number(old, new);
+    }
+    let words = |all: &[Word], pages: usize| {
+        let mut sets = vec![HashSet::new(); pages];
+        for word in all {
+            if let Some(set) = sets.get_mut(word.page) {
+                set.insert(word.text.clone());
+            }
+        }
+        sets
+    };
+    let (a, b) = (words(old_words, old), words(new_words, new));
+    // Pages without text, scans say, are told apart only by their order.
+    let alike = |i: usize, j: usize| -> f32 {
+        if a[i].is_empty() || b[j].is_empty() {
+            return if a[i].is_empty() && b[j].is_empty() { 0.5 } else { 0.01 };
+        }
+        // Nothing to look at closely when even the sizes don't fit.
+        let (small, large) = if a[i].len() < b[j].len() { (&a[i], &b[j]) } else { (&b[j], &a[i]) };
+        let shared = small.iter().filter(|w| large.contains(*w)).count() as f32;
+        shared / (small.len() + large.len()) as f32 * 2. + 0.01
+    };
+    // The best total from page i and j on.
+    let width = new + 1;
+    let mut best = vec![0f32; (old + 1) * width];
+    let mut pair = vec![0f32; old * new];
+    // Far from the diagonal only pages that were moved in bulk could match.
+    let reach = old.abs_diff(new) + 60;
+    for i in (0..old).rev() {
+        for j in (0..new).rev() {
+            let score = if i.abs_diff(j) <= reach { alike(i, j) } else { 0. };
+            pair[i * new + j] = score;
+            let together = score + best[(i + 1) * width + j + 1];
+            best[i * width + j] = together.max(best[(i + 1) * width + j]).max(best[i * width + j + 1]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut pairs = Vec::with_capacity(old.max(new));
+    while i < old && j < new {
+        let here = best[i * width + j];
+        if pair[i * new + j] > 0. && here <= pair[i * new + j] + best[(i + 1) * width + j + 1] {
+            pairs.push((Some(i), Some(j)));
+            i += 1;
+            j += 1;
+        } else if here <= best[(i + 1) * width + j] {
+            pairs.push((Some(i), None));
+            i += 1;
+        } else {
+            pairs.push((None, Some(j)));
+            j += 1;
+        }
+    }
+    pairs.extend((i..old).map(|p| (Some(p), None)));
+    pairs.extend((j..new).map(|p| (None, Some(p))));
+    pairs
 }
 
 #[derive(Clone)]
@@ -474,12 +557,12 @@ fn paint_overlay_highlights(
     width: u32,
     height: u32,
     result: &CompareResult,
-    page: usize,
+    (old_page, page): (usize, usize),
     selected: Option<usize>,
     show_text: bool,
     show_visual: bool,
 ) {
-    let Some(info) = result.new_pages.get(page).or_else(|| result.old_pages.get(page)) else { return };
+    let Some(info) = result.new_pages.get(page) else { return };
     let scale_x = f64::from(width) / f64::from(info.width.max(1.0));
     let scale_y = f64::from(height) / f64::from(info.height.max(1.0));
     if show_text {
@@ -487,8 +570,8 @@ fn paint_overlay_highlights(
             if change.kind == Kind::Inserted {
                 continue;
             }
-            if change.old.page == page
-                && let Some(old_info) = result.old_pages.get(page)
+            if change.old.page == old_page
+                && let Some(old_info) = result.old_pages.get(old_page)
             {
                 let color = kind_rgb(Kind::Deleted);
                 let selected_here = selected == Some(index);
@@ -544,7 +627,7 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
     if ctx.cancelled() {
         return Err(CANCELLED.to_string());
     }
-    let mut session = Session::new();
+    let mut session = crate::doc::worker_session();
     let old_id = session
         .open(old_name.clone(), None, old_bytes.clone(), old_password.as_deref())
         .map_err(|e| format!("Couldn't open {old_name}: {e}"))?;
@@ -560,7 +643,11 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
     let old_pages: Vec<PageInfo> = old_infos.iter().map(to_page_info).collect();
     let new_pages: Vec<PageInfo> = new_infos.iter().map(to_page_info).collect();
     let selected: Vec<usize> = match input.pages {
-        Some(value) => crate::doc::parse_page_selection(&new_pages, 0, &value)?,
+        // The older file may have more: those pages were taken out.
+        Some(value) => {
+            let longer = if old_pages.len() > new_pages.len() { &old_pages } else { &new_pages };
+            crate::doc::parse_page_selection(longer, 0, &value)?
+        }
         None => Vec::new(),
     };
     let old_words =
@@ -591,17 +678,17 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
             }
         }
     }
+    // Chosen by number, they are compared by number.
+    let pairs = if selected.is_empty() {
+        pair_pages(&old_words, &new_words, old_infos.len(), new_infos.len())
+    } else {
+        by_number(old_infos.len(), new_infos.len())
+    };
     let mut visual = Vec::new();
     if input.visual {
-        let shared = old_infos.len().min(new_infos.len());
-        let visual_pages: Vec<usize> = if selected.is_empty() {
-            (0..shared).collect()
-        } else {
-            let mut v: Vec<usize> = selected.iter().copied().filter(|p| *p < shared).collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
+        let both = pairs.iter().filter_map(|(old, new)| Some(((*old)?, (*new)?)));
+        let visual_pages: Vec<(usize, usize)> =
+            both.filter(|(_, new)| selected.is_empty() || selected.contains(new)).collect();
         let scale = (input.dpi.clamp(18.0, 150.0) / 72.0) as f32;
         let old_config =
             RenderConfig { password: old_password.as_deref().map(Arc::from), ..Default::default() };
@@ -610,12 +697,12 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
         let mut old_renderer = PageRenderer::new(old_bytes.clone(), old_config);
         let mut new_renderer = PageRenderer::new(new_bytes.clone(), new_config);
         let total = visual_pages.len().max(1) as f32;
-        for (index, page) in visual_pages.iter().copied().enumerate() {
+        for (index, (old_page, page)) in visual_pages.iter().copied().enumerate() {
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
             }
             let request = RenderRequest { page, scale, ..Default::default() };
-            let old_shot = old_renderer.render(request);
+            let old_shot = old_renderer.render(RenderRequest { page: old_page, ..request });
             let new_shot = new_renderer.render(request);
             let mut entry = VisualDiff { page, regions: Vec::new(), similarity: None };
             if old_shot.error.is_none() && new_shot.error.is_none() {
@@ -634,6 +721,10 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
                         f64::from(p[1].max(q[1])),
                     ]);
                 }
+            }
+            // One that can only be drawn in one of them differs as a whole.
+            if old_shot.error.is_some() != new_shot.error.is_some() {
+                entry.regions.push(new_infos[page].crop.map(f64::from));
             }
             visual.push(entry);
             ctx.progress(0.82 + 0.17 * ((index + 1) as f32 / total));
@@ -660,6 +751,7 @@ fn run_compare(ctx: &jobs::JobCtx, input: CompareInput) -> Result<CompareResult,
         new_password,
         comparison,
         visual,
+        pairs,
         replaced,
         inserted,
         deleted,
@@ -764,6 +856,14 @@ fn confirm_picker(ws: Workspace, ui: Ui) {
     command::trigger("doc.compare", args);
 }
 
+/// The open document of this file.
+fn open_document(ws: Workspace, path: &Path) -> Option<doc::Doc> {
+    let path = path.canonicalize().ok()?;
+    let same =
+        |d: &&doc::Doc| d.path.get_untracked().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&path);
+    ws.docs.with_untracked(|docs| docs.iter().find(same).copied())
+}
+
 fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
     let Some(old) = args.opt::<String>("old")? else {
         if command::from_automation() {
@@ -775,7 +875,15 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
     let old_path = PathBuf::from(old);
     let new_arg = args.opt::<String>("new")?;
     let new_source = match new_arg {
-        Some(path) => CompareSource::Path(PathBuf::from(path)),
+        Some(path) => match open_document(ws, Path::new(&path)) {
+            // As it is on the screen, with what isn't saved yet.
+            Some(doc) => {
+                let (bytes, password) = doc::working_source(doc.id)
+                    .ok_or_else(|| "The document is no longer open".to_string())?;
+                CompareSource::Bytes { name: doc.name.get_untracked(), bytes, password }
+            }
+            None => CompareSource::Path(PathBuf::from(path)),
+        },
         None => {
             let doc = ws
                 .doc()
@@ -785,7 +893,16 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
             CompareSource::Bytes { name: doc.name.get_untracked(), bytes, password }
         }
     };
-    let old_source = CompareSource::Path(old_path);
+    // From the disk, also when it is open: "what have I changed since saving".
+    let old_source = match open_document(ws, &old_path).and_then(|doc| doc::working_source(doc.id)) {
+        Some((_, password @ Some(_))) => {
+            let bytes =
+                std::fs::read(&old_path).map_err(|e| format!("Couldn't read {}: {e}", old_path.display()))?;
+            let name = old_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            CompareSource::Bytes { name, bytes: Arc::new(bytes), password }
+        }
+        _ => CompareSource::Path(old_path),
+    };
     let pages = args.opt::<Value>("pages")?;
     if let Some(value) = &pages {
         match value {
@@ -843,7 +960,11 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
                     .comparison
                     .changes
                     .first()
-                    .map(|c| c.new.page.min(compared.page_count().saturating_sub(1)))
+                    .map(|c| compared.row_of(c))
+                    .or_else(|| {
+                        let page = visual_rows(&compared).first()?.page;
+                        compared.pairs.iter().position(|p| p.1 == Some(page))
+                    })
                     .unwrap_or(0);
                 let compared = Arc::new(compared);
                 untrack(|| {
@@ -862,6 +983,13 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
             Ok(value)
         },
     )
+}
+
+/// The size of a large dialog's content: `width` with a main part `height` high where the window has
+/// room for them, else what fits, with the dialog's margins and the lines above and below the part.
+pub fn roomy(window: &Window, width: f32, height: f32) -> (ripplet::gpui::Pixels, ripplet::gpui::Pixels) {
+    let room = window.viewport_size();
+    (px(width).min(room.width - px(90.)).max(px(280.)), px(height).min(room.height - px(230.)).max(px(160.)))
 }
 
 /// Registers the `doc.compare` command.
@@ -901,14 +1029,16 @@ struct PreviewImages {
 
 fn render_preview_images(
     result: &CompareResult,
-    page: usize,
+    row: usize,
     side_by_side: bool,
     selected: Option<usize>,
     show_text: bool,
     show_visual: bool,
 ) -> Result<PreviewImages, String> {
-    let old = result.old_pages.get(page).map(|info| {
-        compare_preview_png(&result.old_bytes, result.old_password.as_deref(), info, page)
+    let (old_page, new_page) = result.pairs.get(row).copied().unwrap_or_default();
+    let (old_page, page) = (old_page.unwrap_or(usize::MAX), new_page.unwrap_or(usize::MAX));
+    let old = result.old_pages.get(old_page).map(|info| {
+        compare_preview_png(&result.old_bytes, result.old_password.as_deref(), info, old_page)
             .map(|(w, h, rgba)| (info.clone(), w, h, rgba))
     });
     let new = result.new_pages.get(page).map(|info| {
@@ -922,8 +1052,8 @@ fn render_preview_images(
                 let mut rgba = new_rgba.clone();
                 // Blend old rendering under the new one, then tint differing pixels orange.
                 let mut diff_mask = Vec::new();
-                if old.1 == *w && old.2 == *h && old.3.len() == rgba.len() {
-                    let old_rgba = &old.3;
+                let old_rgba = &resized(&old.3, (old.1, old.2), (*w, *h));
+                if old_rgba.len() == rgba.len() {
                     let mut changed = vec![false; (*w as usize) * (*h as usize)];
                     for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         let o = &old_rgba[i * 4..i * 4 + 4];
@@ -952,13 +1082,31 @@ fn render_preview_images(
                         }
                     }
                 }
-                paint_overlay_highlights(&mut rgba, *w, *h, result, page, selected, show_text, show_visual);
+                paint_overlay_highlights(
+                    &mut rgba,
+                    *w,
+                    *h,
+                    result,
+                    (old_page, page),
+                    selected,
+                    show_text,
+                    show_visual,
+                );
                 pdfcraft_engine::export::encode_png(*w, *h, &rgba).map(Arc::<[u8]>::from)?
             }
             (None, Some(new)) => {
                 let (_info, w, h, new_rgba) = new;
                 let mut rgba = new_rgba.clone();
-                paint_overlay_highlights(&mut rgba, *w, *h, result, page, selected, show_text, show_visual);
+                paint_overlay_highlights(
+                    &mut rgba,
+                    *w,
+                    *h,
+                    result,
+                    (old_page, page),
+                    selected,
+                    show_text,
+                    show_visual,
+                );
                 pdfcraft_engine::export::encode_png(*w, *h, &rgba).map(Arc::<[u8]>::from)?
             }
             (Some(old), None) => {
@@ -967,6 +1115,17 @@ fn render_preview_images(
                 for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
                     px[3] = 255;
                 }
+                paint_side_highlights(
+                    &mut rgba,
+                    *w,
+                    *h,
+                    result,
+                    old_page,
+                    true,
+                    selected,
+                    show_text,
+                    show_visual,
+                );
                 pdfcraft_engine::export::encode_png(*w, *h, &rgba).map(Arc::<[u8]>::from)?
             }
             (None, None) => {
@@ -977,7 +1136,7 @@ fn render_preview_images(
     }
     let old_png = match old {
         Some(Some((_info, w, h, mut rgba))) => {
-            paint_side_highlights(&mut rgba, w, h, result, page, true, selected, show_text, show_visual);
+            paint_side_highlights(&mut rgba, w, h, result, old_page, true, selected, show_text, show_visual);
             Some(Arc::<[u8]>::from(pdfcraft_engine::export::encode_png(w, h, &rgba)?))
         }
         _ => None,
@@ -992,11 +1151,39 @@ fn render_preview_images(
     Ok(PreviewImages { side_by_side: true, old: old_png, new: new_png, overlay: None })
 }
 
+/// `rgba` at another size, each pixel from the nearest one.
+fn resized(rgba: &[u8], (w, h): (u32, u32), (to_w, to_h): (u32, u32)) -> Vec<u8> {
+    if (w, h) == (to_w, to_h) || w == 0 || h == 0 {
+        return rgba.to_vec();
+    }
+    let mut out = Vec::with_capacity(to_w as usize * to_h as usize * 4);
+    for y in 0..u64::from(to_h) {
+        let from = y * u64::from(h) / u64::from(to_h) * u64::from(w);
+        for x in 0..u64::from(to_w) {
+            let at = (from + x * u64::from(w) / u64::from(to_w)) as usize * 4;
+            out.extend_from_slice(rgba.get(at..at + 4).unwrap_or(&[255; 4]));
+        }
+    }
+    out
+}
+
+/// Pages that look different, after the text's differences in the list.
+fn visual_rows(result: &CompareResult) -> Vec<&VisualDiff> {
+    result.visual.iter().filter(|v| !v.regions.is_empty()).collect()
+}
+
 fn select_change(ui: Ui, index: usize) {
     let Some(result) = ui.result.get_untracked() else { return };
+    let texts = result.comparison.changes.len();
+    if index >= texts {
+        let Some(diff) = visual_rows(&result).get(index - texts).map(|d| d.page) else { return };
+        let row = result.pairs.iter().position(|p| p.1 == Some(diff)).unwrap_or(0);
+        ui.selected.set(Some(index));
+        ui.page.set(row);
+        return;
+    }
     let Some(change) = result.comparison.changes.get(index) else { return };
-    let max = result.page_count().saturating_sub(1);
-    let page = change.new.page.min(max);
+    let page = result.row_of(change);
     untrack(|| {
         ui.selected.set(Some(index));
         ui.page.set(page);
@@ -1010,10 +1197,12 @@ fn compare_view(ui: Ui) -> Component {
         let serial = Rc::new(Cell::new(0u64));
         let rows = derived(move || -> Vec<usize> {
             let Some(result) = ui.result.get() else { return Vec::new() };
-            if !ui.show_text.get() {
-                return Vec::new();
+            let texts = result.comparison.changes.len();
+            let mut rows: Vec<usize> = if ui.show_text.get() { (0..texts).collect() } else { Vec::new() };
+            if ui.show_visual.get() {
+                rows.extend((0..visual_rows(&result).len()).map(|i| texts + i));
             }
-            (0..result.comparison.changes.len()).collect()
+            rows
         });
         effect(move || {
             let open = ui.open.get();
@@ -1050,7 +1239,7 @@ fn compare_view(ui: Ui) -> Component {
             })
             .detach();
         });
-        move |_, _| {
+        move |window: &mut Window, _| {
             let t = use_theme();
             let open = ui.open.get();
             if !open {
@@ -1084,7 +1273,8 @@ fn compare_view(ui: Ui) -> Component {
                     .text_size(t.scaled(11.))
                     .child(label)
             };
-            let mut root = div().w(px(1080.)).flex().flex_col().gap_2();
+            let (width, height) = roomy(window, 1080., 560.);
+            let mut root = div().debug_selector(|| "compare-view".into()).w(width).flex().flex_col().gap_2();
             root = root.child(
                 div()
                     .flex()
@@ -1136,7 +1326,7 @@ fn compare_view(ui: Ui) -> Component {
                         },
                     )),
             );
-            let mut main = div().flex().gap_3().h(px(560.)).min_h_0();
+            let mut main = div().flex().gap_3().h(height).min_h_0();
             let preview_area = div()
                 .flex_1()
                 .min_w_0()
@@ -1261,25 +1451,42 @@ fn compare_view(ui: Ui) -> Component {
                 let t = use_theme();
                 let row_index = *change_index;
                 let Some(result) = ui.result.get_untracked() else { return div().into_any_element() };
-                let Some(change) = result.comparison.changes.get(row_index) else {
-                    return div().into_any_element();
-                };
                 let is_selected = selected == Some(row_index);
-                let color = kind_hsla(change.kind);
-                let text = match change.kind {
-                    Kind::Replaced => format!("\"{}\" → \"{}\"", change.old.text, change.new.text),
-                    Kind::Inserted => format!("+ \"{}\"", change.new.text),
-                    Kind::Deleted => format!("− \"{}\"", change.old.text),
+                let texts = result.comparison.changes.len();
+                let (color, text, detail) = if let Some(change) = result.comparison.changes.get(row_index) {
+                    let text = match change.kind {
+                        Kind::Replaced => format!("\"{}\" → \"{}\"", change.old.text, change.new.text),
+                        Kind::Inserted => format!("+ \"{}\"", change.new.text),
+                        Kind::Deleted => format!("− \"{}\"", change.old.text),
+                    };
+                    let page = match change.kind {
+                        Kind::Deleted => format!("old page {}", change.old.page + 1),
+                        _ => format!("page {}", change.new.page + 1),
+                    };
+                    (kind_hsla(change.kind), text, format!("{} · {page}", change.kind.label()))
+                } else if let Some(diff) = visual_rows(&result).get(row_index - texts) {
+                    let places = match diff.regions.len() {
+                        1 => "Looks different in one place".to_string(),
+                        n => format!("Looks different in {n} places"),
+                    };
+                    (visual_hsla(), places, format!("Visual · page {}", diff.page + 1))
+                } else {
+                    return div().into_any_element();
                 };
                 let text: String = if text.chars().count() > 120 {
                     format!("{}…", text.chars().take(119).collect::<String>())
                 } else {
                     text
                 };
-                let detail = format!("{} · page {}", change.kind.label(), change.new.page + 1);
                 div()
                     .id(("compare-row", i))
                     .debug_selector(move || format!("compare-change-{i}"))
+                    .role(ripplet::gpui::Role::ListItem)
+                    .aria_label(format!("{text}, {detail}"))
+                    .aria_selected(is_selected)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| ripplet::focus::focus_ring(s, &t))
                     .w_full()
                     .px_2()
                     .py_1()
@@ -1368,7 +1575,7 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
             .flex_col()
             .gap_1()
             .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(label))
-            .child(control)
+            .child(ripplet::labelled(label, control))
     };
     div()
         .w(px(540.))
@@ -1501,10 +1708,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_inserted_page_shifts_no_other() {
+        let words = |pages: &[&str]| -> Vec<Word> {
+            let on = pages.iter().enumerate();
+            let split = on.flat_map(|(page, text)| text.split(' ').map(move |w| (page, w)));
+            split.map(|(page, text)| Word { text: text.into(), page, rect: [0.; 4] }).collect()
+        };
+        let old = words(&["the first page", "about cats", "about dogs and more"]);
+        let new = words(&["something new entirely", "the first page", "about dogs and much more"]);
+        let pairs = pair_pages(&old, &new, 3, 3);
+        assert_eq!(pairs, [(None, Some(0)), (Some(0), Some(1)), (Some(1), None), (Some(2), Some(2))]);
+        // Scans, with no text at all, stay side by side.
+        assert_eq!(pair_pages(&[], &[], 2, 3), by_number(2, 3));
+    }
+
+    #[test]
     fn compare_preview_renders_both_layouts() {
         let old_bytes = Arc::new(std::fs::read("samples/compare-old.pdf").expect("old sample"));
         let new_bytes = Arc::new(std::fs::read("samples/compare-new.pdf").expect("new sample"));
-        let mut session = Session::new();
+        let mut session = crate::doc::worker_session();
         let old_id = session.open("old.pdf".to_string(), None, old_bytes.clone(), None).expect("old opens");
         let new_id = session.open("new.pdf".to_string(), None, new_bytes.clone(), None).expect("new opens");
         let old_pages: Vec<PageInfo> =
@@ -1522,6 +1744,7 @@ mod tests {
             new_password: None,
             comparison: Comparison::default(),
             visual: Vec::new(),
+            pairs: by_number(1, 1),
             replaced: 0,
             inserted: 0,
             deleted: 0,

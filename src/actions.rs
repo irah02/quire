@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pdfcraft_engine::actions::{self, Action, Step};
+use pdfcraft_engine::ocr::{EngineChoice, OcrSettings};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::prelude::*;
@@ -275,6 +276,11 @@ fn save_editor() {
     });
 }
 
+/// The error of a script an action ran, from the engine's log of it.
+fn script_error(log: &[String]) -> Option<&str> {
+    log.iter().find_map(|line| line.strip_prefix("Run a JavaScript: "))
+}
+
 fn cancel_editor() {
     let ui = ui();
     untrack(|| {
@@ -355,6 +361,16 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
     if files.is_empty() {
         return Err("Choose at least one PDF file or a folder with PDF files".to_string());
     }
+    let reads = action.steps.contains(&Step::RecognizeText);
+    if reads {
+        let (again, inputs, to) = (action.clone(), files.clone(), output.clone());
+        let settings = OcrSettings { engine: EngineChoice::Ocrs, ..OcrSettings::default() };
+        let go = move |_| start_action(ws, again, inputs, to);
+        if crate::ocr_files::ready(settings, None, go)?.is_none() {
+            return Ok(json!({ "asking": true }));
+        }
+    }
+    let models = crate::ocr_files::folder().ok();
     let action_name = action.name.clone();
     let total = files.len();
     let javascript = crate::doc::with_session(|s| s.javascript());
@@ -362,6 +378,9 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
     jobs::run(
         format!("Running {action_name}…"),
         move |ctx| {
+            if reads {
+                crate::ocr_files::load(models.as_deref())?;
+            }
             std::fs::create_dir_all(&output)
                 .map_err(|e| format!("Couldn't create {}: {e}", output.display()))?;
             let mut done = 0usize;
@@ -390,6 +409,12 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     progress_ctx.progress(base + within * span * 0.95);
                 });
                 match run {
+                    // The engine only notes it, and would hand on a file without what the script does.
+                    Ok(result) if script_error(&result.log).is_some() => {
+                        failed += 1;
+                        let error = script_error(&result.log).unwrap_or_default();
+                        errors.push(format!("{name}: the script failed: {error}"));
+                    }
                     Ok(result) => {
                         if ctx.cancelled() {
                             return Err(CANCELLED.to_string());
@@ -435,6 +460,8 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     if done == 1 { "" } else { "s" }
                 )
             };
+            // The first reason is said; all are in the result.
+            let trouble = errors.first().map(|first| format!("{message}. {first}"));
             Ok(Outcome {
                 value: json!({
                     "action": action_name,
@@ -443,12 +470,19 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     "failed": failed,
                     "files": results,
                     "errors": errors,
+                    "trouble": trouble,
                 }),
                 open: None,
-                toast: Some(message),
+                toast: trouble.is_none().then_some(message),
             })
         },
-        move |result| jobs::finish(ws, result),
+        move |result| {
+            let value = jobs::finish(ws, result)?;
+            if let Some(trouble) = value["trouble"].as_str() {
+                toast::error(trouble.to_string());
+            }
+            Ok(value)
+        },
     )
 }
 
@@ -564,14 +598,7 @@ fn list_body(ui: Ui) -> impl IntoElement {
                 .child("Choose an action to run over a folder of PDF files. Built-in actions are read-only; custom actions are saved in this app's settings."),
         )
         .child(
-            div()
-                .id("actions-list")
-                .max_h(px(400.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(rows),
+            crate::view::scrolling("actions-list", 400., 290., div().flex().flex_col().gap_2().children(rows)),
         )
         .child(
             div()
@@ -910,6 +937,17 @@ mod tests {
         assert_eq!(back.name, action.name);
         assert_eq!(back.steps, action.steps);
         assert!(!back.builtin);
+    }
+
+    #[test]
+    fn a_script_that_fails_is_noticed() {
+        let guide = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/samples/field-guide.pdf")).unwrap();
+        for (script, fails) in [("var a = 1;", false), ("nothing.here();", true)] {
+            let steps = vec![Step::RunJavaScript(script.into())];
+            let action = Action { name: "a".into(), description: String::new(), steps, builtin: false };
+            let done = actions::run_on(&action, "a.pdf", Arc::new(guide.clone()), true, |_, _| {}).unwrap();
+            assert_eq!(script_error(&done.log).is_some(), fails, "{:?}", done.log);
+        }
     }
 
     #[test]

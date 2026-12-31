@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfcraft_engine::{EditError, ImageResolution, Session, SourceKind};
+use pdfcraft_engine::{AddedText, Edit, EditError, ImageResolution, Session, SourceKind, TextAlign};
 use ripplet::command::CommandResult;
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{ClipboardEntry, ClipboardItem};
@@ -117,7 +117,7 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .items_center()
         .gap_3()
         .child(div().w(px(104.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
 }
 
 fn blank_size_options() -> Vec<(String, SharedString)> {
@@ -317,7 +317,8 @@ fn confirm_blank(ws: Workspace, ui: Ui) {
             .trim()
             .parse::<usize>()
             .map_err(|_| "Enter how many pages to create".to_string())?;
-        if ui.blank_landscape.get_untracked() {
+        // Listed papers are upright; a size typed in may be either way.
+        if ui.blank_landscape.get_untracked() != (width > height) {
             std::mem::swap(&mut width, &mut height);
         }
         validate_blank(width, height, pages)?;
@@ -422,7 +423,7 @@ fn parse_blank_args(args: &Args) -> Result<(f64, f64, usize), String> {
         Some("portrait") | None => args.opt::<bool>("landscape")?.unwrap_or(false),
         Some(other) => return Err(format!("Unknown orientation `{other}` (use portrait or landscape)")),
     };
-    if landscape {
+    if landscape && h > w {
         std::mem::swap(&mut w, &mut h);
     }
     validate_blank(w, h, pages as usize)?;
@@ -502,7 +503,7 @@ pub fn start_blank(ws: Workspace, width: f64, height: f64, pages: usize) -> Comm
         "Creating a blank PDF…",
         move |ctx| {
             ctx.progress(0.1);
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let bytes = session.create_blank(width, height, pages).map_err(|e| e.to_string())?;
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
@@ -540,7 +541,7 @@ pub fn start_create_images(ws: Workspace, paths: Vec<PathBuf>, resolution: Image
                 images.push((name, bytes));
                 ctx.progress(0.15 * (i + 1) as f32 / count as f32);
             }
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let bytes =
                 session.create_from_images_with_resolution(&images, resolution).map_err(|e| e.to_string())?;
             if ctx.cancelled() {
@@ -571,6 +572,82 @@ pub fn start_create_images(ws: Workspace, paths: Vec<PathBuf>, resolution: Image
     )
 }
 
+/// The size of the text and the edge around it, as the engine has them for
+/// text it can set by itself.
+const TEXT_SIZE: f64 = 11.;
+const TEXT_MARGIN: f64 = 72.;
+const MAX_TEXT_PAGES: usize = 5_000;
+
+/// A PDF of plain text, on US Letter pages. The engine sets Latin, Greek and
+/// Cyrillic; for the rest there are the fonts fetched on demand. The error for
+/// a character without one names it.
+fn text_to_pdf(title: &str, text: &str) -> Result<Arc<Vec<u8>>, String> {
+    let mut session = crate::doc::worker_session();
+    let refused = match session.create_from_text(title, text) {
+        Ok(bytes) => return Ok(bytes),
+        Err(e) => e.to_string(),
+    };
+    crate::font_files::ready();
+    let text = text.replace("\r\n", "\n").replace('\t', "    ");
+    if !text.chars().any(pdfcraft_fonts::added_has) {
+        return Err(refused);
+    }
+    let (width, height) = (612., 792.);
+    let room = width - 2. * TEXT_MARGIN;
+    let measure = |s: &str, size: f64| {
+        pdfcraft_fonts::shaped_text::fallback_width(s, size, true, true, pdfcraft_fonts::helvetica_width)
+    };
+    let rows = ((height - 2. * TEXT_MARGIN) / (TEXT_SIZE * 1.2)) as usize;
+    // A form feed starts a page, as in the engine.
+    let pages: Vec<Vec<String>> = text
+        .split('\u{c}')
+        .flat_map(|part| {
+            // A little less than the box, which must not wrap them again.
+            let lines = pdfcraft_fonts::wrap_with(part, TEXT_SIZE, room - 2., measure);
+            lines.chunks(rows).map(<[String]>::to_vec).collect::<Vec<_>>()
+        })
+        .collect();
+    if pages.len() > MAX_TEXT_PAGES {
+        return Err(format!("This text is too long: it would take more than {MAX_TEXT_PAGES} pages"));
+    }
+    let blank = session.create_blank(width, height, pages.len()).map_err(|e| e.to_string())?;
+    let id = session.open(title.to_string(), None, blank, None).map_err(|e| e.to_string())?;
+    let mut edits = vec![Edit::SetInfo { key: "Title".into(), value: title.to_string() }];
+    for (page, lines) in pages.into_iter().enumerate() {
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            continue;
+        }
+        let side = |line: &String| {
+            let first = line.chars().find(|c| c.is_alphabetic());
+            first.is_some_and(pdfcraft_fonts::is_right_to_left).then_some(TextAlign::Right)
+        };
+        let text = AddedText {
+            rect: [TEXT_MARGIN, TEXT_MARGIN, width - TEXT_MARGIN, height - TEXT_MARGIN],
+            aligns: lines.iter().map(side).collect(),
+            text: lines.join("\n"),
+            size: TEXT_SIZE,
+            ..AddedText::default()
+        };
+        edits.push(Edit::AddText { page, text });
+    }
+    let edit = Edit::Batch { label: "Write the text".into(), edits };
+    session.apply(id, edit).map_err(|e| e.to_string())?;
+    session.save_full_bytes(id).map_err(|e| e.to_string())
+}
+
+/// [`Session::convert_to_pdf`], also for text in any script.
+fn to_pdf(session: &Session, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), String> {
+    let converted = session.convert_to_pdf(name, bytes).map_err(|e| e.to_string());
+    if converted.is_err()
+        && pdfcraft_engine::source_kind(name, bytes) == Some(SourceKind::Text)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        let text = text.trim_start_matches('\u{feff}');
+        return text_to_pdf(stem(name), text).map(|pdf| (SourceKind::Text, pdf));
+    }
+    converted
+}
+
 /// Creates a PDF from plain text (the clipboard's text).
 fn start_create_text(ws: Workspace, title: String, text: String, source: &'static str) -> CommandResult {
     let name = format!("{title}.pdf");
@@ -580,8 +657,7 @@ fn start_create_text(ws: Workspace, title: String, text: String, source: &'stati
         "Creating a PDF from text…",
         move |ctx| {
             ctx.progress(0.1);
-            let session = Session::new();
-            let bytes = session.create_from_text(&title, &text).map_err(|e| e.to_string())?;
+            let bytes = text_to_pdf(&title, &text)?;
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
             }
@@ -599,7 +675,7 @@ fn start_create_text(ws: Workspace, title: String, text: String, source: &'stati
                 }),
             ))
         },
-        move |result| jobs::finish(ws, result),
+        move |result| jobs::finish(ws, result.map_err(crate::font_files::lacking)),
     )
 }
 
@@ -609,7 +685,7 @@ fn start_clipboard_image(ws: Workspace, bytes: Vec<u8>) -> CommandResult {
         "Creating a PDF from the clipboard image…",
         move |ctx| {
             ctx.progress(0.1);
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let images = vec![("Clipboard.png".to_string(), bytes)];
             let pdf = session
                 .create_from_images_with_resolution(&images, ImageResolution::Embedded)
@@ -671,7 +747,7 @@ pub fn start_create_multiple(ws: Workspace, paths: Vec<PathBuf>) -> CommandResul
     jobs::run(
         "Creating a PDF from multiple files…",
         move |ctx| {
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let mut refused: Vec<String> = Vec::new();
             let mut converted = 0usize;
             let mut index = 0usize;
@@ -694,20 +770,22 @@ pub fn start_create_multiple(ws: Workspace, paths: Vec<PathBuf>) -> CommandResul
                             ))));
                         }
                     };
-                    match session.convert_to_pdf(&name, &Arc::new(bytes)) {
+                    match to_pdf(&session, &name, &Arc::new(bytes)) {
                         Ok((_, pdf)) => {
                             converted += 1;
                             return Some(Ok((stem(&name).to_string(), pdf, None)));
                         }
-                        Err(_) => refused.push(name),
+                        Err(error) => refused.push(format!("{name} ({error})")),
                     }
                 }
             });
             let bytes = match session.combine_each::<_, CombineStop>(sources) {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
-                    return Err("None of those files can be made into a PDF; use PDFs, images or .txt files"
-                        .to_string());
+                    return Err(format!(
+                        "None of those files can be made into a PDF: {}",
+                        refused.join(", ")
+                    ));
                 }
                 Err(CombineStop::Read(message)) => return Err(message),
                 Err(CombineStop::Build(error)) => return Err(error.to_string()),
@@ -748,7 +826,7 @@ pub fn start_create_separate(ws: Workspace, paths: Vec<PathBuf>, dir: PathBuf) -
         "Creating separate PDFs…",
         move |ctx| {
             std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-            let session = Session::new();
+            let session = crate::doc::worker_session();
             let mut used: HashSet<String> = HashSet::new();
             let mut made: Vec<Value> = Vec::new();
             let mut refused: Vec<String> = Vec::new();
@@ -769,7 +847,7 @@ pub fn start_create_separate(ws: Workspace, paths: Vec<PathBuf>, dir: PathBuf) -
                     refused.push(format!("{name} (already a PDF)"));
                     continue;
                 }
-                let pdf = match session.convert_to_pdf(&name, &Arc::new(bytes)) {
+                let pdf = match to_pdf(&session, &name, &Arc::new(bytes)) {
                     Ok((SourceKind::Pdf, _)) => {
                         refused.push(format!("{name} (already a PDF)"));
                         continue;
@@ -835,8 +913,8 @@ fn start_create_from_file(ws: Workspace, path: PathBuf) -> CommandResult {
             ctx.progress(0.05);
             let name = file_name(&path);
             let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {display}: {e}"))?;
-            let session = Session::new();
-            let (kind, pdf) = session.convert_to_pdf(&name, &Arc::new(bytes)).map_err(|e| e.to_string())?;
+            let session = crate::doc::worker_session();
+            let (kind, pdf) = to_pdf(&session, &name, &Arc::new(bytes))?;
             if kind == SourceKind::Pdf {
                 return Err("This file is already a PDF; open it with File > Open".to_string());
             }
@@ -859,7 +937,7 @@ fn start_create_from_file(ws: Workspace, path: PathBuf) -> CommandResult {
                 json!({ "created": true, "source": display, "kind": kind_name }),
             ))
         },
-        move |result| jobs::finish(ws, result),
+        move |result| jobs::finish(ws, result.map_err(crate::font_files::lacking)),
     )
 }
 

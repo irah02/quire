@@ -17,6 +17,7 @@ use ripplet::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::doc::{Doc, Fit, Workspace};
+use crate::files::plain_path;
 use crate::view::{self, ViewMode};
 use crate::viewer;
 
@@ -88,7 +89,12 @@ thread_local! {
 
 /// Call once in the app's root component setup.
 pub fn init(ws: Workspace) {
-    PLACES.set(Some(persisted("reading_places", Vec::new())));
+    let places = persisted("reading_places", Vec::<Place>::new());
+    // Quire 0.5 wrote paths on Windows in a longer form.
+    if places.with_untracked(|all| all.iter().any(|p| plain_path(&p.path) != p.path)) {
+        places.update(|all| all.iter_mut().for_each(|p| p.path = plain_path(&p.path)));
+    }
+    PLACES.set(Some(places));
     effect(move || {
         let now = ws.active.get();
         let before = SHOWN.replace(now);
@@ -125,7 +131,7 @@ pub fn init(ws: Workspace) {
 }
 
 fn key(path: &Path) -> String {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).display().to_string()
+    crate::files::real_path(path).display().to_string()
 }
 
 /// Notes where every open document is being read.
@@ -198,6 +204,13 @@ pub fn resume(doc: Doc, path: &Path) {
     if place.page < doc.page_count() {
         viewer::open_at(doc, place.page, if place.down.is_finite() { place.down } else { 0. });
     }
+}
+
+/// Writes the paths as Quire 0.5 did on Windows.
+#[cfg(test)]
+pub fn age_paths() {
+    let places = PLACES.get().expect("reading::init has run");
+    places.update(|all| all.iter_mut().for_each(|p| p.path = format!(r"\\?\{}", p.path)));
 }
 
 /// Forgets every file's place.

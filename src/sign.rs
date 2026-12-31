@@ -13,11 +13,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use pdfcraft_engine::DocId;
 use pdfcraft_engine::sign::{
     self as digital, Appearance, AppearanceLabels, Certificate, Modification, SignOptions, SignatureInfo,
     Status as SigStatus,
 };
-use pdfcraft_engine::{DocId, Session};
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
 use ripplet::gpui::{Bounds, Hsla, Pixels, Window, fill, point, px, size};
@@ -498,6 +498,19 @@ fn unsigned_field_at(doc: Doc, page: usize, info: &PageInfo, view_pt: [f32; 2]) 
         .map(|entry| entry.field.clone())
 }
 
+/// Opens the signing dialog for the signature field `name` on `page`, or the
+/// Signatures panel if it is signed.
+pub fn press_field(doc: Doc, name: &str, page: Option<usize>) -> Result<(), String> {
+    let signed = doc.signatures.with_untracked(|s| s.iter().any(|s| s.field == name && s.signed));
+    if signed {
+        ripplet::command::trigger("sign.panel", Args::new());
+        return Ok(());
+    }
+    let page = page.unwrap_or_else(|| doc.current.get_untracked());
+    let target = Target { doc: doc.id, page, rect: None, field: Some(name.to_string()), certify: None };
+    open_dialog(doc, target, Prefill::default())
+}
+
 /// Finishes a drag: opens the signing dialog for the drawn rectangle, or for
 /// an unsigned signature field that was clicked.
 pub fn draft_finish(doc: Doc) -> Result<(), String> {
@@ -868,7 +881,7 @@ fn confirm_dialog(ui: Ui) {
         page: target.page,
         rect: target.rect,
         field: target.field.clone(),
-        certify: target.certify,
+        certify: target.certify.map(|_| ui.permission.get_untracked()),
         reason: trim_opt(Some(ui.reason.get_untracked())),
         location: trim_opt(Some(ui.location.get_untracked())),
         contact: trim_opt(Some(ui.contact.get_untracked())),
@@ -935,6 +948,7 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
     }
     let (bytes, doc_password) =
         doc::working_source(doc_id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let owner_password = doc.owner_password();
     let date = with_session(|s| s.signing_date());
     let doc_name = doc.name.get_untracked();
     let output = request.output.clone();
@@ -974,19 +988,20 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 appearance_labels: AppearanceLabels::default(),
                 graphic: None,
             };
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             // Its scripts have run where it is open.
-            session.set_javascript(false);
-            let opened = session
-                .open(doc_name, None, bytes.clone(), doc_password.as_deref())
+            // With the password that lifts its restrictions, if one was given
+            // and still is the one: signing may be among them.
+            let as_owner = owner_password
+                .and_then(|owner| session.open(doc_name.clone(), None, bytes.clone(), Some(&owner)).ok());
+            let opened = as_owner
+                .map_or_else(|| session.open(doc_name, None, bytes.clone(), doc_password.as_deref()), Ok)
                 .map_err(|e| format!("Couldn't open the document for signing: {e}"))?;
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
             }
             let signed = session.sign(opened, &digital_id, opts).map_err(|e| e.to_string())?;
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            ctx.commit()?;
             ctx.progress(0.75);
             doc::write_atomically(&request.output, &signed)?;
             *work_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(WorkerSigned {
@@ -1213,6 +1228,9 @@ fn command_trust(ws: Workspace, args: &Args) -> CommandResult {
             return Err("The file holds no certificate".to_string());
         }
         certs.extend(loaded);
+    }
+    if certs.is_empty() && !command::from_automation() {
+        return Err("Open the Signatures panel and choose Trust Signer on a signature".to_string());
     }
     if certs.is_empty() {
         return Err("pass field (a signature to trust) or certificate (a .pem/.cer file)".to_string());

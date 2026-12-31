@@ -1,0 +1,18 @@
+[package]
+name = "quire-voice"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Speaks English text with a natural voice, on this computer"
+
+[dependencies]
+# The engine Quire's text recognition already uses.
+rten = { version = "0.26", features = ["fft"] }
+rten-tensor = "0.26"
+fancy-regex = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+cpal = "0.18"

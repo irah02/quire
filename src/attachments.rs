@@ -117,6 +117,16 @@ fn list_json(doc: Doc) -> Value {
     })
 }
 
+/// The attachment a command is about: by its place in the list, from 1, as
+/// several can have one name, or by name or document-level key.
+fn wanted(list: &[AttachmentInfo], args: &Args) -> Result<usize, String> {
+    match args.opt::<usize>("index")? {
+        Some(at) if (1..=list.len()).contains(&at) => Ok(at - 1),
+        Some(at) => Err(format!("There is no attachment {at}: the document has {}", list.len())),
+        None => find_index(list, &args.get::<String>("name")?),
+    }
+}
+
 /// Finds an attachment by its name or document-level key.
 fn find_index(list: &[AttachmentInfo], name: &str) -> Result<usize, String> {
     if let Some(index) = list.iter().position(|a| a.key.as_deref() == Some(name) || a.name == name) {
@@ -154,6 +164,7 @@ const RUNNABLE: &[&str] = &[
     "appref-ms",
     "bash",
     "bat",
+    "chm",
     "cmd",
     "com",
     "command",
@@ -163,9 +174,11 @@ const RUNNABLE: &[&str] = &[
     "desktop",
     "dmg",
     "exe",
+    "fileloc",
     "flatpakref",
     "gadget",
     "hta",
+    "inetloc",
     "inf",
     "jar",
     "jnlp",
@@ -184,6 +197,8 @@ const RUNNABLE: &[&str] = &[
     "ps1",
     "py",
     "pyw",
+    "pyz",
+    "pyzw",
     "rb",
     "reg",
     "rpm",
@@ -206,6 +221,7 @@ const RUNNABLE: &[&str] = &[
     "ws",
     "wsf",
     "wsh",
+    "xll",
     "zsh",
 ];
 
@@ -216,25 +232,43 @@ fn could_run(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| RUNNABLE.iter().any(|r| ext.eq_ignore_ascii_case(r)))
 }
 
-/// Hands `path` to the desktop's default handler.
+/// Hands `path` to the desktop's default handler. An error when nothing
+/// opens files like it, where the system says so.
 fn open_in_default(path: &Path) -> Result<(), String> {
     crate::outside_the_app()?;
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(target_os = "windows")]
-    let program = "explorer";
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let program = "xdg-open";
-    std::process::Command::new(program)
+    let program = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "explorer",
+        _ => "xdg-open",
+    };
+    let mut child = ripplet::program(program)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    if cfg!(windows) {
+        // Explorer ends with an error even when it worked.
+        return Ok(());
+    }
+    opened(&mut child)
+}
+
+/// Waits a moment for a program that hands a file on. One that still runs
+/// then shows the file itself.
+fn opened(child: &mut std::process::Child) -> Result<(), String> {
+    for _ in 0..30 {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err("No program on this computer opens this kind of file. Use Save As".to_string());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 /// The bytes and password needed to decode an attachment off the UI thread.
@@ -306,9 +340,7 @@ pub fn start_save(ws: Workspace, doc: Doc, index: usize, path: PathBuf) -> Resul
             }
             ctx.progress(0.15);
             let data = pdfcraft_render::attachment_data(&bytes, password.as_deref(), &attachment)?;
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            ctx.commit()?;
             ctx.progress(0.75);
             crate::doc::write_atomically(&path, &data)?;
             ctx.progress(1.0);
@@ -457,7 +489,7 @@ fn attachment_row(index: usize, attachment: &AttachmentInfo) -> ripplet::gpui::S
                         )
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            command::trigger("attachments.open", Args::new().with("name", open_name.clone()));
+                            command::trigger("attachments.open", Args::new().with("index", index + 1));
                         }),
                     ),
                 )
@@ -471,7 +503,7 @@ fn attachment_row(index: usize, attachment: &AttachmentInfo) -> ripplet::gpui::S
                         )
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            command::trigger("attachments.save", Args::new().with("name", save_name.clone()));
+                            command::trigger("attachments.save", Args::new().with("index", index + 1));
                         }),
                     ),
                 ),
@@ -496,14 +528,17 @@ pub fn register_commands(ws: Workspace) {
         Command::new("attachments.open", "Open Attachment")
             .category("Document")
             .description("Write an embedded file to a temporary file and open it with the default app")
-            .param(Param::string("name", "The attachment's name or key"))
+            .param(Param::string("name", "The attachment's name or key").optional())
+            .param(
+                Param::integer("index", "Its place in the list, from 1, when several have one name")
+                    .optional(),
+            )
             .hide_from_palette()
             .enabled_when(move || ws.doc().is_some())
             .run_with(move |args| {
-                let name: String = args.get("name")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
                 let list = doc.attachments.get_untracked();
-                let index = find_index(&list, &name)?;
+                let index = wanted(&list, args)?;
                 start_open(ws, doc, index)
             }),
     );
@@ -511,18 +546,21 @@ pub fn register_commands(ws: Workspace) {
         Command::new("attachments.save", "Save Attachment")
             .category("Document")
             .description("Save an embedded file to a path; asks for the path interactively when left out")
-            .param(Param::string("name", "The attachment's name or key"))
+            .param(Param::string("name", "The attachment's name or key").optional())
+            .param(
+                Param::integer("index", "Its place in the list, from 1, when several have one name")
+                    .optional(),
+            )
             .param(
                 Param::string("path", "Where to save the file (asks in a dialog when left out)").optional(),
             )
             .hide_from_palette()
             .enabled_when(move || ws.doc().is_some())
             .run_with(move |args| {
-                let name: String = args.get("name")?;
                 let path = args.opt::<String>("path")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
                 let list = doc.attachments.get_untracked();
-                let index = find_index(&list, &name)?;
+                let index = wanted(&list, args)?;
                 if let Some(path) = path {
                     if path.trim().is_empty() {
                         return Err("Choose a path to save the attachment to".to_string());
@@ -541,6 +579,14 @@ pub fn register_commands(ws: Workspace) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_nothing_opens_is_an_error() {
+        let run = |name: &str| std::process::Command::new(name).spawn().unwrap();
+        assert!(opened(&mut run("true")).is_ok());
+        assert!(opened(&mut run("false")).unwrap_err().contains("Save As"));
+    }
 
     #[test]
     fn programs_are_recognised_whatever_their_spelling() {

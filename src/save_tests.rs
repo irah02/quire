@@ -250,7 +250,7 @@ fn a_worker_prints_what_the_document_shows() {
     let as_opened = here();
     assert!(worker() == as_opened, "as opened");
     let layer = doc.layers.with_untracked(|l| l[0].clone());
-    crate::layers::set_visible(doc, &layer.name, !layer.visible).unwrap();
+    crate::layers::set_visible(doc, &layer.name, None, !layer.visible).unwrap();
     assert!(here() != as_opened, "the layer changes the print");
     assert!(worker() == here(), "with a layer switched");
     doc.close();

@@ -8,18 +8,23 @@
 //! originals. Commands accept the same settings as arguments for automation.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use pdfcraft_engine::{
     Background, BatesFormat, Edit, FontFamily, HeaderFooter, MarkFile, MarkKind, Rgb, Watermark,
 };
 use ripplet::command::{self, Command, CommandResult, Param};
-use ripplet::gpui::{Bounds, Font, Hsla, Pixels, TextAlign, TextRun, Window, canvas, fill, point, px, size};
+use ripplet::gpui::{Bounds, Hsla, Pixels, Window, canvas, fill, point, px, size};
+use ripplet::paint::{FrameImages, PixelBuffer};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button, icon_button};
 use serde_json::{Value, json};
 
 use crate::annot::{hsla_to_rgb, parse_color, rgb_to_hsla};
-use crate::doc::{self, Doc, PageInfo, Workspace, with_document};
+use crate::doc::{self, Doc, PageInfo, WorkerCopy, Workspace, with_document};
 use crate::jobs::{self, CANCELLED, Outcome};
 use crate::view::use_theme;
 
@@ -34,9 +39,11 @@ const POSITIONS: [&str; 6] =
 const FONTS: [&str; 3] = ["Helvetica", "Times", "Courier"];
 /// How many pages a Bates run may number, as the engine's format allows.
 const MAX_BATES_FILES: usize = 1000;
+/// How wide a dialog's preview is.
+const PREVIEW_WIDTH: f32 = 196.;
 
 /// Which dialog's preview is being painted.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum PreviewKind {
     HeaderFooter,
     Watermark,
@@ -57,34 +64,57 @@ impl PreviewKind {
     }
 }
 
-/// What the preview paints over the rendered page.
+/// What a dialog would do to the document, with its picture file still to be
+/// read.
+#[derive(Clone, Debug, PartialEq)]
+struct Draft {
+    edit: Edit,
+    picture: Option<(PathBuf, usize)>,
+}
+
+impl Draft {
+    /// The edit with its picture file read.
+    fn ready(self) -> Result<Edit, String> {
+        let mut edit = self.edit;
+        if let (Some((path, page)), Edit::AddWatermark { file, .. } | Edit::AddBackground { file, .. }) =
+            (self.picture, &mut edit)
+        {
+            *file = Some(mark_file(&path, page)?);
+        }
+        Ok(edit)
+    }
+}
+
+/// A preview to make: `page` of the document with the draft applied to it.
 #[derive(Clone)]
-enum PreviewMark {
-    HeaderFooter {
-        text: [String; 6],
-        size: f64,
-        color: Rgb,
-        color_alpha: f32,
-        underline: bool,
-        margins: [f64; 4],
-    },
-    Watermark {
-        text: String,
-        size: f64,
-        color: Rgb,
-        opacity: f64,
-        offset: [f64; 2],
-    },
-    Background {
-        color: Rgb,
-        opacity: f64,
-    },
-    Bates {
-        label: String,
-        position: usize,
-        size: f64,
-        color: Rgb,
-    },
+struct Ask {
+    doc: pdfcraft_engine::DocId,
+    page: usize,
+    width: f32,
+    draft: Result<Draft, String>,
+    copy: WorkerCopy,
+}
+
+impl PartialEq for Ask {
+    fn eq(&self, other: &Self) -> bool {
+        self.doc == other.doc
+            && self.page == other.page
+            && self.width == other.width
+            && self.draft == other.draft
+            && self.copy.same_content(&other.copy)
+    }
+}
+
+/// A finished preview: the page as it will be, or why there is none.
+#[derive(Clone)]
+struct Preview {
+    doc: pdfcraft_engine::DocId,
+    page: usize,
+    pixels: Result<Arc<PixelBuffer>, String>,
+    /// Which preview this is, for the graphics card.
+    serial: u64,
+    /// Said below the page, such as that the page is outside the range.
+    note: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -156,11 +186,15 @@ struct Ui {
     bf_ending: Signal<String>,
     bf_folder: Signal<String>,
     bf_error: Signal<String>,
+    preview: Signal<Option<Preview>>,
 }
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
+    /// The preview's picture on the graphics card, and the task that makes it.
+    static PICTURE: RefCell<FrameImages> = RefCell::new(FrameImages::new());
+    static MAKER: RefCell<Option<TaskHandle<Preview>>> = const { RefCell::new(None) };
 }
 
 /// Creates the decoration dialog signals. Call once in the app's root setup.
@@ -234,8 +268,21 @@ pub fn init(ws: Workspace) {
         bf_ending: signal("_Bates".to_string()),
         bf_folder: signal(String::new()),
         bf_error: signal(String::new()),
+        preview: signal(None),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
+    // Off the UI thread, and only once typing pauses: the document is read anew.
+    let maker = restartable(move || ask(ui), |ask: Option<Ask>, ctx: TaskCtx| make_preview(ask?, &ctx))
+        .debounce(Duration::from_millis(120));
+    MAKER.with(|slot| *slot.borrow_mut() = Some(maker));
+    effect(move || {
+        let made = MAKER.with(|slot| slot.borrow().as_ref().and_then(TaskHandle::result));
+        let open = open_dialog(ui).is_some();
+        // The last one stays in view while the next is made.
+        if made.is_some() || !open {
+            untrack(|| ui.preview.set_always(made.filter(|_| open)));
+        }
+    });
 }
 
 fn ui() -> Ui {
@@ -373,35 +420,41 @@ fn file_from_args(args: &Args) -> Result<Option<MarkFile>, String> {
     Ok(Some(MarkFile { name, bytes: std::sync::Arc::new(bytes), page }))
 }
 
-fn text_from_row(args: &Args) -> Result<[String; 6], String> {
-    let mut text: [String; 6] = [
-        args.opt::<String>("header_left")?.unwrap_or_default(),
-        args.opt::<String>("header_center")?.unwrap_or_default(),
-        args.opt::<String>("header_right")?.unwrap_or_default(),
-        args.opt::<String>("footer_left")?.unwrap_or_default(),
-        args.opt::<String>("footer_center")?.unwrap_or_default(),
-        args.opt::<String>("footer_right")?.unwrap_or_default(),
-    ];
+/// The six boxes: those named in `args` change, the others stay as in `text`.
+fn text_from_row(args: &Args, mut text: [String; 6]) -> Result<[String; 6], String> {
+    let names =
+        ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
+    let mut named = false;
+    for (box_text, name) in text.iter_mut().zip(names) {
+        if let Some(value) = args.opt::<String>(name)? {
+            *box_text = value;
+            named = true;
+        }
+    }
     if let Some(plain) = args.opt::<String>("text")?
-        && text.iter().all(|t| t.trim().is_empty())
+        && !named
     {
-        let position = position_from_arg(args, "position", 4)?;
-        text[position] = plain;
+        // Without a position, the one box in use is the one meant.
+        let mut used = (0..6).filter(|i| !text[*i].trim().is_empty());
+        let default = used.next().filter(|_| used.next().is_none()).unwrap_or(4);
+        text[position_from_arg(args, "position", default)?] = plain;
     }
     Ok(text)
 }
 
 fn header_footer_from_args(args: &Args, base: HeaderFooter) -> Result<HeaderFooter, String> {
     let mut hf = base;
-    hf.text = text_from_row(args)?;
+    hf.text = text_from_row(args, hf.text)?;
     if let Some(font) = args.opt::<String>("font")? {
         hf.font = parse_font(&font)?;
     }
     hf.font_size = opt_float(args, "font_size", hf.font_size.max(1.0))?;
     hf.color = opt_color(args, &["color", "colour"], hf.color)?;
     hf.underline = args.opt::<bool>("underline")?.unwrap_or(hf.underline);
-    if let Some(Value::Array(items)) = args.opt::<Value>("margins")? {
-        if items.len() == 4 {
+    if let Some(margins) = args.opt::<Value>("margins")?.filter(|m| !m.is_null()) {
+        if let Value::Array(items) = margins
+            && items.len() == 4
+        {
             let mut m = [0.0; 4];
             for (i, item) in items.iter().enumerate() {
                 m[i] = item.as_f64().ok_or_else(|| "margins must be four numbers".to_string())?;
@@ -414,7 +467,10 @@ fn header_footer_from_args(args: &Args, base: HeaderFooter) -> Result<HeaderFoot
     for (key, index) in [("margin_top", 0), ("margin_bottom", 1), ("margin_left", 2), ("margin_right", 3)] {
         hf.margins[index] = opt_float(args, key, hf.margins[index])?;
     }
-    hf.start_number = opt_int(args, "start_number", i64::from(hf.start_number))?.max(1) as u32;
+    hf.start_number = u32::try_from(opt_int(args, "start_number", i64::from(hf.start_number))?)
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or("start_number must be from 1 to 4294967295")?;
     hf.shrink = args.opt::<bool>("shrink")?.unwrap_or(hf.shrink);
     Ok(hf)
 }
@@ -746,12 +802,11 @@ fn command_header_footer(ws: Workspace, args: &Args, update: bool) -> CommandRes
     let pages = doc.pages.get_untracked();
     let marks =
         if update { with_document(doc.id, |d| d.header_footers()).unwrap_or_default() } else { Vec::new() };
-    let index = match args.opt::<Value>("index")? {
-        Some(Value::Number(n)) => usize::try_from(n.as_u64().unwrap_or(u64::MAX)).unwrap_or(usize::MAX),
-        Some(Value::String(s)) => s.trim().parse::<usize>().unwrap_or(usize::MAX),
-        _ => 0,
-    };
-    let chosen = marks.get(index).or_else(|| marks.first());
+    let index = opt_int(args, "index", 0)?;
+    let chosen = usize::try_from(index).ok().and_then(|i| marks.get(i));
+    if update && chosen.is_none() && has_any(args, &["index"]) {
+        return Err(format!("There is no header and footer {index}: the document has {}", marks.len()));
+    }
     let default = chosen.map(|m| m.settings.clone()).unwrap_or_default();
     let settings = header_footer_from_args(args, default)?;
     let replace = args.opt::<bool>("replace")?.unwrap_or(update);
@@ -1028,7 +1083,11 @@ fn open_hf(doc: Doc, update: bool) {
             .or_else(|| (!marks_list.is_empty()).then_some(0));
         let chosen = index.and_then(|i| marks_list.get(i).map(|m| (i, m)));
         match chosen {
-            Some((index, mark)) => (mark.settings.clone(), Some(index), pages_text(&mark.pages)),
+            Some((index, mark)) => (
+                mark.settings.clone(),
+                Some(index),
+                doc::page_range_text(&doc.pages.get_untracked(), &mark.pages),
+            ),
             None => (HeaderFooter::default(), None, String::new()),
         }
     } else {
@@ -1132,6 +1191,8 @@ fn open_bates_files(ws: Workspace) {
         .filter_map(|d| d.path.get_untracked().map(|p| p.display().to_string()))
         .collect();
     batch(|| {
+        ui.doc.set(ws.doc());
+        ui.bates_preview.set(0);
         ui.bf_files.set(open);
         ui.bf_start.set("1".to_string());
         ui.bf_digits.set("6".to_string());
@@ -1148,14 +1209,9 @@ fn open_bates_files(ws: Workspace) {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let ui = ui();
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            close_all(ui);
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.hf_open, ui.wm_open, ui.bg_open, ui.bates_open, ui.bf_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 fn close_all(ui: Ui) {
@@ -1174,30 +1230,6 @@ fn format_num(v: f64) -> String {
     } else {
         format!("{:.*}", 2, v).trim_end_matches('0').trim_end_matches('.').to_string()
     }
-}
-
-fn pages_text(pages: &[usize]) -> String {
-    if pages.is_empty() {
-        return String::new();
-    }
-    let mut parts = Vec::new();
-    let mut start = pages[0];
-    let mut prev = pages[0];
-    for &p in pages.iter().skip(1) {
-        if p == prev + 1 {
-            prev = p;
-        } else {
-            parts.push(if start == prev {
-                format!("{}", start + 1)
-            } else {
-                format!("{}-{}", start + 1, prev + 1)
-            });
-            start = p;
-            prev = p;
-        }
-    }
-    parts.push(if start == prev { format!("{}", start + 1) } else { format!("{}-{}", start + 1, prev + 1) });
-    parts.join(", ")
 }
 
 fn parse_field_f64(text: &str, what: &str) -> Result<f64, String> {
@@ -1219,211 +1251,214 @@ fn page_range_field(doc: Doc, text: &str, fallback_all: bool) -> Result<Vec<usiz
     doc::parse_page_range_text(&pages, text)
 }
 
-fn apply_hf(ui: Ui) {
+/// Applies what the open dialog describes, and closes it.
+fn apply_draft(ui: Ui, kind: PreviewKind, error: Signal<String>, done: &'static str) {
     let Some(doc) = ui.doc.get_untracked() else {
         close_all(ui);
         return;
     };
-    let text: [String; 6] = std::array::from_fn(|i| ui.hf_box[i].get_untracked());
-    let parse = (|| -> Result<(), String> {
-        ensure_editable(doc)?;
-        let size = parse_field_f64(&ui.hf_size.get_untracked(), "Font size")?;
-        if !(size > 0.0 && size <= 200.0) {
-            return Err("Font size must be greater than 0 and at most 200".to_string());
-        }
-        let margins = [
-            parse_field_f64(&ui.hf_margin_top.get_untracked(), "Top margin")?,
-            parse_field_f64(&ui.hf_margin_bottom.get_untracked(), "Bottom margin")?,
-            parse_field_f64(&ui.hf_margin_left.get_untracked(), "Left margin")?,
-            parse_field_f64(&ui.hf_margin_right.get_untracked(), "Right margin")?,
-        ];
-        let start = ui
-            .hf_start
-            .get_untracked()
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Start number must be a whole number".to_string())?;
-        let settings = HeaderFooter {
-            text: text.clone(),
-            font: font_from_index(ui.hf_font.get_untracked()),
-            font_size: size,
-            color: hsla_to_rgb(ui.hf_color.get_untracked()),
-            underline: ui.hf_underline.get_untracked(),
-            margins,
-            start_number: start.max(1),
-            shrink: ui.hf_shrink.get_untracked(),
-        };
-        let update = ui.hf_update.get_untracked();
-        let range = ui.hf_range.get_untracked();
-        let old = ui.hf_old.get_untracked();
-        let pages = page_range_field(doc, &range, !update || old.is_none())?;
-        let marks = with_document(doc.id, |d| d.header_footers()).unwrap_or_default();
-        let mark = old.and_then(|i| marks.get(i)).or_else(|| marks.first());
-        let edit = match (update, mark) {
-            (true, Some(mark)) => Edit::UpdateHeaderFooter {
-                old: mark.settings.clone(),
-                pages: if range.trim().is_empty() && !mark.pages.is_empty() {
-                    mark.pages.clone()
-                } else {
-                    pages
-                },
-                settings,
-            },
-            _ => Edit::AddHeaderFooter { pages, settings, replace: update },
-        };
-        doc.apply(edit)?;
-        Ok(())
-    })();
-    match parse {
+    let applied = ensure_editable(doc)
+        .and_then(|()| untrack(|| draft(ui, kind, doc)))
+        .and_then(Draft::ready)
+        .and_then(|edit| doc.apply(edit));
+    match applied {
         Ok(()) => {
-            toast::success("Header and footer applied");
+            toast::success(done);
             close_all(ui);
         }
-        Err(error) => ui.hf_error.set(error),
+        Err(why) => error.set(why),
     }
 }
 
-fn apply_wm(ui: Ui) {
-    let Some(doc) = ui.doc.get_untracked() else {
-        close_all(ui);
-        return;
-    };
-    let parse = (|| -> Result<(), String> {
-        ensure_editable(doc)?;
-        let file_path = ui.wm_file.get_untracked();
-        let file = if file_path.trim().is_empty() {
-            None
-        } else {
-            let path = std::path::PathBuf::from(file_path.trim());
-            let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let page = ui.wm_file_page.get_untracked().trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
-            Some(MarkFile { name, bytes: std::sync::Arc::new(bytes), page })
-        };
-        let text = ui.wm_text.get_untracked();
-        if file.is_none() && text.trim().is_empty() {
-            return Err("Type the watermark text or choose a picture file".to_string());
+/// What the dialog describes right now (tracked).
+fn draft(ui: Ui, kind: PreviewKind, doc: Doc) -> Result<Draft, String> {
+    match kind {
+        PreviewKind::HeaderFooter => hf_draft(ui, doc),
+        PreviewKind::Watermark => wm_draft(ui, doc),
+        PreviewKind::Background => bg_draft(ui, doc),
+        PreviewKind::Bates => bates_draft(ui, doc),
+        PreviewKind::BatesFiles => {
+            let format = bf_format(ui)?;
+            let pages = (0..doc.page_count()).collect();
+            let settings = format.settings(format.start);
+            Ok(Draft { edit: Edit::AddHeaderFooter { pages, settings, replace: false }, picture: None })
         }
-        let fit = ui.wm_fit.get_untracked();
-        let size = if fit { 0.0 } else { parse_field_f64(&ui.wm_size.get_untracked(), "Font size")? };
-        if !fit && !(size > 0.0 && size <= 1000.0) {
-            return Err("Font size must be greater than 0".to_string());
-        }
-        let opacity = f64::from(ui.wm_opacity.get_untracked()).clamp(0.0, 1.0);
-        let settings = Watermark {
-            text,
-            source: None,
-            scale: parse_field_f64(&ui.wm_scale.get_untracked(), "Picture scale")?.clamp(0.01, 1.0),
-            font_size: size,
-            color: hsla_to_rgb(ui.wm_color.get_untracked()),
-            opacity,
-            rotation: parse_field_f64(&ui.wm_rotation.get_untracked(), "Rotation")?,
-            behind: ui.wm_behind.get_untracked(),
-            offset: [
-                parse_field_f64(&ui.wm_offset_x.get_untracked(), "Horizontal offset")?,
-                parse_field_f64(&ui.wm_offset_y.get_untracked(), "Vertical offset")?,
-            ],
-        };
-        let pages = page_range_field(doc, &ui.wm_range.get_untracked(), true)?;
-        let update = ui.wm_update.get_untracked();
-        doc.apply(Edit::AddWatermark { pages, settings, replace: update, file })?;
-        Ok(())
-    })();
-    match parse {
-        Ok(()) => {
-            toast::success("Watermark applied");
-            close_all(ui);
-        }
-        Err(error) => ui.wm_error.set(error),
     }
 }
 
-fn apply_bg(ui: Ui) {
-    let Some(doc) = ui.doc.get_untracked() else {
-        close_all(ui);
-        return;
-    };
-    let parse = (|| -> Result<(), String> {
-        ensure_editable(doc)?;
-        let file_path = ui.bg_file.get_untracked();
-        let file = if file_path.trim().is_empty() {
-            None
-        } else {
-            let path = std::path::PathBuf::from(file_path.trim());
-            let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let page = ui.bg_file_page.get_untracked().trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
-            Some(MarkFile { name, bytes: std::sync::Arc::new(bytes), page })
-        };
-        let settings = Background {
-            color: hsla_to_rgb(ui.bg_color.get_untracked()),
-            opacity: f64::from(ui.bg_opacity.get_untracked()).clamp(0.0, 1.0),
-            source: None,
-            scale: parse_field_f64(&ui.bg_scale.get_untracked(), "Picture scale")?.clamp(0.01, 1.0),
-            replace_backdrop: ui.bg_replace_backdrop.get_untracked(),
-        };
-        let pages = page_range_field(doc, &ui.bg_range.get_untracked(), true)?;
-        let update = ui.bg_update.get_untracked();
-        doc.apply(Edit::AddBackground { pages, settings, replace: update, file })?;
-        Ok(())
-    })();
-    match parse {
-        Ok(()) => {
-            toast::success("Background applied");
-            close_all(ui);
-        }
-        Err(error) => ui.bg_error.set(error),
+fn hf_draft(ui: Ui, doc: Doc) -> Result<Draft, String> {
+    let size = parse_field_f64(&ui.hf_size.get(), "Font size")?;
+    if !(size > 0.0 && size <= 200.0) {
+        return Err("Font size must be greater than 0 and at most 200".to_string());
     }
+    let margins = [
+        parse_field_f64(&ui.hf_margin_top.get(), "Top margin")?,
+        parse_field_f64(&ui.hf_margin_bottom.get(), "Bottom margin")?,
+        parse_field_f64(&ui.hf_margin_left.get(), "Left margin")?,
+        parse_field_f64(&ui.hf_margin_right.get(), "Right margin")?,
+    ];
+    let start = ui
+        .hf_start
+        .get()
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or("Start number must be a whole number of at least 1")?;
+    let settings = HeaderFooter {
+        text: std::array::from_fn(|i| ui.hf_box[i].get()),
+        font: font_from_index(ui.hf_font.get()),
+        font_size: size,
+        color: hsla_to_rgb(ui.hf_color.get()),
+        underline: ui.hf_underline.get(),
+        margins,
+        start_number: start,
+        shrink: ui.hf_shrink.get(),
+    };
+    let update = ui.hf_update.get();
+    let range = ui.hf_range.get();
+    let old = ui.hf_old.get();
+    let pages = page_range_field(doc, &range, !update || old.is_none())?;
+    let marks = with_document(doc.id, |d| d.header_footers()).unwrap_or_default();
+    let mark = old.and_then(|i| marks.get(i)).or_else(|| marks.first());
+    let edit = match (update, mark) {
+        (true, Some(mark)) => Edit::UpdateHeaderFooter {
+            old: mark.settings.clone(),
+            pages: if range.trim().is_empty() && !mark.pages.is_empty() { mark.pages.clone() } else { pages },
+            settings,
+        },
+        _ => Edit::AddHeaderFooter { pages, settings, replace: update },
+    };
+    Ok(Draft { edit, picture: None })
 }
 
-fn apply_bates(ui: Ui) {
-    let Some(doc) = ui.doc.get_untracked() else {
-        close_all(ui);
-        return;
-    };
-    let parse = (|| -> Result<(), String> {
-        ensure_editable(doc)?;
-        let start = ui
-            .bates_start
-            .get_untracked()
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| "Start number must be a whole number of at least 1".to_string())?;
-        let digits = ui
-            .bates_digits
-            .get_untracked()
-            .trim()
-            .parse::<u8>()
-            .map_err(|_| "Digits must be from 1 to 12".to_string())?;
-        let format = BatesFormat {
-            start,
-            digits,
-            prefix: ui.bates_prefix.get_untracked(),
-            suffix: ui.bates_suffix.get_untracked(),
-            position: ui.bates_position.get_untracked(),
-        };
-        format.check().map_err(|e| e.to_string())?;
-        let size = parse_field_f64(&ui.bates_size.get_untracked(), "Font size")?;
-        if !(size > 0.0 && size <= 200.0) {
-            return Err("Font size must be greater than 0 and at most 200".to_string());
-        }
-        let pages = page_range_field(doc, &ui.bates_range.get_untracked(), true)?;
-        if start.checked_add(pages.len().saturating_sub(1) as u64).is_none() {
-            return Err("The Bates numbers run past the largest number".to_string());
-        }
-        let mut settings = format.settings(start);
-        settings.font_size = size;
-        settings.color = hsla_to_rgb(ui.bates_color.get_untracked());
-        doc.apply(Edit::AddHeaderFooter { pages, settings, replace: false })?;
-        Ok(())
-    })();
-    match parse {
-        Ok(()) => {
-            toast::success("Bates numbering applied");
-            close_all(ui);
-        }
-        Err(error) => ui.bates_error.set(error),
+/// The picture file and page a dialog names, if any.
+fn picture_field(file: Signal<String>, page: Signal<String>) -> Result<Option<(PathBuf, usize)>, String> {
+    let file = file.get();
+    if file.trim().is_empty() {
+        return Ok(None);
     }
+    let page = match page.get().trim() {
+        "" => 1,
+        text => text
+            .parse::<usize>()
+            .ok()
+            .filter(|page| *page >= 1)
+            .ok_or("The picture's page must be a whole number of at least 1")?,
+    };
+    Ok(Some((PathBuf::from(file.trim()), page - 1)))
+}
+
+/// Reads a picture for a watermark or background.
+fn mark_file(path: &std::path::Path, page: usize) -> Result<MarkFile, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(MarkFile { name, bytes: Arc::new(bytes), page })
+}
+
+fn wm_draft(ui: Ui, doc: Doc) -> Result<Draft, String> {
+    let picture = picture_field(ui.wm_file, ui.wm_file_page)?;
+    let text = ui.wm_text.get();
+    if picture.is_none() && text.trim().is_empty() {
+        return Err("Type the watermark text or choose a picture file".to_string());
+    }
+    let fit = ui.wm_fit.get();
+    let size = if fit { 0.0 } else { parse_field_f64(&ui.wm_size.get(), "Font size")? };
+    if !fit && !(size > 0.0 && size <= 1000.0) {
+        return Err("Font size must be greater than 0".to_string());
+    }
+    let opacity = f64::from(ui.wm_opacity.get()).clamp(0.0, 1.0);
+    let settings = Watermark {
+        text,
+        source: None,
+        scale: parse_field_f64(&ui.wm_scale.get(), "Picture scale")?.clamp(0.01, 1.0),
+        font_size: size,
+        color: hsla_to_rgb(ui.wm_color.get()),
+        opacity,
+        rotation: parse_field_f64(&ui.wm_rotation.get(), "Rotation")?,
+        behind: ui.wm_behind.get(),
+        offset: [
+            parse_field_f64(&ui.wm_offset_x.get(), "Horizontal offset")?,
+            parse_field_f64(&ui.wm_offset_y.get(), "Vertical offset")?,
+        ],
+    };
+    let pages = page_range_field(doc, &ui.wm_range.get(), true)?;
+    let update = ui.wm_update.get();
+    Ok(Draft { edit: Edit::AddWatermark { pages, settings, replace: update, file: None }, picture })
+}
+
+fn bg_draft(ui: Ui, doc: Doc) -> Result<Draft, String> {
+    let picture = picture_field(ui.bg_file, ui.bg_file_page)?;
+    let settings = Background {
+        color: hsla_to_rgb(ui.bg_color.get()),
+        opacity: f64::from(ui.bg_opacity.get()).clamp(0.0, 1.0),
+        source: None,
+        scale: parse_field_f64(&ui.bg_scale.get(), "Picture scale")?.clamp(0.01, 1.0),
+        replace_backdrop: ui.bg_replace_backdrop.get(),
+    };
+    let pages = page_range_field(doc, &ui.bg_range.get(), true)?;
+    let update = ui.bg_update.get();
+    Ok(Draft { edit: Edit::AddBackground { pages, settings, replace: update, file: None }, picture })
+}
+
+fn bates_draft(ui: Ui, doc: Doc) -> Result<Draft, String> {
+    let start = ui
+        .bates_start
+        .get()
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "Start number must be a whole number of at least 1".to_string())?;
+    let digits =
+        ui.bates_digits.get().trim().parse::<u8>().map_err(|_| "Digits must be from 1 to 12".to_string())?;
+    let format = BatesFormat {
+        start,
+        digits,
+        prefix: ui.bates_prefix.get(),
+        suffix: ui.bates_suffix.get(),
+        position: ui.bates_position.get(),
+    };
+    format.check().map_err(|e| e.to_string())?;
+    let size = parse_field_f64(&ui.bates_size.get(), "Font size")?;
+    if !(size > 0.0 && size <= 200.0) {
+        return Err("Font size must be greater than 0 and at most 200".to_string());
+    }
+    let pages = page_range_field(doc, &ui.bates_range.get(), true)?;
+    if start.checked_add(pages.len().saturating_sub(1) as u64).is_none() {
+        return Err("The Bates numbers run past the largest number".to_string());
+    }
+    let mut settings = format.settings(start);
+    settings.font_size = size;
+    settings.color = hsla_to_rgb(ui.bates_color.get());
+    Ok(Draft { edit: Edit::AddHeaderFooter { pages, settings, replace: false }, picture: None })
+}
+
+/// Asks for a watermark's or background's picture file.
+fn choose_picture(ui: Ui, file: Signal<String>) {
+    let Some(doc) = ui.doc.get_untracked() else { return };
+    spawn_local(async move {
+        let options = ripplet::dialogs::OpenDialog::files().prompt("Choose");
+        if let Some(path) = doc::ask_open(doc, options).await.and_then(|paths| paths.into_iter().next()) {
+            file.set(path.display().to_string());
+        }
+    })
+    .detach();
+}
+
+/// The numbering the dialog for several files describes.
+fn bf_format(ui: Ui) -> Result<BatesFormat, String> {
+    let start =
+        ui.bf_start.get().trim().parse::<u64>().map_err(|_| "Start number must be at least 1".to_string())?;
+    let digits =
+        ui.bf_digits.get().trim().parse::<u8>().map_err(|_| "Digits must be from 1 to 12".to_string())?;
+    let format = BatesFormat {
+        start,
+        digits,
+        prefix: ui.bf_prefix.get(),
+        suffix: ui.bf_suffix.get(),
+        position: ui.bf_position.get(),
+    };
+    format.check().map_err(|e| e.to_string())?;
+    Ok(format)
 }
 
 fn apply_bates_files(ui: Ui) {
@@ -1433,26 +1468,7 @@ fn apply_bates_files(ui: Ui) {
         return;
     }
     let parse = (|| -> Result<BatesFilesRequest, String> {
-        let start = ui
-            .bf_start
-            .get_untracked()
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| "Start number must be at least 1".to_string())?;
-        let digits = ui
-            .bf_digits
-            .get_untracked()
-            .trim()
-            .parse::<u8>()
-            .map_err(|_| "Digits must be from 1 to 12".to_string())?;
-        let format = BatesFormat {
-            start,
-            digits,
-            prefix: ui.bf_prefix.get_untracked(),
-            suffix: ui.bf_suffix.get_untracked(),
-            position: ui.bf_position.get_untracked(),
-        };
-        format.check().map_err(|e| e.to_string())?;
+        let format = untrack(|| bf_format(ui))?;
         let folder = ui.bf_folder.get_untracked();
         Ok(BatesFilesRequest {
             sources: files.iter().map(std::path::PathBuf::from).collect(),
@@ -1495,13 +1511,7 @@ fn parse_bates_files_request(args: &Args) -> Result<(BatesFilesRequest, Vec<Bate
     let format = bates_format_from_args(args)?;
     let folder = args.opt::<String>("folder")?.filter(|s| !s.trim().is_empty()).map(std::path::PathBuf::from);
     let ending = args.opt::<String>("ending")?.unwrap_or_else(|| "_Bates".to_string());
-    if ending.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || ending.chars().any(char::is_control)
-    {
-        return Err("The copy name ending can't contain / \\ : * ? \" < > |".to_string());
-    }
-    if ending.is_empty() && folder.is_none() {
-        return Err("Copies beside the originals need a name ending".to_string());
-    }
+    check_ending(&ending, folder.is_some())?;
     let dry_run = args.opt::<bool>("dry_run")?.unwrap_or(false);
     let mut sources = Vec::new();
     let mut explicit_targets = Vec::new();
@@ -1536,9 +1546,6 @@ fn parse_bates_files_request(args: &Args) -> Result<(BatesFilesRequest, Vec<Bate
     if sources.is_empty() {
         return Err("Add the files to number".to_string());
     }
-    if sources.len() > MAX_BATES_FILES {
-        return Err(format!("A run numbers at most {MAX_BATES_FILES} files"));
-    }
     let mut targets = Vec::with_capacity(sources.len());
     for (source, explicit) in sources.into_iter().zip(explicit_targets) {
         let target = if dry_run {
@@ -1563,6 +1570,18 @@ fn parse_bates_files_request(args: &Args) -> Result<(BatesFilesRequest, Vec<Bate
         dry_run,
     };
     Ok((request, targets))
+}
+
+/// A copy's name ending must fit into a file name.
+fn check_ending(ending: &str, folder: bool) -> Result<(), String> {
+    if ending.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || ending.chars().any(char::is_control)
+    {
+        return Err("The copy name ending can't contain / \\ : * ? \" < > |".to_string());
+    }
+    if ending.is_empty() && !folder {
+        return Err("Copies beside the originals need a name ending".to_string());
+    }
+    Ok(())
 }
 
 /// No copy may take the place of an original, another copy or any other file.
@@ -1615,6 +1634,7 @@ fn command_bates_files(ws: Workspace, args: &Args) -> CommandResult {
 }
 
 fn start_bates_files(request: &BatesFilesRequest) -> Result<Value, String> {
+    check_ending(&request.ending, request.folder.is_some())?;
     let targets: Vec<BatesTarget> = request
         .sources
         .iter()
@@ -1638,6 +1658,18 @@ fn start_bates_files(request: &BatesFilesRequest) -> Result<Value, String> {
     start_bates_files_with_targets(ws, request.clone(), targets)
 }
 
+/// Files written so far, deleted again when dropped.
+#[derive(Default)]
+struct Written(Vec<PathBuf>);
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn start_bates_files_with_targets(
     ws: Workspace,
     request: BatesFilesRequest,
@@ -1647,12 +1679,15 @@ fn start_bates_files_with_targets(
     if count == 0 {
         return Err("Add the files to number".to_string());
     }
+    if count > MAX_BATES_FILES {
+        return Err(format!("A run numbers at most {MAX_BATES_FILES} files"));
+    }
     let format = request.format.clone();
     let dry_run = request.dry_run;
     jobs::run(
         "Numbering files…",
         move |ctx| {
-            let mut session = pdfcraft_engine::Session::new();
+            let mut session = crate::doc::worker_session();
             let mut ids = Vec::with_capacity(count);
             let mut page_counts = Vec::with_capacity(count);
             let mut read_total = 0u64;
@@ -1681,6 +1716,9 @@ fn start_bates_files_with_targets(
                 page_counts.push(pages);
             }
             let spans = format.spans(&page_counts).map_err(|e| e.to_string())?;
+            // The copies of a run that stops half way are taken away again:
+            // they would be in the way of the next try.
+            let mut written = Written::default();
             let mut files = Vec::with_capacity(count);
             let mut first_overall = None;
             let mut last_overall = 0u64;
@@ -1710,11 +1748,14 @@ fn start_bates_files_with_targets(
                             let _ = std::fs::create_dir_all(parent);
                         }
                         doc::write_atomically(path, &bytes)?;
+                        written.0.push(path.clone());
                     }
                 }
                 files.push(entry);
                 ctx.progress((index + 1) as f32 / count as f32);
             }
+            ctx.commit()?;
+            written.0.clear();
             let first = first_overall.unwrap_or(format.start);
             let value = json!({
                 "numbered": count,
@@ -1734,7 +1775,8 @@ fn start_bates_files_with_targets(
                 )
             } else {
                 format!(
-                    "Wrote {count} numbered copy/copies from {} to {}",
+                    "Wrote {count} numbered {} from {} to {}",
+                    if count == 1 { "copy" } else { "copies" },
                     format.label(first),
                     format.label(last_overall)
                 )
@@ -1778,7 +1820,7 @@ fn label_row(label: &str, control: impl IntoElement) -> Div {
                 .text_color(t.muted)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label.to_string(), control)))
 }
 
 fn preview_panel(kind: PreviewKind) -> AnyElement {
@@ -1789,35 +1831,32 @@ fn preview_panel(kind: PreviewKind) -> AnyElement {
     if pages.is_empty() {
         return div().into_any_element();
     }
-    let preview_signal = match kind {
-        PreviewKind::HeaderFooter => ui.hf_preview,
-        PreviewKind::Watermark => ui.wm_preview,
-        PreviewKind::Background => ui.bg_preview,
-        PreviewKind::Bates => ui.bates_preview,
-        PreviewKind::BatesFiles => ui.bates_preview,
-    };
+    let preview_signal = preview_page(ui, kind);
     let current = preview_signal.get().min(pages.len() - 1);
     let page = pages.get(current).cloned();
     let look = doc.look.get();
     let _ = crate::pages::tick();
-    let mark = preview_mark(kind, current, pages.len());
+    let made = ui.preview.get().filter(|p| p.doc == doc.id && p.page == current);
+    let note = made.as_ref().and_then(|p| p.pixels.as_ref().err().or(p.note.as_ref())).cloned();
+    let pixels = made.and_then(|p| Some((p.serial, p.pixels.ok()?)));
     let page_for_nav = pages.len();
     div()
-        .w(px(196.))
+        .w(px(PREVIEW_WIDTH))
         .flex_none()
         .flex()
         .flex_col()
         .gap_1()
         .child(
             div()
-                .w(px(196.))
-                .h(px(250.))
+                .w(px(PREVIEW_WIDTH))
+                // As high as the fields beside it have room, with the line below.
+                .h(px((window_size().1 - 290.).clamp(100., 250.)))
                 .rounded_md()
                 .border_1()
                 .border_color(t.border)
                 .bg(t.background)
                 .overflow_hidden()
-                .child(preview_canvas(doc, look, current, page, mark)),
+                .child(preview_canvas(doc, look, current, page, pixels)),
         )
         .child(
             div()
@@ -1858,107 +1897,146 @@ fn preview_panel(kind: PreviewKind) -> AnyElement {
                     }),
                 ),
         )
+        .when_some(note, |d, note| d.child(div().text_size(t.scaled(11.)).text_color(t.muted).child(note)))
         .into_any_element()
 }
 
-fn preview_mark(kind: PreviewKind, page: usize, total: usize) -> PreviewMark {
-    let ui = ui();
+/// The finished preview: its pixels and what is said below it.
+#[cfg(test)]
+pub fn previewed() -> Option<(Vec<u8>, Option<String>)> {
+    let made = ui().preview.get_untracked()?;
+    Some((made.pixels.ok()?.bgra.clone(), made.note))
+}
+
+/// The dialog that is open (tracked).
+fn open_dialog(ui: Ui) -> Option<PreviewKind> {
+    [
+        (ui.hf_open, PreviewKind::HeaderFooter),
+        (ui.wm_open, PreviewKind::Watermark),
+        (ui.bg_open, PreviewKind::Background),
+        (ui.bates_open, PreviewKind::Bates),
+        (ui.bf_open, PreviewKind::BatesFiles),
+    ]
+    .into_iter()
+    .find_map(|(open, kind)| open.get().then_some(kind))
+}
+
+/// The preview the open dialog needs (tracked).
+fn ask(ui: Ui) -> Option<Ask> {
+    let kind = open_dialog(ui)?;
+    let doc = ui.doc.get()?;
+    let copy = WorkerCopy::of(doc.id).ok()?;
+    let pages = doc.pages.get();
+    let page = preview_page(ui, kind).get().min(pages.len().checked_sub(1)?);
+    Some(Ask { doc: doc.id, page, width: pages[page].width.max(1.), draft: draft(ui, kind, doc), copy })
+}
+
+fn preview_page(ui: Ui, kind: PreviewKind) -> Signal<usize> {
     match kind {
-        PreviewKind::HeaderFooter => {
-            let raw_text: [String; 6] = std::array::from_fn(|i| ui.hf_box[i].get());
-            let text = raw_text.map(|t| expand_preview_text(&t, page + 1, total));
-            let margins = [
-                ui.hf_margin_top.get().trim().parse::<f64>().unwrap_or(36.0),
-                ui.hf_margin_bottom.get().trim().parse::<f64>().unwrap_or(36.0),
-                ui.hf_margin_left.get().trim().parse::<f64>().unwrap_or(72.0),
-                ui.hf_margin_right.get().trim().parse::<f64>().unwrap_or(72.0),
-            ];
-            PreviewMark::HeaderFooter {
-                text,
-                size: ui.hf_size.get().trim().parse::<f64>().unwrap_or(12.0).max(1.0),
-                color: hsla_to_rgb(ui.hf_color.get()),
-                color_alpha: 1.0,
-                underline: ui.hf_underline.get(),
-                margins,
-            }
-        }
-        PreviewKind::Watermark => {
-            let fit = ui.wm_fit.get();
-            let text = ui.wm_text.get();
-            let size = if fit {
-                let length = text.chars().count().max(1) as f64;
-                (300.0 / (length * 0.55)).clamp(6.0, 120.0)
-            } else {
-                ui.wm_size.get().trim().parse::<f64>().unwrap_or(72.0).max(1.0)
-            };
-            PreviewMark::Watermark {
-                text,
-                size,
-                color: hsla_to_rgb(ui.wm_color.get()),
-                opacity: f64::from(ui.wm_opacity.get()).clamp(0.0, 1.0),
-                offset: [
-                    ui.wm_offset_x.get().trim().parse::<f64>().unwrap_or(0.0),
-                    ui.wm_offset_y.get().trim().parse::<f64>().unwrap_or(0.0),
-                ],
-            }
-        }
-        PreviewKind::Background => PreviewMark::Background {
-            color: hsla_to_rgb(ui.bg_color.get()),
-            opacity: f64::from(ui.bg_opacity.get()).clamp(0.0, 1.0),
-        },
-        PreviewKind::Bates => {
-            let start = ui.bates_start.get().trim().parse::<u64>().unwrap_or(1).max(1);
-            let digits = ui.bates_digits.get().trim().parse::<u8>().unwrap_or(6).clamp(1, 12);
-            let prefix = ui.bates_prefix.get();
-            let suffix = ui.bates_suffix.get();
-            let width = usize::from(digits);
-            let number = start.saturating_add(page as u64);
-            PreviewMark::Bates {
-                label: format!("{prefix}{number:0width$}{suffix}"),
-                size: ui.bates_size.get().trim().parse::<f64>().unwrap_or(8.0).max(1.0),
-                color: hsla_to_rgb(ui.bates_color.get()),
-                position: ui.bates_position.get().min(5),
-            }
-        }
-        PreviewKind::BatesFiles => {
-            let start = ui.bf_start.get().trim().parse::<u64>().unwrap_or(1).max(1);
-            let digits = ui.bf_digits.get().trim().parse::<u8>().unwrap_or(6).clamp(1, 12);
-            let prefix = ui.bf_prefix.get();
-            let suffix = ui.bf_suffix.get();
-            let width = usize::from(digits);
-            let number = start.saturating_add(page as u64);
-            PreviewMark::Bates {
-                label: format!("{prefix}{number:0width$}{suffix}"),
-                size: 8.0,
-                color: [0.0; 3],
-                position: ui.bf_position.get().min(5),
-            }
-        }
+        PreviewKind::HeaderFooter => ui.hf_preview,
+        PreviewKind::Watermark => ui.wm_preview,
+        PreviewKind::Background => ui.bg_preview,
+        PreviewKind::Bates | PreviewKind::BatesFiles => ui.bates_preview,
     }
 }
 
-fn expand_preview_text(text: &str, page: usize, total: usize) -> String {
-    let mut out = text.to_string();
-    out = out.replace("<<1 of n>>", &format!("{page} of {total}"));
-    out = out.replace("<<Page 1 of n>>", &format!("Page {page} of {total}"));
-    out = out.replace("<<1/n>>", &format!("{page}/{total}"));
-    out = out.replace("<<Page 1>>", &format!("Page {page}"));
-    out = out.replace("<<1>>", &page.to_string());
-    out = out.replace("<<n>>", &total.to_string());
-    if let Some(start) = out.find("<<Bates Number#")
-        && let Some(end) = out[start..].find(">>")
-    {
-        let token = &out[start + 2..start + end];
-        let parts: Vec<&str> = token.split('#').collect();
-        // Formatting panics on a width past 65535, and this is typed text.
-        let digits = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(6).min(32);
-        let first = parts.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1);
-        let prefix = parts.get(3).copied().unwrap_or("");
-        let suffix = parts.get(4).copied().unwrap_or("");
-        let number = first.saturating_add(page.saturating_sub(1) as u64);
-        out.replace_range(start..start + end + 2, &format!("{prefix}{number:0digits$}{suffix}"));
+/// The page with the draft applied, drawn by the engine: what the dialog
+/// shows is what it makes.
+fn make_preview(ask: Ask, ctx: &TaskCtx) -> Option<Preview> {
+    let (doc, page) = (ask.doc, ask.page);
+    let mut note = None;
+    let pixels = (|| {
+        let edit = match ask.draft.and_then(Draft::ready) {
+            Ok(edit) => {
+                let here = only_on(edit, page);
+                if here.is_none() {
+                    note = Some("This page is outside the page range".to_string());
+                }
+                here
+            }
+            // Something is still to be filled in: the page as it is.
+            Err(why) => {
+                note = Some(why);
+                None
+            }
+        };
+        let (mut session, id) = ask.copy.open()?;
+        if ctx.cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        if let Some(edit) = edit
+            && let Err(why) = session.apply(id, edit)
+        {
+            note = Some(why.to_string());
+        }
+        if ctx.cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        let config = session.render_config(id).ok_or("The document can't be drawn")?;
+        let bytes = session.get(id).ok_or("The document can't be drawn")?.bytes.clone();
+        let drawn =
+            pdfcraft_render::PageRenderer::new(bytes, config).render(pdfcraft_render::RenderRequest {
+                page,
+                kind: pdfcraft_render::RequestKind::Pixels,
+                scale: (PREVIEW_WIDTH * 2. / ask.width).min(4.),
+                ..Default::default()
+            });
+        if let Some(why) = drawn.error {
+            return Err(why);
+        }
+        PixelBuffer::from_rgba(drawn.width, drawn.height, drawn.rgba.to_vec())
+            .map(Arc::new)
+            .ok_or_else(|| "The page can't be drawn".to_string())
+    })();
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    Some(Preview { doc, page, pixels, serial: SERIAL.fetch_add(1, Ordering::Relaxed), note })
+}
+
+/// `edit` for `page` alone, numbered as it is there: `None` if the edit
+/// leaves that page out.
+fn only_on(mut edit: Edit, page: usize) -> Option<Edit> {
+    let (Edit::AddHeaderFooter { pages, .. }
+    | Edit::UpdateHeaderFooter { pages, .. }
+    | Edit::AddWatermark { pages, .. }
+    | Edit::AddBackground { pages, .. }) = &mut edit
+    else {
+        return None;
+    };
+    let at = pages.iter().position(|p| *p == page)?;
+    *pages = vec![page];
+    if let Edit::AddHeaderFooter { settings, .. } | Edit::UpdateHeaderFooter { settings, .. } = &mut edit {
+        settings.start_number = settings.start_number.saturating_add(u32::try_from(at).unwrap_or(u32::MAX));
+        for text in &mut settings.text {
+            *text = later_bates(text, at as u64);
+        }
     }
-    out.replace("<<", "").replace(">>", "")
+    Some(edit)
+}
+
+/// `text` with its Bates numbers starting `by` later.
+fn later_bates(text: &str, by: u64) -> String {
+    const TOKEN: &str = "<<Bates Number";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(TOKEN)
+        && let Some(length) = rest[start..].find(">>")
+    {
+        let (before, token) = (&rest[..start], &rest[start..start + length]);
+        let mut parts: Vec<String> = token.split('#').map(str::to_string).collect();
+        if parts.len() == 1 {
+            parts.push("6".into());
+        }
+        let first = parts.get(2).and_then(|n| n.parse::<u64>().ok()).unwrap_or(1).saturating_add(by);
+        match parts.get_mut(2) {
+            Some(part) => *part = first.to_string(),
+            None => parts.push(first.to_string()),
+        }
+        out.push_str(before);
+        out.push_str(&parts.join("#"));
+        out.push_str(">>");
+        rest = &rest[start + length + 2..];
+    }
+    out + rest
 }
 
 fn preview_canvas(
@@ -1966,34 +2044,29 @@ fn preview_canvas(
     look: usize,
     page: usize,
     info: Option<PageInfo>,
-    mark: PreviewMark,
+    pixels: Option<(u64, Arc<PixelBuffer>)>,
 ) -> impl IntoElement {
     let t = use_theme();
     let edge = t.border;
     let backdrop = t.background;
     canvas(
         move |_, _, _| (),
-        move |bounds, (), window, cx| {
-            if let Some(info) = info.clone() {
-                paint_preview(window, cx, bounds, doc, look, page, info, mark.clone(), edge, backdrop);
+        move |bounds, (), window, _| {
+            if let Some(info) = &info {
+                paint_preview(window, bounds, (doc, look, page), info, pixels.as_ref(), (edge, backdrop));
             }
         },
     )
     .size_full()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_preview(
     window: &mut Window,
-    cx: &mut ripplet::gpui::App,
     bounds: Bounds<Pixels>,
-    doc: Doc,
-    look: usize,
-    page: usize,
-    info: PageInfo,
-    mark: PreviewMark,
-    edge: Hsla,
-    backdrop: Hsla,
+    (doc, look, page): (Doc, usize, usize),
+    info: &PageInfo,
+    pixels: Option<&(u64, Arc<PixelBuffer>)>,
+    (edge, backdrop): (Hsla, Hsla),
 ) {
     let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if bw <= 1. || bh <= 1. {
@@ -2007,116 +2080,17 @@ fn paint_preview(
     let oy = f32::from(bounds.origin.y) + (bh - dh) / 2.;
     let page_bounds = Bounds::new(point(px(ox), px(oy)), size(px(dw), px(dh)));
     window.paint_quad(fill(bounds, backdrop));
+    // The page as it is stands in until its preview is there.
     crate::pages::paint_page(window, doc.id, look, page, (pw, ph), page_bounds, edge, true);
-    match mark {
-        PreviewMark::Background { color, opacity } => {
-            let mut c = rgb_to_hsla(color);
-            c.a = opacity.clamp(0.0, 1.0) as f32;
-            window.paint_quad(fill(page_bounds, c));
+    PICTURE.with(|pictures| {
+        let mut pictures = pictures.borrow_mut();
+        if let Some((serial, pixels)) = pixels {
+            pictures.paint_in(window, *serial, page_bounds, || {
+                PixelBuffer::from_bgra(pixels.width, pixels.height, pixels.bgra.clone())
+            });
         }
-        PreviewMark::Watermark { text, size, color, opacity, offset } => {
-            if text.trim().is_empty() {
-                return;
-            }
-            let size_px = (size as f32 * scale).clamp(4.0, 96.0);
-            let mut c = rgb_to_hsla(color);
-            c.a = opacity.clamp(0.0, 1.0) as f32;
-            let line_height = px(size_px * 1.2);
-            let line = window.text_system().shape_line(
-                SharedString::from(text.clone()),
-                px(size_px),
-                &[TextRun {
-                    len: text.len(),
-                    font: Font::default(),
-                    color: c,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            );
-            let width = f32::from(line.width());
-            let height = f32::from(line_height);
-            let cx0 = ox + dw / 2. + offset[0] as f32 * scale;
-            let cy0 = oy + dh / 2. - offset[1] as f32 * scale;
-            let origin = point(px(cx0 - width / 2.), px(cy0 - height / 2.));
-            let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
-        }
-        PreviewMark::HeaderFooter { text, size, color, color_alpha, underline, margins } => {
-            let size_px = (size as f32 * scale).clamp(4.0, 32.0);
-            let line_height = px(size_px * 1.2);
-            let mut c = rgb_to_hsla(color);
-            c.a = color_alpha;
-            for (i, body) in text.iter().enumerate() {
-                if body.trim().is_empty() {
-                    continue;
-                }
-                let first = body.lines().next().unwrap_or("");
-                if first.is_empty() {
-                    continue;
-                }
-                let line = window.text_system().shape_line(
-                    SharedString::from(first.to_string()),
-                    px(size_px),
-                    &[TextRun {
-                        len: first.len(),
-                        font: Font::default(),
-                        color: c,
-                        background_color: None,
-                        underline: underline.then(|| ripplet::gpui::UnderlineStyle {
-                            thickness: px(1.),
-                            color: Some(c),
-                            wavy: false,
-                        }),
-                        strikethrough: None,
-                    }],
-                    None,
-                );
-                let width = f32::from(line.width());
-                let x = match i % 3 {
-                    0 => ox + margins[2] as f32 * scale,
-                    1 => ox + dw / 2. - width / 2.,
-                    _ => ox + dw - margins[3] as f32 * scale - width,
-                };
-                let y = if i < 3 {
-                    oy + margins[0] as f32 * scale
-                } else {
-                    oy + dh - margins[1] as f32 * scale - f32::from(line_height)
-                };
-                let _ = line.paint(point(px(x), px(y)), line_height, TextAlign::Left, None, window, cx);
-            }
-        }
-        PreviewMark::Bates { label, position, size, color } => {
-            let size_px = (size as f32 * scale).clamp(4.0, 32.0);
-            let line_height = px(size_px * 1.2);
-            let line = window.text_system().shape_line(
-                SharedString::from(label.clone()),
-                px(size_px),
-                &[TextRun {
-                    len: label.len(),
-                    font: Font::default(),
-                    color: rgb_to_hsla(color),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            );
-            let width = f32::from(line.width());
-            let margins = [36.0f32, 36.0, 72.0, 72.0];
-            let x = match position % 3 {
-                0 => ox + margins[2] * scale,
-                1 => ox + dw / 2. - width / 2.,
-                _ => ox + dw - margins[3] * scale - width,
-            };
-            let y = if position < 3 {
-                oy + margins[0] * scale
-            } else {
-                oy + dh - margins[1] * scale - f32::from(line_height)
-            };
-            let _ = line.paint(point(px(x), px(y)), line_height, TextAlign::Left, None, window, cx);
-        }
-    }
+        pictures.finish(window);
+    });
 }
 
 fn hf_body(ui: Ui) -> impl IntoElement {
@@ -2185,7 +2159,11 @@ fn hf_body(ui: Ui) -> impl IntoElement {
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
         ))
-        .child(label_row("", checkbox("hf-shrink", ui.hf_shrink, "Shrink page content to make room")))
+        .child(label_row("", checkbox("hf-shrink", ui.hf_shrink, "Shrink page content to make room")));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2195,19 +2173,25 @@ fn hf_body(ui: Ui) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .child(button("hf-cancel", "Cancel", Variant::Ghost).on_click(move |_, _, _| close_all(ui)))
-                .child(
-                    button("hf-apply", if update { "Update" } else { "Add" }, Variant::Primary)
-                        .on_click(move |_, _, _| apply_hf(ui)),
-                ),
+                .child(button("hf-apply", if update { "Update" } else { "Add" }, Variant::Primary).on_click(
+                    move |_, _, _| {
+                        apply_draft(ui, PreviewKind::HeaderFooter, ui.hf_error, "Header and footer applied")
+                    },
+                )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-hf-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-hf-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::HeaderFooter)),
         )
-        .child(preview_panel(PreviewKind::HeaderFooter))
+        .child(footer)
 }
 
 fn wm_body(ui: Ui) -> impl IntoElement {
@@ -2221,21 +2205,29 @@ fn wm_body(ui: Ui) -> impl IntoElement {
         .gap_2()
         .child(label_row(
             "Text",
-            text_input(ui.wm_text).key("wm-text").text_size(t.scaled(12.)).placeholder("CONFIDENTIAL"),
+            text_input(ui.wm_text)
+                .key("wm-text")
+                .autofocus()
+                .text_size(t.scaled(12.))
+                .placeholder("CONFIDENTIAL"),
         ))
         .child(label_row(
             "Picture file",
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
-                    div().flex_1().child(
+                    div().w_full().child(
                         text_input(ui.wm_file)
                             .key("wm-file")
                             .text_size(t.scaled(12.))
                             .placeholder("Optional image or PDF"),
                     ),
                 )
+                .child(button("wm-browse", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
+                    choose_picture(ui, ui.wm_file);
+                }))
                 .child(
                     div().w(px(54.)).child(
                         text_input(ui.wm_file_page)
@@ -2290,7 +2282,11 @@ fn wm_body(ui: Ui) -> impl IntoElement {
                 .key("wm-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2300,19 +2296,23 @@ fn wm_body(ui: Ui) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .child(button("wm-cancel", "Cancel", Variant::Ghost).on_click(move |_, _, _| close_all(ui)))
-                .child(
-                    button("wm-apply", if update { "Update" } else { "Add" }, Variant::Primary)
-                        .on_click(move |_, _, _| apply_wm(ui)),
-                ),
+                .child(button("wm-apply", if update { "Update" } else { "Add" }, Variant::Primary).on_click(
+                    move |_, _, _| apply_draft(ui, PreviewKind::Watermark, ui.wm_error, "Watermark applied"),
+                )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-wm-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-wm-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Watermark)),
         )
-        .child(preview_panel(PreviewKind::Watermark))
+        .child(footer)
 }
 
 fn bg_body(ui: Ui) -> impl IntoElement {
@@ -2334,15 +2334,19 @@ fn bg_body(ui: Ui) -> impl IntoElement {
             "Picture file",
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
-                    div().flex_1().child(
+                    div().w_full().child(
                         text_input(ui.bg_file)
                             .key("bg-file")
                             .text_size(t.scaled(12.))
                             .placeholder("Optional image or PDF"),
                     ),
                 )
+                .child(button("bg-browse", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
+                    choose_picture(ui, ui.bg_file);
+                }))
                 .child(
                     div().w(px(54.)).child(
                         text_input(ui.bg_file_page)
@@ -2366,7 +2370,11 @@ fn bg_body(ui: Ui) -> impl IntoElement {
                 .key("bg-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2376,19 +2384,25 @@ fn bg_body(ui: Ui) -> impl IntoElement {
                 .justify_end()
                 .gap_2()
                 .child(button("bg-cancel", "Cancel", Variant::Ghost).on_click(move |_, _, _| close_all(ui)))
-                .child(
-                    button("bg-apply", if update { "Update" } else { "Add" }, Variant::Primary)
-                        .on_click(move |_, _, _| apply_bg(ui)),
-                ),
+                .child(button("bg-apply", if update { "Update" } else { "Add" }, Variant::Primary).on_click(
+                    move |_, _, _| {
+                        apply_draft(ui, PreviewKind::Background, ui.bg_error, "Background applied")
+                    },
+                )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-bg-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bg-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Background)),
         )
-        .child(preview_panel(PreviewKind::Background))
+        .child(footer)
 }
 
 fn bates_body(ui: Ui) -> impl IntoElement {
@@ -2424,7 +2438,11 @@ fn bates_body(ui: Ui) -> impl IntoElement {
                 .key("bates-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2436,24 +2454,23 @@ fn bates_body(ui: Ui) -> impl IntoElement {
                 .child(
                     button("bates-cancel", "Cancel", Variant::Ghost).on_click(move |_, _, _| close_all(ui)),
                 )
-                .child(
-                    button("bates-apply", "Add", Variant::Primary).on_click(move |_, _, _| apply_bates(ui)),
-                ),
+                .child(button("bates-apply", "Add", Variant::Primary).on_click(move |_, _, _| {
+                    apply_draft(ui, PreviewKind::Bates, ui.bates_error, "Bates numbering applied")
+                })),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
             div()
-                .id("marks-bates-scroll")
-                .flex_1()
-                .min_w_0()
-                .max_h(px(540.))
-                .overflow_y_scroll()
-                .child(fields),
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bates-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Bates)),
         )
-        .child(preview_panel(PreviewKind::Bates))
+        .child(footer)
 }
 
 fn bf_body(ui: Ui) -> impl IntoElement {
@@ -2551,17 +2568,40 @@ fn bf_body(ui: Ui) -> impl IntoElement {
         ))
         .child(label_row(
             "Output folder",
-            text_input(ui.bf_folder)
-                .key("bf-folder")
-                .text_size(t.scaled(12.))
-                .placeholder("Beside each original"),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        text_input(ui.bf_folder)
+                            .key("bf-folder")
+                            .text_size(t.scaled(12.))
+                            .placeholder("Beside each original"),
+                    ),
+                )
+                .child(button("bf-folder-browse", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
+                    spawn_local(async move {
+                        let options = ripplet::dialogs::OpenDialog::directories().prompt("Choose");
+                        if let Some(path) =
+                            ripplet::dialogs::open(options).await.and_then(|paths| paths.into_iter().next())
+                        {
+                            ui.bf_folder.set(path.display().to_string());
+                        }
+                    })
+                    .detach();
+                })),
         ))
         .child(
             div()
                 .text_size(t.scaled(11.))
                 .text_color(t.muted)
                 .child("Numbered copies are written; the original files are not changed."),
-        )
+        );
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2577,13 +2617,18 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                 ),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-bf-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bf-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::BatesFiles)),
         )
-        .child(preview_panel(PreviewKind::BatesFiles))
+        .child(footer)
 }
 
 #[cfg(test)]
@@ -2591,8 +2636,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bates_preview_survives_any_digit_count() {
-        assert_eq!(expand_preview_text("<<Bates Number#4#7#A-#>>", 2, 9), "A-0008");
-        assert_eq!(expand_preview_text("<<Bates Number#99999999#1>>", 1, 1).len(), 32);
+    fn a_page_alone_is_numbered_as_in_its_range() {
+        let mut settings = HeaderFooter { start_number: 5, ..Default::default() };
+        settings.text[4] = "<<1>>, <<Bates Number#4#7#A-#>> and <<Bates Number>>".into();
+        let edit = Edit::AddHeaderFooter { pages: vec![2, 4, 6], settings, replace: false };
+        assert!(only_on(edit.clone(), 3).is_none());
+        let Some(Edit::AddHeaderFooter { pages, settings, .. }) = only_on(edit, 6) else { panic!() };
+        assert_eq!((pages, settings.start_number), (vec![6], 7));
+        assert_eq!(settings.text[4], "<<1>>, <<Bates Number#4#9#A-#>> and <<Bates Number#6#3>>");
+        assert_eq!(later_bates("<<Bates Number", 2), "<<Bates Number");
     }
 }

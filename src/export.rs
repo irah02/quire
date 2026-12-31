@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use pdfcraft_engine::Session;
 use pdfcraft_engine::compare::OfficeFormat;
 use pdfcraft_engine::export::{Exporter, ImageFormat};
 use ripplet::command::CommandResult;
@@ -165,7 +164,7 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .items_center()
         .gap_3()
         .child(div().w(px(104.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
 }
 
 fn directory_row(ui: Ui) -> impl IntoElement {
@@ -333,7 +332,7 @@ fn all_images_body(ws: Workspace, ui: Ui) -> impl IntoElement {
         .gap_3()
         .child(field_row(
             "Minimum size",
-            select("export-min-side", ui.min_side, min_side_options()),
+            select("export-min-side", ui.min_side, min_side_options()).aria_label("Minimum size"),
         ))
         .child(field_row(
             "Pages",
@@ -372,16 +371,9 @@ fn all_images_body(ws: Workspace, ui: Ui) -> impl IntoElement {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            for open in [ui.image_open, ui.text_open, ui.all_open] {
-                open.set(false);
-            }
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.image_open, ui.text_open, ui.all_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 /// Opens the dialog for `kind` over `doc`.
@@ -430,7 +422,7 @@ fn confirm_text(ws: Workspace, ui: Ui) {
             return Err("Choose an output folder".to_string());
         }
         let stem = file_stem(&doc.name.get_untracked());
-        let path = PathBuf::from(dir).join(format!("{stem}.txt"));
+        let path = crate::files::free_path(Path::new(&dir), &format!("{stem}.txt"))?;
         start_export_text(ws, doc, pages, path)?;
         Ok(())
     })();
@@ -480,17 +472,7 @@ fn parse_range(doc: &Doc, range: &str) -> Result<Vec<usize>, String> {
     if count == 0 {
         return Err("The document has no pages".to_string());
     }
-    let labels: Vec<String> = info.iter().map(|page| page.label.clone()).collect();
-    let trimmed = range.trim();
-    let range = (!trimmed.is_empty()).then_some(trimmed);
-    let pages = pdfcraft_engine::print::select_pages(
-        count,
-        range,
-        &labels,
-        pdfcraft_engine::print::Subset::All,
-        false,
-    )
-    .map_err(|e| e.to_string())?;
+    let pages = crate::doc::parse_page_list(&info, range)?;
     if pages.is_empty() {
         return Err("Choose at least one page".to_string());
     }
@@ -783,7 +765,11 @@ pub fn start_export_all_images(
                 ctx.progress(0.1 + 0.9 * (index + 1) as f32 / count.max(1) as f32);
             }
             ctx.progress(1.0);
-            let mut message = format!("Exported {count} {}", if count == 1 { "image" } else { "images" });
+            let mut message = match count {
+                0 => "There are no pictures to export on these pages".to_string(),
+                1 => "Exported 1 image".to_string(),
+                _ => format!("Exported {count} images"),
+            };
             if !extracted.skipped.is_empty() {
                 message.push_str(&format!(
                     " ({} not exported: {})",
@@ -828,7 +814,7 @@ fn start_export_office(ws: Workspace, doc: Doc, kind: OfficeKind, path: PathBuf)
         format!("Exporting to {label}…"),
         move |ctx| {
             ctx.progress(0.05);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, src.bytes.clone(), src.config.password.as_deref())
                 .map_err(|e| e.to_string())?;

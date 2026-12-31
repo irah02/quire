@@ -15,8 +15,7 @@ use std::sync::{Arc, Mutex};
 use pdfcraft_engine::field_table::{self, FieldTable, TableColumn};
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, Validate, format_value};
 use pdfcraft_engine::{
-    CheckStyle, DataFormat, DocId, Edit, FieldLookPatch, FieldProps, NewField, Session, TabOrder,
-    field_flags as ff,
+    CheckStyle, DataFormat, DocId, Edit, FieldLookPatch, FieldProps, NewField, TabOrder, field_flags as ff,
 };
 use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::dialogs::{self, OpenDialog};
@@ -40,7 +39,8 @@ const CLICK_PX: f32 = 4.0;
 const DRAG_PX: f32 = 3.0;
 /// Size of a resize handle in logical pixels.
 const HANDLE: f32 = 8.0;
-/// How close a press must be to a corner handle, in logical pixels.
+/// How close a press must be to a corner handle, in logical pixels: less in
+/// a field so small that nothing else of it would be left.
 const HIT: f32 = 9.0;
 /// Smallest field side in points the engine accepts.
 const MIN_SIDE: f64 = 4.0;
@@ -440,6 +440,19 @@ pub fn init() {
         calc_error: signal(String::new()),
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
+    // Each kind of format starts from a pattern of its own.
+    effect(move || {
+        let (from, to) = match ui.props_fmt_cat.get() {
+            3 => (TIME_PATTERN, DATE_PATTERN),
+            4 => (DATE_PATTERN, TIME_PATTERN),
+            _ => return,
+        };
+        untrack(|| {
+            if ui.props_fmt_pattern.with(|p| p == from) {
+                ui.props_fmt_pattern.set(to.into());
+            }
+        });
+    });
 }
 
 fn try_ui() -> Option<Ui> {
@@ -656,9 +669,12 @@ pub fn pointer_down(
     // Resize handle of the selected widget.
     if let Some(sel) = ui.selected.get_untracked().filter(|s| s.doc == doc.id)
         && let Some((page, info, field, widget, w)) = selected_widget(doc, pages, &sel)
+        && click_count < 2
         && layout.page_at_point(content.0, content.1) == Some(page)
         && let Some(at) = content_view_point(layout, page, content.0, content.1)
-        && let Some(corner) = corner_at(&info, w.rect.map(f64::from), layout.rotation, at, HIT)
+        && let short = (w.rect[2] - w.rect[0]).min(w.rect[3] - w.rect[1])
+        && let reach = (HIT / layout.zoom).min(short / 4.)
+        && let Some(corner) = corner_at(&info, w.rect.map(f64::from), layout.rotation, at, reach)
     {
         ensure_editable(doc)?;
         let (x_high, y_high) = corner_sides(corner);
@@ -1117,7 +1133,10 @@ pub fn toolbar(doc: Doc) -> Component {
                                 "Select and move fields (Esc)",
                                 active_tool.is_none(),
                             )
-                            .on_click(|_, _, _| command::trigger("form.prepare", Args::new())),
+                            .on_click(move |_, _, _| {
+                                ui.tool.set(None);
+                                ui.gesture.set(None);
+                            }),
                         )
                         .child(div().w(px(1.)).h(px(18.)).bg(t.border))
                         .children(FieldTool::ALL.iter().map(|&tool| {
@@ -1425,6 +1444,9 @@ fn field_title(kind: FormKind) -> &'static str {
     }
 }
 
+const DATE_PATTERN: &str = "mm/dd/yyyy";
+const TIME_PATTERN: &str = "HH:MM";
+
 fn format_parts(f: &Format) -> (usize, String, usize, usize, String, bool, String, usize, String) {
     match f {
         Format::None => (0, "2".into(), 0, 0, String::new(), true, "mm/dd/yyyy".into(), 0, "999-999".into()),
@@ -1625,7 +1647,7 @@ fn label_row(label: &str, control: impl IntoElement) -> Div {
                 .text_color(t.muted)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label.to_string(), control)))
 }
 
 fn props_body(ui: Ui) -> AnyElement {
@@ -1659,7 +1681,7 @@ fn props_body(ui: Ui) -> AnyElement {
         PropsTab::Validate => props_validate(ui).into_any_element(),
         PropsTab::Calculate => props_calculate(ui).into_any_element(),
     };
-    body = body.child(div().id("field-props-scroll").max_h(px(460.)).overflow_y_scroll().child(panel));
+    body = body.child(crate::view::scrolling("field-props-scroll", 460., 250., panel));
     if !error.is_empty() {
         body = body.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error));
     }
@@ -1817,6 +1839,9 @@ fn props_format(ui: Ui) -> impl IntoElement {
                 ["-1,234.01", "1,234.01 (red)", "(1,234.01)", "(1,234.01) (red)"]
                     .iter()
                     .enumerate()
+                    // Nothing is drawn in red yet, and without the red "1,234.01"
+                    // reads as a positive number. A field that has one keeps it.
+                    .filter(|(i, _)| i % 2 == 0 || *i == ui.props_fmt_neg.get())
                     .map(|(i, s)| (i, SharedString::from(*s)))
                     .collect();
             let currencies: Vec<(String, SharedString)> = ["", "$", "€", "£", "¥", "CHF "]
@@ -1859,7 +1884,7 @@ fn props_format(ui: Ui) -> impl IntoElement {
                 text_input(ui.props_fmt_pattern)
                     .key("props-fmt-pattern")
                     .text_size(t.scaled(12.))
-                    .placeholder("mm/dd/yyyy"),
+                    .placeholder(if cat == 3 { DATE_PATTERN } else { TIME_PATTERN }),
             ));
         }
         5 => {
@@ -2014,7 +2039,7 @@ fn format_from_ui(ui: &Ui) -> Result<Format, String> {
             decimals: decimals()?,
             sep: ui.props_fmt_sep.get_untracked().min(4) as u8,
             neg: ui.props_fmt_neg.get_untracked().min(3) as u8,
-            currency: ui.props_fmt_currency.get_untracked().trim().to_string(),
+            currency: ui.props_fmt_currency.get_untracked(),
             prepend: ui.props_fmt_prepend.get_untracked(),
         },
         2 => Format::Percent { decimals: decimals()?, sep: ui.props_fmt_sep.get_untracked().min(4) as u8 },
@@ -2136,8 +2161,10 @@ fn props_dialog_diff(origin: &PropsOrigin) -> Result<Option<FieldProps>, String>
             flag(ff::PASSWORD, ui.props_password.get_untracked());
             let comb = ui.props_comb.get_untracked();
             flag(ff::COMB, comb);
-            if comb && max_len.is_none() && field.flags & ff::COMB == 0 {
-                props.max_len = Some(Some(10));
+            if comb && max_len.is_none() {
+                return Err(
+                    "A comb needs a limit of characters: it says how many boxes there are".to_string()
+                );
             }
             let default = ui.props_default.get_untracked();
             let orig_default = field.default.first().cloned().unwrap_or_default();
@@ -2347,11 +2374,9 @@ fn calc_snapshot(doc: &pdfcraft_engine::Document, doc_id: DocId) -> CalcSnapshot
 
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
-    crate::doc::close_with_document(
-        ws,
-        || CALC_SNAPSHOT.with(|s| s.borrow().as_ref().map(|s| s.doc)),
-        close_calc,
-    );
+    crate::doc::close_with_document(ws, ui().calc_open, || {
+        CALC_SNAPSHOT.with(|s| s.borrow().as_ref().map(|s| s.doc))
+    });
 }
 
 fn open_calc_dialog(doc: Doc) {
@@ -2732,7 +2757,7 @@ fn start_detect(ws: Workspace, doc: Doc, pages: Vec<usize>) -> CommandResult {
     jobs::run(
         "Detecting form fields…",
         move |ctx| {
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -2872,7 +2897,7 @@ fn start_export_data(
     jobs::run(
         "Exporting form data…",
         move |ctx| {
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -3422,6 +3447,9 @@ fn command_properties(ws: Workspace, args: &Args) -> CommandResult {
                 Some(sel) => (sel.name, new_name),
                 None if !command::from_automation() && !fields.is_empty() => {
                     (fields[0].name.clone(), new_name)
+                }
+                None if fields.is_empty() => {
+                    return Err("This document has no form fields".to_string());
                 }
                 None => return Err("Pass field/name to choose a form field".to_string()),
             }
@@ -4255,18 +4283,9 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 spawn_local(async move {
                     if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().multiple().prompt("Import data")).await {
                         match import_data_paths(doc, &paths) {
-                            Ok(value) => {
-                                let count = value
-                                    .get("files")
-                                    .and_then(Value::as_array)
-                                    .map_or(0, Vec::len);
-                                if count > 0 {
-                                    toast::success(format!("Imported form data from {count} file(s)"));
-                                }
-                            }
-                            Err(err) => {
-                                toast::error(err);
-                            }
+                            // It has said how many.
+                            Ok(_) => {}
+                            Err(err) => _ = toast::error(err),
                         }
                     }
                 })

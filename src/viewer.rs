@@ -337,6 +337,22 @@ impl Layout {
         ((self.content.0 - self.viewport.0).max(0.), (self.content.1 - self.viewport.1).max(0.))
     }
 
+    /// How far a row shown on its own scrolls: its first and last offset.
+    /// `None` where pages follow each other.
+    fn row_range(&self, row: usize) -> Option<(f32, f32)> {
+        let (top, bottom) = *self.row_bounds.get(row).filter(|_| !self.continuous)?;
+        let max = self.max_scroll().1;
+        Some((top.min(max), (bottom - self.viewport.1).max(top).min(max)))
+    }
+
+    /// The offset nearest `y` that doesn't show halves of two rows, where
+    /// they are shown one at a time.
+    fn whole_row(&self, y: f32) -> f32 {
+        let ranges = (0..self.rows.len()).filter_map(|row| self.row_range(row));
+        let nearest = ranges.map(|(top, end)| y.clamp(top, end));
+        nearest.min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs())).unwrap_or(y)
+    }
+
     /// The visual row containing `page`.
     pub fn row_of(&self, page: usize) -> usize {
         if self.rows.is_empty() {
@@ -463,6 +479,20 @@ enum DragMode {
 thread_local! {
     /// Each document's last layout, for commands that scroll by pages.
     static LAYOUTS: RefCell<HashMap<DocId, Layout>> = RefCell::new(HashMap::new());
+    /// The page asked for, and the scroll it was shown at: it stays the
+    /// current one until the view is scrolled, also when a row is so short
+    /// that the middle of the view is on the next.
+    static ASKED: RefCell<HashMap<DocId, (usize, f32)>> = RefCell::new(HashMap::new());
+    static TURN: std::cell::Cell<Turn> = const { std::cell::Cell::new(Turn { far: 0., done: false, last: None }) };
+    /// The word or line a selection by words or lines began with.
+    static UNIT: std::cell::Cell<Option<(selection::GlyphPos, selection::GlyphPos)>> =
+        const { std::cell::Cell::new(None) };
+    /// How far a selection is dragged past the view, and the pointer in it.
+    static BEYOND: std::cell::Cell<Option<(f32, (f32, f32))>> = const { std::cell::Cell::new(None) };
+    /// Whether Space is held in the page view.
+    static SPACE: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
+    /// The document the running drag began in.
+    static DRAGGED: std::cell::Cell<Option<DocId>> = const { std::cell::Cell::new(None) };
     /// Where the view sits in the window, for pointer-anchored zoom.
     static ORIGIN: RefCell<(f32, f32)> = const { RefCell::new((0., 0.)) };
     /// The page view's focus handle, for space-drag and keyboard focus.
@@ -559,6 +589,7 @@ pub fn show_place(doc: Doc, page: usize, top: Option<f32>) {
             }
             doc.scroll.update(|s| s.1 = target);
             doc.current.set(page);
+            asked_for(doc, page);
             if !RESTORING.with(|r| r.get()) {
                 record_spot(
                     doc,
@@ -580,6 +611,21 @@ thread_local! {
 pub fn open_at(doc: Doc, page: usize, down: f32) {
     OPEN_AT.with(|o| o.borrow_mut().insert(doc.id, (page, down)));
     doc.go_to.set(Some(page));
+}
+
+/// Where the pages' area is in the window.
+pub fn origin() -> (f32, f32) {
+    ORIGIN.with(|o| *o.borrow())
+}
+
+/// The pages any part of which is on screen.
+pub fn pages_in_view(layout: &Layout, scroll: (f32, f32)) -> Vec<usize> {
+    let (w, h) = layout.viewport;
+    let on = |r: &[f32; 4]| {
+        let (x, y) = (r[0] - scroll.0, r[1] - scroll.1);
+        x < w && y < h && x + r[2] > 0. && y + r[3] > 0.
+    };
+    (0..layout.rects.len()).filter(|p| on(&layout.rects[*p])).collect()
 }
 
 /// The page at the top of the view and how far down it that is, as a share of
@@ -666,6 +712,9 @@ pub fn forget(id: DocId) {
     LAYOUTS.with(|l| {
         l.borrow_mut().remove(&id);
     });
+    ASKED.with(|a| {
+        a.borrow_mut().remove(&id);
+    });
     HISTORY.with(|h| {
         h.borrow_mut().remove(&id);
     });
@@ -737,9 +786,10 @@ pub fn fit_visible(doc: Doc) -> Result<serde_json::Value, String> {
         ];
         rotate_rect(r, info.width, info.height, l.rotation)
     } else {
-        [0.0, 0.0, info.width, info.height]
+        rotate_rect([0.0, 0.0, info.width, info.height], info.width, info.height, l.rotation)
     };
-    let (vw, vh) = l.viewport;
+    // Above the dock, not under it.
+    let (vw, vh) = (l.viewport.0, l.viewport.1 - dock_room(l.tool_strip, l.viewport.0, l.viewport.1));
     if vw <= 0. || vh <= 0. {
         return Err("The page view is not laid out yet".to_string());
     }
@@ -843,6 +893,7 @@ pub fn layout_changed(doc: Doc) {
         doc.zoom.set(zoom);
         doc.scroll.set((sx.clamp(0., max.0), sy));
     });
+    asked_for(doc, page);
 }
 
 /// Zooms to `zoom`, keeping the content point under `anchor` (a point in the
@@ -872,7 +923,10 @@ pub fn zoom_to(doc: Doc, zoom: f32, anchor: Option<(f32, f32)>) {
     let nr = new.rects.get(page).copied().unwrap_or([0., 0., 1., 1.]);
     let target = (nr[0] + on_page.0 * zoom - ax, nr[1] + on_page.1 * zoom - ay);
     let max = new.max_scroll();
-    let scroll = (target.0.clamp(0., max.0), target.1.clamp(0., max.1));
+    let mut scroll = (target.0.clamp(0., max.0), target.1.clamp(0., max.1));
+    if let Some((top, end)) = new.row_range(new.row_of(page)) {
+        scroll.1 = scroll.1.clamp(top, end);
+    }
     LAYOUTS.with(|l| l.borrow_mut().insert(doc.id, new));
     untrack(|| {
         doc.fit.set(Fit::Zoom(zoom));
@@ -902,14 +956,18 @@ pub(crate) fn rotate_rect(rect: [f32; 4], page_w: f32, page_h: f32, rotation: u1
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
-/// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
-/// vertically when it was outside the view.
-pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
-    let Some(l) = layout(doc) else {
-        doc.go_to.set(Some(page));
-        return;
-    };
-    let Some(r) = l.rects.get(page).copied() else { return };
+/// Whether `rect_in_points` on `page` can be seen.
+pub fn in_view(doc: Doc, page: usize, rect_in_points: [f32; 4]) -> bool {
+    let Some((l, [x0, y0, x1, y1])) = place_of(doc, page, rect_in_points) else { return false };
+    let (sx, sy) = doc.scroll.get_untracked();
+    let (vw, vh) = l.viewport;
+    x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh
+}
+
+/// The layout, and where in it `rect_in_points` on `page` is.
+fn place_of(doc: Doc, page: usize, rect_in_points: [f32; 4]) -> Option<(Layout, [f32; 4])> {
+    let l = layout(doc)?;
+    let r = l.rects.get(page).copied()?;
     let rect = doc
         .pages
         .with_untracked(|pages| {
@@ -917,12 +975,34 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
         })
         .unwrap_or(rect_in_points);
     let zoom = l.zoom;
-    let (x0, y0) = (r[0] + rect[0] * zoom, r[1] + rect[1] * zoom);
-    let (x1, y1) = (r[0] + rect[2] * zoom, r[1] + rect[3] * zoom);
-    let (sx, sy) = doc.scroll.get_untracked();
+    let at = [r[0] + rect[0] * zoom, r[1] + rect[1] * zoom, r[0] + rect[2] * zoom, r[1] + rect[3] * zoom];
+    Some((l, at))
+}
+
+/// Scrolls minimally so `rect_in_points` on `page` is in view, centring it
+/// vertically when it was outside the view.
+pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
+    if layout(doc).is_none() {
+        doc.go_to.set(Some(page));
+        // Just opened: once it is laid out, to the place itself.
+        spawn_local(async move {
+            for _ in 0..40 {
+                sleep(std::time::Duration::from_millis(50)).await;
+                if !doc.scroll.is_alive() {
+                    return;
+                }
+                if layout(doc).is_some() {
+                    return reveal(doc, page, rect_in_points);
+                }
+            }
+        })
+        .detach();
+        return;
+    }
+    let Some((l, [x0, y0, x1, y1])) = place_of(doc, page, rect_in_points) else { return };
+    let (sx, _) = doc.scroll.get_untracked();
     let (vw, vh) = l.viewport;
-    let visible = x0 >= sx && x1 <= sx + vw && y0 >= sy && y1 <= sy + vh;
-    if !visible {
+    if !in_view(doc, page, rect_in_points) {
         let max = l.max_scroll();
         let ny = ((y0 + y1) / 2. - vh / 2.).clamp(0., max.1);
         let nx = if x0 < sx || x1 > sx + vw {
@@ -935,6 +1015,7 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
     if doc.current.get_untracked() != page {
         doc.current.set(page);
     }
+    asked_for(doc, page);
 }
 
 /// The next zoom step above (or below) `zoom`.
@@ -946,6 +1027,161 @@ pub fn step_zoom(zoom: f32, up: bool) -> f32 {
     }
 }
 
+/// How far an arrow key scrolls.
+const SCROLL_STEP: f32 = 60.;
+
+/// Remembers that `page` was asked for, now that the scroll shows it.
+fn asked_for(doc: Doc, page: usize) {
+    let at = doc.scroll.get_untracked().1;
+    ASKED.with(|a| a.borrow_mut().insert(doc.id, (page, at)));
+}
+
+/// The page asked for, if the view is still where that put it.
+fn asked_page(doc: Doc, scroll_y: f32) -> Option<usize> {
+    ASKED.with(|a| a.borrow().get(&doc.id).filter(|(_, at)| (at - scroll_y).abs() < 0.5).map(|(p, _)| *p))
+}
+
+/// One screen up or down: within a page taller than the view first, then to
+/// the next one.
+pub fn screen_step(doc: Doc, forward: bool) {
+    let Some(l) = layout(doc) else { return show_page(doc, step_page(doc, forward)) };
+    let y = doc.scroll.get_untracked().1;
+    let row = l.row_of(doc.current.get_untracked());
+    let Some(&(_, bottom)) = l.row_bounds.get(row) else { return };
+    let height = l.viewport.1;
+    // Some of what was read stays in view.
+    let screen = (height * 0.9).max(1.);
+    // A row shown on its own has its margin within.
+    let pad = if l.continuous { PAD } else { 0. };
+    let end = (bottom + pad - height).min(l.max_scroll().1);
+    let start = l.scroll_to(l.rows[row].0);
+    if forward && y + 1. < end {
+        scroll_by(doc, 0., (y + screen).min(end) - y);
+    } else if !forward && y > start + 1. {
+        scroll_by(doc, 0., (y - screen).max(start) - y);
+    } else {
+        let page = step_page(doc, forward);
+        show_page(doc, page);
+        // Backwards, a tall page is entered at its end.
+        if !forward && l.row_of(page) != row {
+            let Some(&(_, bottom)) = l.row_bounds.get(l.row_of(page)) else { return };
+            let end = (bottom + pad - height).min(l.max_scroll().1);
+            let now = doc.scroll.get_untracked().1;
+            if end > now {
+                scroll_by(doc, 0., end - now);
+                asked_for(doc, page);
+            }
+        }
+    }
+}
+
+/// Scrolls by so much, as far as the pages go.
+pub fn scroll_by(doc: Doc, dx: f32, dy: f32) {
+    let Some(l) = layout(doc) else { return };
+    let max = l.max_scroll();
+    let (x, y) = doc.scroll.get_untracked();
+    let (top, end) = l.row_range(l.row_of(doc.current.get_untracked())).unwrap_or((0., max.1));
+    doc.scroll.set(((x + dx).clamp(0., max.0), (y + dy).clamp(top, end)));
+}
+
+/// The wheel where rows are shown one at a time: through the row, and at its
+/// end on to the next.
+fn scroll_rows(doc: Doc, l: &Layout, dx: f32, dy: f32, wheel: bool) {
+    let row = l.row_of(doc.current.get_untracked());
+    let Some((top, end)) = l.row_range(row) else { return };
+    let y = doc.scroll.get_untracked().1.clamp(top, end);
+    let now = std::time::Instant::now();
+    let mut turn = TURN.get();
+    // A flick of a touchpad goes on for a second: that is one page, not ten.
+    let going_on = turn.last.is_some_and(|last| now.duration_since(last).as_millis() < 120);
+    if !going_on || (turn.far > 0.) != (dy > 0.) {
+        turn.far = 0.;
+        turn.done = turn.done && going_on;
+    }
+    turn.last = Some(now);
+    let over = (y - dy) - (y - dy).clamp(top, end);
+    if over == 0. || dy == 0. {
+        turn.far = 0.;
+        TURN.set(turn);
+        return scroll_by(doc, -dx, -dy);
+    }
+    scroll_by(doc, -dx, -dy);
+    turn.far += dy;
+    if turn.far.abs() >= 30. && (wheel || !turn.done) {
+        turn = Turn { far: 0., done: true, last: turn.last };
+        let page = step_page(doc, dy < 0.);
+        if l.row_of(page) != row {
+            show_page(doc, page);
+            // Backwards, a tall page is entered at its end.
+            if dy > 0.
+                && let Some((_, end)) = layout(doc).and_then(|l| l.row_range(l.row_of(page)))
+            {
+                scroll_by(doc, 0., end - doc.scroll.get_untracked().1);
+                asked_for(doc, page);
+            }
+        }
+    }
+    TURN.set(turn);
+}
+
+/// How far the wheel went on at the end of a row ([`scroll_rows`]).
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    far: f32,
+    /// This movement has turned the page already.
+    done: bool,
+    last: Option<std::time::Instant>,
+}
+
+/// Extends the selection of a running drag to a point in content coordinates.
+fn select_to(doc: Doc, l: &Layout, at: (f32, f32)) {
+    let Some(head) = selection::hit_test(doc, l, &doc.pages.get_untracked(), at.0, at.1, true) else {
+        return;
+    };
+    match (drag_mode(), UNIT.get()) {
+        (mode @ (DragMode::Word | DragMode::Line), Some(unit)) => {
+            selection::extend_by(doc, unit, head, mode == DragMode::Line);
+        }
+        _ => selection::extend_to(doc, head),
+    }
+}
+
+fn is_selecting() -> bool {
+    matches!(drag_mode(), DragMode::Select | DragMode::Word | DragMode::Line | DragMode::AnnotMarkup)
+}
+
+/// Scrolls on while a selection is dragged past the view's top or bottom:
+/// the further, the faster.
+fn scroll_along(doc: Doc, l: &Layout, local: (f32, f32)) {
+    let over = local.1.min(0.) + (local.1 - l.viewport.1).max(0.);
+    let running = BEYOND.replace((over != 0.).then_some((over, local))).is_some();
+    if over == 0. || running {
+        return;
+    }
+    spawn_local(async move {
+        loop {
+            sleep(std::time::Duration::from_millis(16)).await;
+            let going = is_selecting() && DRAGGED.get() == Some(doc.id) && doc.scroll.is_alive();
+            let Some((over, local)) = BEYOND.get().filter(|_| going) else {
+                BEYOND.set(None);
+                return;
+            };
+            let Some(l) = layout(doc) else { continue };
+            scroll_by(doc, 0., (over * 0.3).clamp(-60., 60.));
+            let (sx, sy) = doc.scroll.get_untracked();
+            select_to(doc, &l, (local.0 + sx, local.1.clamp(0., l.viewport.1) + sy));
+        }
+    })
+    .detach();
+}
+
+/// Space, held to pan, is no longer held.
+pub fn let_go_of_space() {
+    if let Some(space) = SPACE.get().filter(|s| s.is_alive() && s.get_untracked()) {
+        space.set(false);
+    }
+}
+
 /// The page view of the shown document.
 pub fn page_view(doc: Doc) -> Component {
     component_props(doc, |doc| {
@@ -953,6 +1189,15 @@ pub fn page_view(doc: Doc) -> Component {
         let viewport = signal((0f32, 0f32));
         let space = signal(false);
         let panning = signal(false);
+        SPACE.set(Some(space));
+        // From the preferences too, the page being read stays.
+        let mut first = true;
+        effect(move || {
+            view::state().page_gaps.track();
+            if !std::mem::take(&mut first) {
+                untrack(|| layout_changed(doc.get()));
+            }
+        });
         move |window, _| render(doc.get(), viewport, space, panning, window)
     })
 }
@@ -984,6 +1229,7 @@ fn render(
     let tool = view::state().tool.get();
     let _rulers = view::state().rulers.get();
     let selection = doc.selection.get();
+    let spoken = crate::aloud::spot(doc);
     let annotations = doc.annotations.get();
     let selected_annot = doc.selected_annot.get();
     let fields = doc.forms.get();
@@ -996,22 +1242,31 @@ fn render(
     let max = layout.max_scroll();
     let (mut sx, mut sy) = doc.scroll.get();
     if vw > 0. {
-        // A resize that changes the zoom (fit width/page) keeps the same
-        // spot of the same page at the top of the view; a raw pixel offset
-        // would land somewhere else at the new zoom.
+        // A zoom that came to be here (the view was resized, a page was turned
+        // or Fit Page came to a page of another size) keeps the same spot of
+        // the same page in view; a raw pixel offset would land somewhere else.
         if let Some(prev) = layout_of(doc.id)
-            && prev.viewport != (vw, vh)
             && prev.viewport.0 > 0.
             && (prev.zoom - zoom).abs() > 1e-4
             && prev.rects.len() == layout.rects.len()
             && !layout.rects.is_empty()
         {
-            let page = prev.rects.partition_point(|r| r[1] + r[3] < sy).min(prev.rects.len() - 1);
+            let asked = asked_page(doc, sy);
+            // The top of the view stays, or its middle, which says what page
+            // is the current one, if only that changed.
+            let (page, down) = match asked {
+                Some(page) => (page.min(prev.rects.len() - 1), 0.),
+                None if prev.viewport != (vw, vh) => {
+                    (prev.rects.partition_point(|r| r[1] + r[3] < sy).min(prev.rects.len() - 1), 0.)
+                }
+                None => (prev.page_at(sy), vh / 2.),
+            };
             let (old, new) = (prev.rects[page], layout.rects[page]);
-            let within = ((sy - old[1]) / old[3].max(1.)).clamp(-0.5, 1.);
-            sy = new[1] + within * new[3];
+            let within = ((sy + down - old[1]) / old[3].max(1.)).clamp(-0.5, 1.);
+            sy = (new[1] + within * new[3] - down).clamp(0., max.1);
             sx *= zoom / prev.zoom;
             untrack(|| doc.scroll.set((sx, sy)));
+            asked_for(doc, asked.unwrap_or(if down > 0. { current } else { layout.page_at(sy) }));
         }
         if let Some(page) = doc.go_to.get() {
             let at = OPEN_AT.with(|o| o.borrow_mut().remove(&doc.id));
@@ -1023,12 +1278,14 @@ fn render(
             };
             untrack(|| {
                 doc.go_to.set(None);
-                doc.scroll.set((sx, sy));
+                doc.scroll.set((sx, sy.clamp(0., max.1)));
             });
+            asked_for(doc, page.min(layout.rects.len().saturating_sub(1)));
         }
         sx = sx.clamp(0., max.0);
         sy = sy.clamp(0., max.1);
-        let page = layout.page_at(sy);
+        let page =
+            asked_page(doc, sy).filter(|p| *p < layout.rects.len()).unwrap_or_else(|| layout.page_at(sy));
         untrack(|| {
             // What is pressed is found by it: it must be what is drawn.
             if doc.scroll.get() != (sx, sy) {
@@ -1042,6 +1299,7 @@ fn render(
             }
         });
         LAYOUTS.with(|l| l.borrow_mut().insert(doc.id, layout.clone()));
+        crate::text::warm(doc, &pages_in_view(&layout, (sx, sy)));
     }
     let id = doc.id;
     let content = layout.content;
@@ -1052,7 +1310,33 @@ fn render(
 
     let on_drag = move |e: &DragEvent, window: &mut Window, cx: &mut ripplet::gpui::App| {
         if e.button != MouseButton::Left {
+            // The menu that opens is about the comment under the pointer.
+            if e.button == MouseButton::Right
+                && matches!(e.phase, DragPhase::Start)
+                && let Some(l) = layout_of(doc.id)
+            {
+                let (sx, sy) = doc.scroll.get_untracked();
+                let at = (f32::from(e.local.x) + sx, f32::from(e.local.y) + sy);
+                let under = annot::annotation_at(doc, &l, &doc.pages.get_untracked(), at.0, at.1);
+                if doc.selected_annot.get_untracked() != under {
+                    doc.selected_annot.set(under);
+                }
+            }
             return;
+        }
+        // A drag belongs to the document it began in: the next tab's
+        // shortcut can bring another to the front meanwhile.
+        match e.phase {
+            DragPhase::Start => DRAGGED.set(Some(doc.id)),
+            _ if DRAGGED.get() != Some(doc.id) => {
+                set_drag_mode(DragMode::None);
+                annot::cancel_gesture();
+                MARQUEE.with(|m| *m.borrow_mut() = None);
+                panning.set(false);
+                crate::quickbar::set_pressed(false);
+                return;
+            }
+            _ => {}
         }
         // The quick-action bar hides while the button is down.
         match e.phase {
@@ -1068,6 +1352,11 @@ fn render(
         let pan = tool_now == view::Tool::Hand || space.get_untracked();
         match e.phase {
             DragPhase::Start => {
+                // A page gone to by its thumbnail is no longer meant when
+                // reading goes on: Delete would take it, out of sight.
+                if doc.selected.with_untracked(|s| s.len() == 1) {
+                    doc.selected.set(Default::default());
+                }
                 let plain = e.click_count < 2 && !e.modifiers.modified() && !space.get_untracked();
                 if plain && matches!(tool_now, view::Tool::Select | view::Tool::Hand) {
                     crate::links::pressed(doc, &l, &doc.pages.get_untracked(), content_pos);
@@ -1285,7 +1574,15 @@ fn render(
                         }
                         set_drag_mode(DragMode::AnnotMarkup);
                     } else {
-                        annot::draft_start(doc, page, active, view_pt);
+                        if active.has_corners() {
+                            if let Err(err) =
+                                annot::corner_pressed(doc, page, active, view_pt, e.click_count, l.zoom)
+                            {
+                                toast::error(err);
+                            }
+                        } else {
+                            annot::draft_start(doc, page, active, view_pt);
+                        }
                         set_drag_mode(DragMode::AnnotDraw);
                         window.refresh();
                     }
@@ -1352,9 +1649,11 @@ fn render(
                 if e.click_count >= 3 {
                     selection::select_line(doc, pos);
                     set_drag_mode(DragMode::Line);
+                    UNIT.set(doc.selection.get_untracked().map(|s| s.ordered()));
                 } else if e.click_count == 2 {
                     selection::select_word(doc, pos);
                     set_drag_mode(DragMode::Word);
+                    UNIT.set(doc.selection.get_untracked().map(|s| s.ordered()));
                 } else if plain && tool_now == view::Tool::Select && crate::board::takes(doc, pos) {
                     set_drag_mode(DragMode::Passage);
                 } else {
@@ -1398,12 +1697,11 @@ fn render(
                         }
                     }
                 }
-                DragMode::Select | DragMode::AnnotMarkup => {
-                    let pages = doc.pages.get_untracked();
-                    if let Some(pos) =
-                        selection::hit_test(doc, &l, &pages, content_pos.0, content_pos.1, true)
-                    {
-                        selection::extend_to(doc, pos);
+                DragMode::Select | DragMode::AnnotMarkup | DragMode::Word | DragMode::Line => {
+                    // A hand that shook during two clicks stays at the word.
+                    if f32::from(e.total().x).hypot(f32::from(e.total().y)) > 2. {
+                        select_to(doc, &l, content_pos);
+                        scroll_along(doc, &l, local);
                     }
                     if drag_mode() == DragMode::AnnotMarkup {
                         window.refresh();
@@ -1462,6 +1760,15 @@ fn render(
                 if mode == DragMode::Passage && !crate::board::drop_at(doc, e.position) {
                     selection::clear(doc);
                 }
+                // A click, not a drag: read on from that word.
+                if mode == DragMode::Select
+                    && tool_now == view::Tool::Select
+                    && crate::aloud::is_open(doc)
+                    && let Some(s) = doc.selection.get_untracked()
+                    && s.anchor == s.head
+                {
+                    crate::aloud::jump(s.anchor);
+                }
                 if mode == DragMode::MarqueeZoom {
                     let rect = MARQUEE.with(|m| m.borrow_mut().take());
                     if let Some(mut r) = rect {
@@ -1471,6 +1778,11 @@ fn render(
                 }
                 if mode == DragMode::AnnotMarkup {
                     let active = annot::active_tool();
+                    // A click without a drag marks nothing.
+                    if doc.selection.get_untracked().is_some_and(|s| s.anchor == s.head) && e.click_count < 2
+                    {
+                        selection::clear(doc);
+                    }
                     if doc.selection.get_untracked().is_some()
                         && let Err(err) = annot::apply_markup(doc, active)
                     {
@@ -1547,11 +1859,11 @@ fn render(
             zoom_to(doc, l.zoom * factor, Some(anchor));
         } else {
             let (dx, dy) = if e.modifiers.shift && dx == 0. { (dy, 0.) } else { (dx, dy) };
-            let max = l.max_scroll();
-            doc.scroll.update(|s| {
-                s.0 = (s.0 - dx).clamp(0., max.0);
-                s.1 = (s.1 - dy).clamp(0., max.1);
-            });
+            if l.continuous {
+                scroll_by(doc, -dx, -dy);
+            } else {
+                scroll_rows(doc, &l, dx, dy, !e.delta.precise());
+            }
         }
         window.refresh();
     };
@@ -1559,6 +1871,8 @@ fn render(
     let canvas_layout = layout.clone();
     let area = drag_area("page-view-drag", on_drag)
         .debug_selector(|| "page-view".into())
+        .role(ripplet::gpui::Role::Document)
+        .a11y_synthetic_children(crate::reader::describe(doc, &layout, (sx, sy), window))
         .key_context("PageView")
         .track_focus(&focus)
         .size_full()
@@ -1580,6 +1894,15 @@ fn render(
                 let at = (f32::from(e.position.x) - ox + sx, f32::from(e.position.y) - oy + sy);
                 let looking = matches!(view::state().tool.get_untracked(), Tool::Select | Tool::Hand);
                 crate::links::pointer_moved(doc, &l, (looking && e.pressed_button.is_none()).then_some(at));
+            }
+            if annot::placing_corners(doc)
+                && e.pressed_button.is_none()
+                && let Some(l) = layout_of(id)
+            {
+                let (ox, oy) = ORIGIN.with(|o| *o.borrow());
+                let (sx, sy) = doc.scroll.get_untracked();
+                let at = (f32::from(e.position.x) - ox + sx, f32::from(e.position.y) - oy + sy);
+                annot::draft_move(doc, &l, &doc.pages.get_untracked(), at.0, at.1);
             }
             if view::state().tool.get_untracked() == Tool::Measure {
                 let (ox, oy) = ORIGIN.with(|o| *o.borrow());
@@ -1613,6 +1936,13 @@ fn render(
             } else {
                 ""
             };
+            let plain = !e.keystroke.modifiers.modified();
+            let list_key = if form_key.is_empty() { key } else { form_key };
+            if plain && crate::forms::list_key(doc, list_key) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             if !form_key.is_empty() && crate::forms::key_pressed(doc, form_key) {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1659,6 +1989,28 @@ fn render(
                 cx.stop_propagation();
                 return;
             }
+            if annot::placing_corners(doc) {
+                let done = match key {
+                    "escape" => {
+                        annot::cancel_corners();
+                        true
+                    }
+                    "enter" | "return" => {
+                        if let Err(err) = annot::finish_corners(doc) {
+                            toast::error(err);
+                        }
+                        true
+                    }
+                    "backspace" | "delete" => annot::undo_corner(doc),
+                    _ => false,
+                };
+                if done {
+                    window.refresh();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if view::state().tool.get_untracked() == view::Tool::Measure {
                 match key {
                     "escape" => {
@@ -1699,6 +2051,19 @@ fn render(
                     }
                     _ => {}
                 }
+            }
+            let step = match key {
+                "up" => Some((0., -SCROLL_STEP)),
+                "down" => Some((0., SCROLL_STEP)),
+                "left" => Some((-SCROLL_STEP, 0.)),
+                "right" => Some((SCROLL_STEP, 0.)),
+                _ => None,
+            };
+            if let Some((dx, dy)) = step.filter(|_| plain) {
+                scroll_by(doc, dx, dy);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
             }
             if is_space_key(key) {
                 if !space.get_untracked() {
@@ -1754,6 +2119,7 @@ fn render(
                         highlight_fields,
                         focused_field,
                         tool == view::Tool::EditText,
+                        spoken.clone(),
                     );
                     update_cursor(
                         window,
@@ -1793,6 +2159,7 @@ fn render(
             command::menu_item("edit.copy"),
             command::menu_item("edit.select-all"),
             command::menu_item("find.selection"),
+            command::menu_item("aloud.selection"),
         ]
     })
     .fill();
@@ -1810,6 +2177,7 @@ fn render(
         .child(crate::fillsign::overlay(doc, &layout, (sx, sy)))
         .child(crate::edit_text::overlay(doc, &layout, (sx, sy), window))
         .child(crate::find::bar(doc))
+        .child(crate::aloud::bar(doc))
         .child(crate::quickbar::overlay(doc, &layout, (sx, sy)))
         .child(crate::links::overlay(doc, &layout, (sx, sy)))
         .when(!view::state().read_mode.get(), |d| d.child(crate::toolstrip::overlay(doc)));
@@ -1959,7 +2327,7 @@ fn update_cursor(
     }
 }
 
-fn layout_of(id: DocId) -> Option<Layout> {
+pub fn layout_of(id: DocId) -> Option<Layout> {
     LAYOUTS.with(|l| l.borrow().get(&id).cloned())
 }
 
@@ -1983,6 +2351,7 @@ fn paint_pages(
     highlight_fields: bool,
     focused_field: Option<(usize, usize)>,
     edit_text_active: bool,
+    spoken: Option<crate::aloud::Spot>,
 ) {
     let id = doc.id;
     let device = window.scale_factor();
@@ -2052,6 +2421,20 @@ fn paint_pages(
                     layout.rotation,
                     (info.width, info.height),
                     selection_color,
+                );
+            }
+            if let Some(spot) = &spoken {
+                let size = (info.width, info.height);
+                crate::aloud::paint(
+                    window,
+                    doc,
+                    spot,
+                    i,
+                    painted,
+                    layout.zoom,
+                    layout.rotation,
+                    size,
+                    accent,
                 );
             }
             annot::paint_selection(
@@ -2137,7 +2520,7 @@ fn paint_pages(
         }
         paint_marquee(window, bounds);
         if view::state().rulers.get_untracked() {
-            paint_rulers(window, bounds, layout, scroll, edge);
+            paint_rulers(window, cx, bounds, layout, doc.current.get_untracked(), scroll, edge);
         }
     });
 }
@@ -2159,20 +2542,22 @@ fn paint_marquee(window: &mut Window, bounds: Bounds<Pixels>) {
     window.paint_quad(fill(b, Hsla { a: 0.12, ..color }).border_widths(px(1.5)).border_color(color));
 }
 
-/// Paints simple tick-mark rulers along the top and left edges of the view.
+/// Paints rulers along the top and left edges of the view, in points from the
+/// top left corner of `page`.
 fn paint_rulers(
     window: &mut Window,
+    cx: &mut ripplet::gpui::App,
     bounds: Bounds<Pixels>,
     layout: &Layout,
+    page: usize,
     scroll: (f32, f32),
     edge: Hsla,
 ) {
     let strip = 16.0f32;
     let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    if bw <= strip || bh <= strip {
-        return;
-    }
-    let bg = Hsla { a: 0.88, ..edge };
+    let Some(on) = layout.rects.get(page).filter(|_| bw > strip && bh > strip) else { return };
+    let bg = Hsla { a: 0.92, ..edge };
+    let ink = if edge.l < 0.5 { ripplet::gpui::white() } else { ripplet::gpui::black() }.opacity(0.65);
     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     window.paint_quad(fill(Bounds::new(point(px(ox), px(oy)), size(px(bw), px(strip))), bg));
     window.paint_quad(fill(Bounds::new(point(px(ox), px(oy)), size(px(strip), px(bh))), bg));
@@ -2182,24 +2567,35 @@ fn paint_rulers(
         .find(|step| step * zoom >= 44.0)
         .unwrap_or(1000.0);
     let step = step_pt * zoom;
-    let line = Hsla { a: 0.55, ..edge };
-    let mut x = -(scroll.0 % step);
-    while x < bw {
-        let wx = ox + x;
-        if wx >= ox + strip {
-            window.paint_quad(fill(Bounds::new(point(px(wx), px(oy)), size(px(1.), px(strip * 0.55))), line));
+    let small = |mark: i64| {
+        let text: SharedString = format!("{}", mark as f32 * step_pt).into();
+        let run = ripplet::gpui::TextRun {
+            len: text.len(),
+            font: ripplet::gpui::Font::default(),
+            color: ink,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        (text, run)
+    };
+    for across in [true, false] {
+        let (corner, long) = if across { (on[0] - scroll.0, bw) } else { (on[1] - scroll.1, bh) };
+        let first = ((strip - corner) / step).ceil() as i64;
+        let last = ((long - corner) / step).floor() as i64;
+        for mark in first..=last {
+            let at = corner + mark as f32 * step;
+            let (tick, place) = if across {
+                (Bounds::new(point(px(ox + at), px(oy)), size(px(1.), px(strip))), (ox + at + 3., oy + 2.))
+            } else {
+                (Bounds::new(point(px(ox), px(oy + at)), size(px(strip), px(1.))), (ox + 1., oy + at + 2.))
+            };
+            window.paint_quad(fill(tick, ink.opacity(0.4)));
+            let (text, run) = small(mark);
+            let line = window.text_system().shape_line(text, px(if across { 9. } else { 7. }), &[run], None);
+            let place = point(px(place.0), px(place.1));
+            let _ = line.paint(place, px(11.), ripplet::gpui::TextAlign::Left, None, window, cx);
         }
-        x += step;
-    }
-    let mut y = -(scroll.1 % step) + (PAD % step);
-    y %= step;
-    let mut yy = y - step;
-    while yy < bh {
-        let wy = oy + yy;
-        if wy >= oy + strip {
-            window.paint_quad(fill(Bounds::new(point(px(ox), px(wy)), size(px(strip * 0.55), px(1.))), line));
-        }
-        yy += step;
     }
 }
 
@@ -2253,6 +2649,11 @@ fn scrollbar(doc: Doc, viewport: (f32, f32), content: (f32, f32), scroll_y: f32)
                 if let DragPhase::Move = e.phase {
                     let per_px = max / (track - thumb).max(1.);
                     doc.scroll.update(|s| s.1 = (s.1 + f32::from(e.delta.y) * per_px).clamp(0., max));
+                }
+                if let DragPhase::End = e.phase
+                    && let Some(l) = layout(doc)
+                {
+                    doc.scroll.update(|s| s.1 = l.whole_row(s.1));
                 }
             })
             .absolute()

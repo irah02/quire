@@ -126,6 +126,22 @@ pub fn extend_to(doc: Doc, head: GlyphPos) {
     }
 }
 
+/// Extends a selection that began with the whole word or line `first..last`
+/// (two or three clicks) by whole words or lines, as far as `head`.
+pub fn extend_by(doc: Doc, (first, last): (GlyphPos, GlyphPos), head: GlyphPos, lines: bool) {
+    let unit = page_text(doc, head.page)
+        .and_then(|text| if lines { text.line_at(head.glyph) } else { text.word_at(head.glyph) })
+        .unwrap_or((head.glyph, head.glyph));
+    let at = |glyph| GlyphPos { page: head.page, glyph };
+    if (head.page, head.glyph) < (first.page, first.glyph) {
+        set(doc, last, at(unit.0));
+    } else {
+        let end = at(unit.1);
+        let end = if (end.page, end.glyph) < (last.page, last.glyph) { last } else { end };
+        set(doc, first, end);
+    }
+}
+
 /// A page's text from the cache, extracting it synchronously if it isn't
 /// cached yet.
 fn page_text(doc: Doc, page: usize) -> Option<std::sync::Arc<PageText>> {

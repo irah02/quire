@@ -34,7 +34,7 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `file.close` | Close file | `file.close` | done | Closes the active tab, prompting for unsaved changes. |
 | `file.close_all` | Close all | `file.close-all` | done | Closes every tab, prompting for each dirty document. |
 | `file.revert` | Revert | `file.revert` | done | Engine Session::revert with a confirmation modal. |
-| `print.dialog` | Print… | `file.print` | partial | Imposes through the engine and prints to the default queue (lp) or writes a print-ready PDF; no printer picker or preview. |
+| `print.dialog` | Print… | `file.print` | partial | Printer, pages, copies, both sides, black and white, fit or actual size; writes a print-ready PDF too. No preview, booklets or driver options. |
 | `file.properties` | Document properties… | `document.properties` | done | Tabbed Description/Fonts/Advanced/Security properties. |
 | `file.word_count` | Word count… | `file.word_count` | done | Engine word counter off the UI thread with progress/cancel; JSON result and toast summary. |
 | `edit.find` | Find… | `find.show` | done | Find bar. |
@@ -74,10 +74,10 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `view.previous_view` | Previous view | `view.previous_view` | partial | Page/scroll/zoom history for explicit page navigation; continuous pan/zoom is not recorded. |
 | `view.next_view` | Next view | `view.next_view` | partial | Forward counterpart of view.previous_view. |
 | `view.focus_page_input` | Go to page… | `view.focus_page_input` | done | Opens the Go to Page prompt (or takes a page argument under automation). |
-| `view.rulers` | Rulers | `view.rulers` | partial | Simple tick-mark rulers along the top and left edges; no numeric labels. |
+| `view.rulers` | Rulers | `view.rulers` | done | Numbered rulers along the top and left edges. |
 | `ui.dock.reset` | Reset side panels | `ui.dock.reset` | done | Resets the sidebar panel and its width; there is no floating dock layout. |
 | `view.theme` | Switch light / dark theme | `view.toggle-theme` | done | Toggles light/dark theme. |
-| `view.theme.system` | Use system setting | `view.theme.system` | done | Follows the window appearance captured at startup. |
+| `view.theme.system` | Use system setting | `view.theme.system` | done | Follows the system, also when it changes while Quire is open. |
 | `view.theme.light` | Light gray | `view.theme.light` | done | Light interface theme. |
 | `view.theme.dark` | Dark gray | `view.theme.dark` | done | Dark studio theme. |
 | `comment.note` | Add a sticky note | `annot.note` | done | Sticky note tool. |
@@ -95,11 +95,11 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `comment.polygon` | Draw a polygon | `annot.polygon` | done | Polygon tool (drag out vertices or annot.add points). |
 | `comment.polyline` | Draw connected lines | `annot.polyline` | done | Connected-lines tool. |
 | `comment.cloud` | Draw a cloud | `annot.cloud` | done | Cloud tool (Engine Polygon with cloud border). |
-| `comment.callout` | Add a callout | `annot.callout` | done | Callout tool with leader line and composer. |
+| `comment.callout` | Add a callout | `annot.callout` | partial | Callout tool with leader line and composer. Refused on turned pages until the engine draws it upright there ([proposed fix](https://github.com/storytold/pdfcraft/pull/5354)). |
 | `comment.caret` | Insert text | `annot.caret` | done | Insert-text caret tool. |
-| `comment.replace` | Replace text | `annot.replace` | done | Replace Text: grouped strikeout + caret with replacement text. |
+| `comment.replace` | Replace text | `annot.replace` | partial | Replace Text: grouped strikeout + caret with replacement text. Refused on turned pages until the engine places the caret right there ([proposed fix](https://github.com/storytold/pdfcraft/pull/10777)). |
 | `comment.attach` | Attach a file | `annot.attach` | done | FileAttachment annotation tool and automation; edit.attach handles document-level attachments. |
-| `comment.eraser` | Erase drawings | `annot.eraser` | done | Eraser drag tool and automation (Engine Edit::EraseInk). |
+| `comment.eraser` | Erase drawings | `annot.eraser` | done | Eraser drag tool and automation (Engine Edit::EraseInk). A stroke that touches no line still adds an undo step ([our fix for the engine](https://github.com/storytold/pdfcraft/pull/11920)). |
 | `form.fields` | Form fields panel | `form.fields` | done | Toggles the form fields panel. |
 | `form.clear` | Clear form | `form.clear` | done | Resets form fields to defaults. |
 | `comment.flatten` | Flatten comments | `comment.flatten` | done | Engine Edit::Flatten comments. |
@@ -239,7 +239,7 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `help.app_page` | PdfCraft web page | `—` | not supported by engine | Intentionally omitted: no external help/branding links in the UI. |
 | `help.github` | PdfCraft on GitHub | `—` | not supported by engine | Intentionally omitted: no external help/branding links in the UI. |
 | `help.website` | ArtCraft website | `—` | not supported by engine | Intentionally omitted: no external help/branding links in the UI. |
-| `help.check_updates` | Check for updates… | `—` | not supported by engine | Intentionally omitted: Quire has no update checker or external links. |
+| `help.check_updates` | Check for updates… | `help.check-updates` | done | Signed updates, checked and installed from within the app. |
 | `help.about` | About PdfCraft | `help.about` | done | About Quire with version, engine version, credits and licenses. |
 
 ## Quire commands added for this parity sweep

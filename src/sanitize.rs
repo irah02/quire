@@ -37,6 +37,12 @@ pub fn init() {
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
+/// Closes the dialog when another document is in front, or none.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    crate::doc::close_with_document(ws, ui.open, move || ui.doc.get().map(|d| d.id));
+}
+
 fn ensure_editable(doc: Doc) -> Result<(), String> {
     match doc.read_only.get_untracked() {
         Some(reason) => Err(reason),

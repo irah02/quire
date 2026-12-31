@@ -21,13 +21,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::view::use_theme;
-use pdfcraft_engine::DocId;
+use pdfcraft_engine::{DocId, Edit};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, FileStamp, OpenFailure, Workspace, with_session};
+use crate::doc::{Doc, FileStamp, OpenFailure, WorkerCopy, Workspace, with_document, with_session};
 
 /// Folder under Quire's data folder holding recovery files.
 const RECOVERY_DIR: &str = "recovery";
@@ -73,9 +73,8 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     /// Snapshot files this session owns, by engine document id.
     static OWNED: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
-    /// The bytes last written for each document, to skip unchanged ones.
-    /// Weak, so an old version of a document isn't kept in memory.
-    static WRITTEN: RefCell<HashMap<u64, Weak<Vec<u8>>>> = RefCell::new(HashMap::new());
+    /// What was last written of each document, to skip unchanged ones.
+    static WRITTEN: RefCell<HashMap<u64, Version>> = RefCell::new(HashMap::new());
     /// This session's lock file: its folder, its name, and the held lock.
     static SESSION: RefCell<Option<(PathBuf, String, File)>> = const { RefCell::new(None) };
 }
@@ -200,14 +199,24 @@ pub fn init() {
     STATE.with(|s| *s.borrow_mut() = Some(State { open, entries: entries_signal }));
 }
 
-/// Starts the 60-second autosave timer.
+/// Starts the 60-second autosave timer. The files are written in the
+/// background: a large document must not stop the window every minute.
 pub fn start_autosave(ws: Workspace) {
     spawn_local(async move {
         let mut failing = false;
         loop {
             sleep(AUTOSAVE_INTERVAL).await;
-            match snapshot(ws) {
-                Ok(_) => failing = false,
+            let Some(dir) = recovery_dir() else { continue };
+            let result = match plan(&dir, &ws.docs.get_untracked()) {
+                Ok(plan) => {
+                    let folder = dir.clone();
+                    let done = spawn_background(async move { write(&folder, plan) }).await;
+                    settle(&dir, done).map(|_| ())
+                }
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(()) => failing = false,
                 // Say so once, not every minute.
                 Err(e) if !failing => {
                     failing = true;
@@ -232,70 +241,164 @@ pub fn snapshot(ws: Workspace) -> Result<Value, String> {
 /// [`snapshot`] of `docs` into `dir`. One document that can't be written
 /// doesn't stop the others; the error names it once the rest are safe.
 fn snapshot_in(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-    locked(dir, || snapshot_locked(dir, docs))
+    let done = write(dir, plan(dir, docs)?);
+    settle(dir, done)?;
+    let index = locked(dir, || read_index(dir));
+    let kept: Vec<_> = docs
+        .iter()
+        .filter_map(|d| OWNED.with(|o| o.borrow().get(&d.id.0).cloned()))
+        .filter_map(|file| index.get(&file))
+        .map(|e| json!({ "id": e.id, "name": e.name, "path": e.path, "file": e.file, "encrypted": e.encrypted }))
+        .collect();
+    Ok(json!({ "dir": dir.display().to_string(), "count": kept.len(), "snapshots": kept }))
 }
 
-fn snapshot_locked(dir: &Path, docs: &[Doc]) -> Result<Value, String> {
-    let mut index = read_index(dir);
-    let mut written = Vec::new();
-    let mut errors = Vec::new();
+/// A document to back up.
+struct Backup {
+    entry: Entry,
+    /// Its bytes, if it has unsaved changes.
+    bytes: Option<Arc<Vec<u8>>>,
+    /// What is still being typed into it, and the document to put it in.
+    typing: Option<(WorkerCopy, Edit)>,
+    /// Which version this is.
+    version: Version,
+}
+
+/// Which version of a document was last written. Weak, so an old one isn't
+/// kept in memory.
+struct Version(Weak<Vec<u8>>, Option<Edit>);
+
+/// What has to be written into `dir` for `docs`. Backups that are no longer
+/// needed are removed.
+fn plan(dir: &Path, docs: &[Doc]) -> Result<Vec<Backup>, String> {
+    let mut backups = Vec::new();
+    let mut stale: HashSet<u64> = OWNED.with(|o| o.borrow().keys().copied().collect());
     for doc in docs {
-        if doc.dirty.get_untracked() {
-            let Some(snap) = with_session(|s| s.recovery_snapshot(doc.id)) else { continue };
-            let file = OWNED
-                .with(|o| o.borrow().get(&doc.id.0).cloned())
-                .unwrap_or_else(|| choose_file(dir, &index, doc.id.0));
-            let path = dir.join(&file);
-            let unchanged = path.is_file()
-                && WRITTEN.with(|w| {
-                    w.borrow().get(&doc.id.0).is_some_and(|last| last.as_ptr() == Arc::as_ptr(&snap.bytes))
-                });
-            if !unchanged {
-                if let Err(e) = write_atomic(&path, &snap.bytes) {
-                    errors.push(e);
-                    continue;
-                }
-                WRITTEN.with(|w| w.borrow_mut().insert(doc.id.0, Arc::downgrade(&snap.bytes)));
+        let changed = with_session(|s| s.recovery_snapshot(doc.id));
+        let typed = crate::doc::draft_edit(*doc);
+        if changed.is_none() && (typed.is_none() || doc.dirty.get_untracked()) {
+            // Without changes there is nothing to keep. One that has some and
+            // can't be copied keeps the backup it has.
+            if doc.dirty.get_untracked() {
+                stale.remove(&doc.id.0);
             }
-            let entry = Entry {
-                id: doc.id.0,
-                name: snap.name,
-                path: snap.path,
-                file: file.clone(),
-                encrypted: snap.encrypted,
-                stamp: doc.stamp(),
-                session: session(dir),
-            };
-            index.insert(file.clone(), entry.clone());
-            OWNED.with(|o| o.borrow_mut().insert(doc.id.0, file));
-            written.push(json!({
-                "id": entry.id,
-                "name": entry.name,
-                "path": entry.path,
-                "file": entry.file,
-                "encrypted": entry.encrypted,
-            }));
-        } else {
-            drop_owned(dir, &mut index, doc.id.0);
+            continue;
+        }
+        stale.remove(&doc.id.0);
+        let Some((now, _)) = crate::doc::working_source(doc.id) else { continue };
+        let bytes = changed.as_ref().map(|c| c.bytes.clone());
+        let version = Version(Arc::downgrade(bytes.as_ref().unwrap_or(&now)), typed.clone());
+        let there = OWNED.with(|o| o.borrow().get(&doc.id.0).is_some_and(|f| dir.join(f).is_file()));
+        let same = WRITTEN.with_borrow(|w| {
+            w.get(&doc.id.0).is_some_and(|last| last.0.ptr_eq(&version.0) && last.1 == version.1)
+        });
+        if there && same {
+            continue;
+        }
+        let (name, path) = match changed {
+            Some(c) => (c.name, c.path),
+            None => (doc.name.get_untracked(), doc.path.get_untracked().map(|p| p.display().to_string())),
+        };
+        let encrypted = with_document(doc.id, |d| d.info.encrypted).unwrap_or_default();
+        let entry = Entry {
+            id: doc.id.0,
+            name,
+            path,
+            file: String::new(),
+            encrypted,
+            stamp: doc.stamp(),
+            session: None,
+        };
+        let typing = typed.and_then(|edit| Some((WorkerCopy::of(doc.id).ok()?, edit)));
+        backups.push(Backup { entry, bytes, typing, version });
+    }
+    if backups.is_empty() && stale.is_empty() {
+        return Ok(backups);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    locked(dir, || {
+        let mut index = read_index(dir);
+        for id in stale {
+            drop_owned(dir, &mut index, id);
+        }
+        let session = if backups.is_empty() { None } else { session(dir) };
+        for backup in &mut backups {
+            let id = backup.entry.id;
+            let file =
+                OWNED.with(|o| o.borrow().get(&id).cloned()).unwrap_or_else(|| choose_file(dir, &index, id));
+            OWNED.with(|o| o.borrow_mut().insert(id, file.clone()));
+            backup.entry.file = file;
+            backup.entry.session = session.clone();
+        }
+        write_index(dir, &index)
+    })?;
+    Ok(backups)
+}
+
+/// Writes `backups` into `dir`, on any thread, and tells of each whether it
+/// worked.
+fn write(dir: &Path, backups: Vec<Backup>) -> Vec<(Entry, Version, Result<(), String>)> {
+    let mut done = Vec::new();
+    for Backup { mut entry, bytes, typing, version } in backups {
+        // What is being typed may not fit the page yet: then the rest is kept.
+        let typed = typing.and_then(|(copy, edit)| {
+            let (mut session, id) = copy.open().ok()?;
+            session.apply(id, edit).ok()?;
+            session.recovery_snapshot(id)
+        });
+        let bytes = typed
+            .map(|t| {
+                entry.encrypted = t.encrypted;
+                t.bytes
+            })
+            .or(bytes);
+        let Some(bytes) = bytes else { continue };
+        let result = std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Couldn't create {}: {e}", dir.display()))
+            .and_then(|()| write_atomic(&dir.join(&entry.file), &bytes));
+        done.push((entry, version, result));
+    }
+    if done.iter().any(|(_, _, r)| r.is_ok()) {
+        let listed = locked(dir, || {
+            let mut index = read_index(dir);
+            for (entry, _, result) in &done {
+                if result.is_ok() {
+                    index.insert(entry.file.clone(), entry.clone());
+                }
+            }
+            write_index(dir, &index)
+        });
+        if let Err(e) = listed {
+            done.iter_mut().for_each(|(_, _, r)| *r = Err(e.clone()));
         }
     }
-    // Drop snapshots of documents that are no longer open.
-    let open_ids: HashSet<u64> = docs.iter().map(|d| d.id.0).collect();
-    let stale: Vec<u64> =
-        OWNED.with(|o| o.borrow().keys().copied().filter(|id| !open_ids.contains(id)).collect());
-    for id in stale {
-        drop_owned(dir, &mut index, id);
+    done
+}
+
+/// Notes what [`write`] did. A document that was saved or closed meanwhile
+/// needs no backup any more: it goes again.
+fn settle(dir: &Path, done: Vec<(Entry, Version, Result<(), String>)>) -> Result<(), String> {
+    let mut errors = Vec::new();
+    let mut unwanted = Vec::new();
+    for (entry, version, result) in done {
+        let ours = OWNED.with(|o| o.borrow().get(&entry.id) == Some(&entry.file));
+        match result {
+            _ if !ours => unwanted.push(entry.file),
+            Ok(()) => _ = WRITTEN.with(|w| w.borrow_mut().insert(entry.id, version)),
+            Err(e) => errors.push(e),
+        }
     }
-    write_index(dir, &index)?;
-    if !errors.is_empty() {
-        return Err(errors.join("; "));
+    if !unwanted.is_empty() {
+        locked(dir, || {
+            let mut index = read_index(dir);
+            for file in unwanted {
+                index.remove(&file);
+                let _ = std::fs::remove_file(dir.join(file));
+            }
+            write_index(dir, &index)
+        })?;
     }
-    Ok(json!({
-        "dir": dir.display().to_string(),
-        "count": written.len(),
-        "snapshots": written,
-    }))
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 /// A fresh snapshot file name for `id`: `<id>.pdf`, with a suffix only when
@@ -538,15 +641,17 @@ fn restore_body(state: State) -> impl IntoElement {
         .child(
             div()
                 .flex()
-                .justify_end()
+                // Drawn from the right: Tab, and Enter at once, start at the answer that
+                // loses nothing.
+                .flex_row_reverse()
                 .gap_2()
-                .child(
-                    button("recovery-discard", "Discard", Variant::Ghost)
-                        .on_click(|_, _, _| command::trigger("recovery.discard", Args::new())),
-                )
                 .child(
                     button("recovery-restore", "Restore", Variant::Primary)
                         .on_click(|_, _, _| command::trigger("recovery.restore", Args::new())),
+                )
+                .child(
+                    button("recovery-discard", "Discard", Variant::Ghost)
+                        .on_click(|_, _, _| command::trigger("recovery.discard", Args::new())),
                 ),
         )
 }
@@ -554,7 +659,6 @@ fn restore_body(state: State) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_engine::Edit;
 
     fn dirty_doc(name: &str) -> Doc {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/field-guide.pdf");

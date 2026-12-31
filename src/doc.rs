@@ -27,6 +27,8 @@ thread_local! {
     static ROOTS: RefCell<HashMap<DocId, Root>> = RefCell::new(HashMap::new());
     /// Each document's file, as it was when Quire last read or wrote it.
     static ON_DISK: RefCell<HashMap<DocId, FileStamp>> = RefCell::new(HashMap::new());
+    /// The passwords given to lift documents' restrictions.
+    static OWNERS: RefCell<HashMap<DocId, String>> = RefCell::new(HashMap::new());
 }
 
 /// Runs `f` with the engine's session.
@@ -133,6 +135,12 @@ impl PageInfo {
 pub struct Bookmark {
     pub title: String,
     pub page: Option<usize>,
+    /// Where on the page it goes.
+    pub view: pdfcraft_render::DestView,
+    /// What it does instead of going to a page, such as opening an address.
+    pub action: Option<pdfcraft_render::LinkTarget>,
+    /// Whether it starts with the ones under it shown.
+    pub open: bool,
     pub children: Vec<Bookmark>,
 }
 
@@ -231,26 +239,54 @@ pub struct Doc {
     pub signatures: Signal<Arc<Vec<crate::sign::SignatureEntry>>>,
 }
 
-impl Doc {
-    /// Opens a file, optionally with a password (user or owner).
-    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+/// A file read and prepared, which can happen on any thread, but not shown yet.
+pub struct ReadFile {
+    path: PathBuf,
+    name: String,
+    stamp: Option<FileStamp>,
+    prepared: pdfcraft_engine::PreparedDocument,
+}
+
+impl ReadFile {
+    pub fn read(
+        context: &pdfcraft_engine::OpenContext,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<Self, OpenFailure> {
+        // Whatever folder Quire is in later, after an update or a crash.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         // Before reading: a change in between then counts as one.
-        let stamp = FileStamp::of(path);
-        let bytes = std::fs::read(path)
+        let stamp = FileStamp::of(&path);
+        let bytes = std::fs::read(&path)
             .map_err(|e| OpenFailure::Other(format!("Couldn't read {}: {e}", path.display())))?;
         let name =
             path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let file = Some(path.display().to_string());
-        let id =
-            with_session(|s| s.open(name.clone(), file, Arc::new(bytes), password)).map_err(|e| match e {
+        let prepared =
+            context.prepare_open(name.clone(), file, Arc::new(bytes), password).map_err(|e| match e {
                 OpenError::NeedsPassword => OpenFailure::NeedsPassword,
                 OpenError::WrongPassword => OpenFailure::WrongPassword,
                 other => OpenFailure::Other(format!("Couldn't open {name}: {other}")),
             })?;
-        let doc = Doc::track(id, name);
-        doc.path.set(Some(path.to_path_buf()));
-        doc.set_stamp(stamp);
-        Ok(doc)
+        Ok(ReadFile { path, name, stamp, prepared })
+    }
+}
+
+impl Doc {
+    /// Opens a file, optionally with a password (user or owner).
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Doc, OpenFailure> {
+        let context = with_session(|s| s.open_context());
+        ReadFile::read(&context, path, password).map(Doc::open_read)
+    }
+
+    /// Shows a file that has been read.
+    fn open_read(file: ReadFile) -> Doc {
+        let id = with_session(|s| s.commit_open(file.prepared));
+        let doc = Doc::track(id, file.name);
+        doc.path.set(Some(file.path));
+        doc.set_stamp(file.stamp);
+        crate::scripts::report(doc);
+        doc
     }
 
     /// The document's file as Quire last read or wrote it.
@@ -377,18 +413,7 @@ impl Doc {
     pub fn sync(&self) {
         with_session(|s| s.refresh_fonts(self.id));
         let Some(state) = with_document(self.id, |d| {
-            let pages: Vec<PageInfo> = d
-                .info
-                .pages
-                .iter()
-                .map(|p| PageInfo {
-                    width: p.width,
-                    height: p.height,
-                    label: p.label.clone(),
-                    crop: p.crop,
-                    rotation: p.rotation,
-                })
-                .collect();
+            let pages = page_infos(d);
             let description = DescriptionInfo::read(d);
             let fonts = FontEntry::read(d);
             let advanced = AdvancedInfo::read(d);
@@ -512,21 +537,48 @@ impl Doc {
 
     /// Applies an edit through the engine, then syncs.
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
+        let moves = moves_pages(&edit);
+        if moves && !matches!(edit, Edit::RotatePages { .. }) {
+            // A paragraph being typed is found by its page's number.
+            crate::edit_text::commit_open(*self)?;
+        }
+        crate::font_files::ready();
+        let rewrites = crate::font_files::rewrites(&edit);
+        let before = self.look.get_untracked();
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();
-        result
+        if !moves {
+            crate::pages::looked_like(self.id, before, self.look.get_untracked());
+        }
+        crate::scripts::report(*self);
+        crate::font_files::after(*self, rewrites, result)
     }
 
     /// Enters the owner (permissions) password of a restricted document,
     /// lifting its restrictions for this session. Not an undoable edit.
     pub fn unlock(&self, password: &str) -> Result<(), String> {
         let result = with_session(|s| s.unlock(self.id, password)).map_err(|e| e.to_string());
+        if result.is_ok() {
+            self.keep_owner_password(password);
+        }
         self.sync();
         result
     }
 
+    /// Keeps the password that lifts the document's restrictions while it is
+    /// open, for work done on a copy of it in another thread.
+    pub fn keep_owner_password(&self, password: &str) {
+        OWNERS.with(|o| o.borrow_mut().insert(self.id, password.to_string()));
+    }
+
+    /// The password [`keep_owner_password`](Self::keep_owner_password) kept.
+    pub fn owner_password(&self) -> Option<String> {
+        OWNERS.with(|o| o.borrow().get(&self.id).cloned())
+    }
+
     /// Reverses the last edit.
     pub fn undo(&self) -> Result<(), String> {
+        crate::edit_text::commit_open(*self)?;
         let result = with_session(|s| s.undo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -535,6 +587,7 @@ impl Doc {
 
     /// Re-applies the last undone edit.
     pub fn redo(&self) -> Result<(), String> {
+        crate::edit_text::commit_open(*self)?;
         let result = with_session(|s| s.redo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -545,6 +598,14 @@ impl Doc {
     /// the undo history. Not available for a document with no engine editor
     /// (such as a restricted one).
     pub fn revert(&self) -> Result<(), String> {
+        // Brought back after a crash, its beginning is what was brought back.
+        if self.path.with_untracked(Option::is_some) && self.stamp().is_none() {
+            return Err(
+                "This document was restored with its unsaved changes. To go back to the saved file, \
+                        close it without saving and open the file again"
+                    .to_string(),
+            );
+        }
         let result = with_session(|s| s.revert(self.id)).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -559,13 +620,18 @@ impl Doc {
     /// appends the edits to the original bytes, which stay untouched.
     pub fn save(&self, path: Option<&Path>) -> Result<PathBuf, String> {
         let path = match path {
-            Some(p) => p.to_path_buf(),
+            Some(p) => std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()),
             None => self.path.get_untracked().ok_or("The document has no file yet; use Save As")?,
         };
         let same_file = self.path.get_untracked().as_deref() == Some(path.as_path());
-        let bytes =
-            with_session(|s| if same_file { s.save_bytes(self.id) } else { s.save_full_bytes(self.id) })
-                .map_err(|e| e.to_string())?;
+        // A signed document is only ever added to, also in another file: that
+        // keeps its signatures valid. One that can't be edited is copied.
+        let read_only = self.read_only.with_untracked(Option::is_some);
+        let bytes = with_session(|s| {
+            let as_is = read_only || s.get(self.id).is_some_and(|d| d.is_signed());
+            if same_file || as_is { s.save_bytes(self.id) } else { s.save_full_bytes(self.id) }
+        })
+        .map_err(|e| e.to_string())?;
         // Before the file there is replaced: what was written must open again.
         with_session(|s| s.check_save(self.id, &bytes)).map_err(|e| e.to_string())?;
         write_atomically(&path, &bytes)?;
@@ -578,6 +644,10 @@ impl Doc {
         }
         self.sync();
         crate::recovery::forget(self.id);
+        if !same_file {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            crate::home::record_opened(&path, self.page_count(), size);
+        }
         crate::covers::remember(*self, &path);
         Ok(path)
     }
@@ -600,6 +670,7 @@ impl Doc {
     /// Closes the document and frees its signals.
     pub fn close(&self) {
         crate::recovery::forget(self.id);
+        OWNERS.with(|o| o.borrow_mut().remove(&self.id));
         with_session(|s| s.close(self.id));
         crate::pages::forget(self.id);
         crate::find::forget(self.id);
@@ -613,11 +684,18 @@ impl Doc {
         crate::scripts::forget(self.id);
         crate::sign::forget(self.id);
         crate::viewer::forget(self.id);
+        crate::reader::forget(self.id);
+        crate::aloud::forget(self.id);
         self.set_stamp(None);
         // Disposal runs after the current update, so views still reading
         // this handle finish first.
         let root = ROOTS.with(|r| r.borrow_mut().remove(&self.id));
         drop(root);
+    }
+
+    /// Whether it wasn't closed: only then may its signals be read.
+    pub fn is_open(&self) -> bool {
+        ROOTS.with(|r| r.borrow().contains_key(&self.id))
     }
 
     /// Number of pages.
@@ -709,8 +787,28 @@ fn set_if_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, value: T) {
 fn bookmarks(items: &[pdfcraft_render::OutlineItem]) -> Vec<Bookmark> {
     items
         .iter()
-        .map(|i| Bookmark { title: i.title.clone(), page: i.page, children: bookmarks(&i.children) })
+        .map(|i| Bookmark {
+            title: i.title.clone(),
+            page: i.page,
+            view: i.view,
+            action: i.action.clone(),
+            open: i.open,
+            children: bookmarks(&i.children),
+        })
         .collect()
+}
+
+/// Whether an edit puts other pages at the pages' numbers, or takes content
+/// away that mustn't be seen again.
+fn moves_pages(edit: &Edit) -> bool {
+    match edit {
+        Edit::Batch { edits, .. } => edits.iter().any(moves_pages),
+        edit => {
+            let name = format!("{edit:?}");
+            let name = name.split([' ', '{', '(']).next().unwrap_or_default();
+            name.contains("Page") && !name.contains("Bookmark") || name.contains("Redact")
+        }
+    }
 }
 
 fn yes_no(b: bool) -> String {
@@ -736,6 +834,18 @@ pub fn page_label(pages: &[PageInfo], index: usize) -> String {
         .get(index)
         .map(|p| if p.label.is_empty() { (index + 1).to_string() } else { p.label.clone() })
         .unwrap_or_default()
+}
+
+/// The pages of `d` as the window knows them.
+pub fn page_infos(d: &pdfcraft_engine::Document) -> Vec<PageInfo> {
+    let pages = d.info.pages.iter().map(|p| PageInfo {
+        width: p.width,
+        height: p.height,
+        label: p.label.clone(),
+        crop: p.crop,
+        rotation: p.rotation,
+    });
+    pages.collect()
 }
 
 /// Resolves a page specification, a number from 1 or a page label (with a
@@ -818,6 +928,15 @@ pub struct WorkerCopy {
     trusted: Vec<pdfcraft_engine::sign::Certificate>,
 }
 
+/// A session to work on a copy or another file in the background. The scripts
+/// in it stay off: nothing there is being filled in, and a file that is only
+/// read must not run any.
+pub fn worker_session() -> Session {
+    let mut session = Session::new();
+    session.set_javascript(false);
+    session
+}
+
 impl WorkerCopy {
     pub fn of(id: DocId) -> Result<WorkerCopy, String> {
         with_session(|s| {
@@ -832,6 +951,11 @@ impl WorkerCopy {
         .ok_or_else(|| "The document is no longer open".to_string())
     }
 
+    /// Whether both are the same state of a document.
+    pub fn same_content(&self, other: &WorkerCopy) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes) && self.layers == other.layers
+    }
+
     /// A file that isn't open.
     pub fn of_file(path: &Path, password: Option<String>) -> Result<WorkerCopy, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
@@ -840,7 +964,7 @@ impl WorkerCopy {
 
     /// Opens the copy. Slow for a large document: call it off the UI thread.
     pub fn open(self) -> Result<(Session, DocId), String> {
-        let mut session = Session::new();
+        let mut session = worker_session();
         if !self.trusted.is_empty() {
             session.set_trusted_certificates(self.trusted);
         }
@@ -871,7 +995,7 @@ pub async fn ask_save(doc: Doc, folder: impl AsRef<Path>, name: &str) -> Option<
     still_open(doc).then_some(path)
 }
 
-fn still_open(doc: Doc) -> bool {
+pub fn still_open(doc: Doc) -> bool {
     let open = with_document(doc.id, |_| ()).is_some();
     if !open {
         ripplet::toast::error("The document was closed in the meantime");
@@ -879,22 +1003,11 @@ fn still_open(doc: Doc) -> bool {
     open
 }
 
-/// Runs `close` when the document a dialog is about (`of`) is no longer the
-/// one in front: a dialog left open would change another document, or one
-/// that is gone.
-pub fn close_with_document(
-    ws: Workspace,
-    of: impl Fn() -> Option<DocId> + 'static,
-    close: impl Fn() + 'static,
-) {
-    effect(move || {
-        let active = ws.active.get();
-        untrack(|| {
-            if of().is_some_and(|id| Some(id) != active) {
-                close();
-            }
-        });
-    });
+/// Closes a dialog when the document it is about (`of`) is no longer the one
+/// in front: left open, it would change another document, or one that is gone.
+/// Set what it is about before opening it.
+pub fn close_with_document(ws: Workspace, open: Signal<bool>, of: impl Fn() -> Option<DocId> + 'static) {
+    ripplet::close_when(open, move || of().is_some_and(|id| Some(id) != ws.active.get()));
 }
 
 /// An error when `id` was edited or closed since `bytes` were its working
@@ -907,9 +1020,20 @@ pub fn ensure_unchanged(id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), String> {
     }
 }
 
-/// Parses a page range string: `all`, `even`, `odd`, comma-separated numbers,
-/// labels and inclusive ranges (`1-3, 5`), returning sorted, unique 0-based pages.
+/// Parses a page range string: `all`, `even`, `odd`, comma-separated page
+/// labels, numbers and inclusive ranges (`1-3, 5`), returning sorted, unique
+/// 0-based pages. As in the page box, a label comes before a number, and
+/// `(3)` is always the third page.
 pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
+    let mut out = parse_page_list(pages, text)?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// [`parse_page_range_text`], but in the order written, and as often: `3, 1`
+/// prints the third page first.
+pub fn parse_page_list(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
     let n = pages.len();
     if n == 0 {
         return Err("The document has no pages".to_string());
@@ -924,48 +1048,44 @@ pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize
     if trimmed.eq_ignore_ascii_case("odd") {
         return Ok((0..n).filter(|&i| (i + 1) % 2 == 1).collect());
     }
-    let resolve_end = |raw: &str| -> Result<usize, String> {
-        let raw = raw.trim();
-        if raw.eq_ignore_ascii_case("first") {
-            return Ok(1);
-        }
-        if raw.eq_ignore_ascii_case("last") {
-            return Ok(n);
-        }
-        if let Ok(number) = raw.parse::<usize>() {
-            if (1..=n).contains(&number) {
-                return Ok(number);
-            }
-            return Err(format!("The document has pages 1 to {n}"));
-        }
-        let value = serde_json::Value::String(raw.to_string());
-        Ok(resolve_page(pages, 0, &value)? + 1)
+    let labels: Vec<String> = (0..n).map(|i| page_label(pages, i)).collect();
+    let end = |raw: &str| match raw.trim() {
+        t if t.eq_ignore_ascii_case("first") => "(1)".to_string(),
+        t if t.eq_ignore_ascii_case("last") => format!("({n})"),
+        t => t.to_string(),
     };
-    let mut out = Vec::new();
-    for token in trimmed.split([',', ';']) {
-        let token = token.trim();
-        if token.is_empty() {
-            continue;
-        }
-        if let Some((from, to)) = token.split_once('-') {
-            if from.trim().is_empty() || to.trim().is_empty() {
-                return Err(format!("Invalid page range `{token}`"));
-            }
-            let (from, to) = (resolve_end(from)?, resolve_end(to)?);
-            let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-            for page in lo..=hi {
-                out.push(page - 1);
-            }
-        } else {
-            out.push(resolve_end(token)? - 1);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
+    let tokens = trimmed.split([',', ';']).map(|token| match token.split_once('-') {
+        Some((from, to)) if !labels.iter().any(|l| l == token.trim()) => format!("{}-{}", end(from), end(to)),
+        _ => end(token),
+    });
+    let range = tokens.collect::<Vec<_>>().join(",");
+    let subset = pdfcraft_engine::print::Subset::All;
+    let out = pdfcraft_engine::print::select_pages(n, Some(&range), &labels, subset, false)
+        .map_err(|e| e.to_string())?;
     if out.is_empty() {
         return Err("Select at least one page".to_string());
     }
     Ok(out)
+}
+
+/// `chosen` as text for a page range field, which [`parse_page_range_text`]
+/// reads as the same pages.
+pub fn page_range_text(pages: &[PageInfo], chosen: &[usize]) -> String {
+    let name = |i: usize| {
+        let label = page_label(pages, i);
+        let first = (0..pages.len()).find(|&p| page_label(pages, p) == label);
+        let plain = !label.contains(['-', ',', ';', '(', ')']) && label.trim() == label;
+        let word = ["all", "even", "odd", "first", "last"].iter().any(|w| label.eq_ignore_ascii_case(w));
+        if first == Some(i) && plain && !word { label } else { format!("({})", i + 1) }
+    };
+    let mut sorted = chosen.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a + 1 == *b).map(|run| match run {
+        [one] => name(*one),
+        _ => format!("{}-{}", name(run[0]), name(run[run.len() - 1])),
+    });
+    runs.collect::<Vec<_>>().join(", ")
 }
 
 /// Parses a page selection from automation JSON: a number, a page label string,
@@ -1008,18 +1128,28 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
     craft_atomic::atomic_write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
 }
 
-/// Applies what is still being typed into `doc` (an open paragraph or form
-/// field), so saving, closing or printing doesn't miss it.
+/// Applies what is still being typed into `doc` (an open paragraph, comment or
+/// form field), so saving, closing or printing doesn't miss it.
 pub fn commit_open_edits(doc: Doc) -> Result<(), String> {
     crate::edit_text::commit_open(doc)?;
     crate::fillsign::commit_text(doc)?;
+    crate::annot::commit_open(doc)?;
     crate::forms::commit_open(doc)
+}
+
+/// What [`commit_open_edits`] would do to `doc`, without doing it.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    crate::edit_text::draft_edit(doc)
+        .or_else(|| crate::fillsign::draft_edit(doc))
+        .or_else(|| crate::annot::draft_edit(doc))
+        .or_else(|| crate::forms::draft_edit(doc))
 }
 
 /// Whether something typed into `doc` hasn't been applied yet (tracked).
 pub fn has_open_edits(doc: Doc) -> bool {
     crate::edit_text::has_open_edit(doc)
         || crate::fillsign::has_open_text(doc)
+        || crate::annot::has_open_text(doc)
         || crate::forms::has_open_edit(doc)
 }
 
@@ -1071,7 +1201,20 @@ impl Workspace {
             );
             return Ok(doc);
         }
-        let doc = Doc::open_with_password(path, password)?;
+        Ok(self.show(Doc::open_with_password(path, password)?, path))
+    }
+
+    /// Shows a file read in the background, or the document it is open as by now.
+    pub fn show_read(&self, file: ReadFile) -> Doc {
+        let path = file.path.clone();
+        if let Some(doc) = self.opened(&path) {
+            self.active.set(Some(doc.id));
+            return doc;
+        }
+        self.show(Doc::open_read(file), &path)
+    }
+
+    fn show(&self, doc: Doc, path: &Path) -> Doc {
         crate::reading::resume(doc, path);
         self.add(doc);
         crate::home::record_opened(
@@ -1080,7 +1223,7 @@ impl Workspace {
             std::fs::metadata(path).map_or(0, |m| m.len()),
         );
         crate::covers::remember(doc, path);
-        Ok(doc)
+        doc
     }
 
     /// Closes a document and shows its neighbour.

@@ -84,7 +84,22 @@ pub fn init() {
 
 /// Where `link` leads, in a document with these pages.
 fn leads(link: &Link, pages: &[PageInfo]) -> Leads {
-    match &link.target {
+    leads_to(&link.target, pages)
+}
+
+/// Where a bookmark leads, if anywhere.
+pub fn bookmark_leads(bookmark: &crate::doc::Bookmark, pages: &[PageInfo]) -> Option<Leads> {
+    match (&bookmark.action, bookmark.page) {
+        (Some(action), _) => Some(leads_to(action, pages)),
+        (None, Some(page)) => {
+            Some(Leads::Page(page, pages.get(page).and_then(|info| dest_top(info, &bookmark.view))))
+        }
+        (None, None) => None,
+    }
+}
+
+fn leads_to(target: &LinkTarget, pages: &[PageInfo]) -> Leads {
+    match target {
         LinkTarget::Page(page, view) => match pages.get(*page) {
             Some(info) => Leads::Page(*page, dest_top(info, view)),
             None => Leads::Nowhere("This link leads to a page that doesn't exist".into()),
@@ -209,7 +224,7 @@ pub fn released(doc: Doc, layout: &Layout, at: (f32, f32)) {
 }
 
 /// Goes where a link leads. Previous View comes back.
-fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
+pub fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
     match leads {
         Leads::Page(page, top) => {
             viewer::show_place(doc, *page, *top);
@@ -230,6 +245,13 @@ fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
     }
 }
 
+/// Opens an address a button of `doc` names, as a link to it would.
+pub fn follow_address(doc: Doc, address: &str) -> Result<(), String> {
+    let address = pdfcraft_engine::links::document_url(address)
+        .map_err(|_| format!("Quire doesn't open this kind of address: {address}"))?;
+    follow(doc, &Leads::Web(address))
+}
+
 /// Where an address really goes: "https://bank.example@evil.example/" to
 /// evil.example, which browsers are less clear about.
 fn site(address: &str) -> String {
@@ -238,6 +260,12 @@ fn site(address: &str) -> String {
     };
     let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     host.rsplit('@').next().unwrap_or_default().to_lowercase()
+}
+
+/// Stops asking about an address when its document is no longer in front.
+pub fn watch_active(ws: Workspace) {
+    let Some(state) = STATE.get() else { return };
+    crate::doc::close_with_document(ws, state.asking, move || state.asked.with(|a| a.as_ref().map(|a| a.0)));
 }
 
 /// A document can cover its pages with links nobody sees, so it doesn't get

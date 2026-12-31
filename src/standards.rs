@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use pdfcraft_engine::pdfa::{Issue, Level};
-use pdfcraft_engine::{Edit, Session, Standard};
+use pdfcraft_engine::{Edit, Standard};
 use ripplet::command::{self, Args, Command, CommandResult, Param};
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
@@ -185,7 +185,7 @@ fn start_verify(ws: Workspace, doc: Doc, level: Level, converted: bool) -> Comma
                 return Err(CANCELLED.to_string());
             }
             ctx.progress(0.1);
-            let mut session = Session::new();
+            let mut session = crate::doc::worker_session();
             let id = session
                 .open(name, None, bytes, password.as_deref())
                 .map_err(|e| format!("Couldn't read the document: {e}"))?;
@@ -405,9 +405,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                             .on_click(move |_, _, _| {
                                 let Some(ws) = WORKSPACE.with(|slot| *slot.borrow()) else { return };
                                 let Some(doc) = ws.doc() else { return };
-                                if declared.editable
-                                    && let Err(e) = remove(ws, doc)
-                                {
+                                if let Err(e) = remove(ws, doc) {
                                     ui.error.set(e);
                                 }
                             }),
@@ -434,14 +432,17 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                         .text_color(t.muted)
                         .child("Conformance level:"),
                 )
-                .child(select(
-                    "pdfa-level",
-                    ui.level,
-                    vec![
-                        (0usize, SharedString::from(Level::A2b.label())),
-                        (1usize, SharedString::from(Level::A3b.label())),
-                    ],
-                )),
+                .child(
+                    select(
+                        "pdfa-level",
+                        ui.level,
+                        vec![
+                            (0usize, SharedString::from(Level::A2b.label())),
+                            (1usize, SharedString::from(Level::A3b.label())),
+                        ],
+                    )
+                    .aria_label("Conformance level"),
+                ),
         );
     let matching = issues.as_ref().filter(|v| v.level == current_level);
     body = body.child(match matching {
@@ -467,11 +468,12 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
             let rows: Vec<AnyElement> = view
                 .issues
                 .iter()
-                .map(|issue| {
+                .enumerate()
+                .map(|(i, issue)| {
                     let page = issue.page.map(|p| format!(" · page {}", p + 1)).unwrap_or_default();
                     let fix = if issue.fixable { "" } else { " · not fixable here" };
                     div()
-                        .id(("pdfa-issue", issue.clause.len()))
+                        .id(("pdfa-issue", i))
                         .flex()
                         .flex_col()
                         .gap_0p5()
@@ -532,7 +534,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                             .on_click(move |_, _, _| {
                                 let Some(ws) = WORKSPACE.with(|slot| *slot.borrow()) else { return };
                                 let Some(doc) = ws.doc() else { return };
-                                if declared.readable {
+                                {
                                     match start_verify(ws, doc, level, false) {
                                         Ok(_) => ui.error.set(String::new()),
                                         Err(e) => ui.error.set(e),
@@ -546,7 +548,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                             .on_click(move |_, _, _| {
                                 let Some(ws) = WORKSPACE.with(|slot| *slot.borrow()) else { return };
                                 let Some(doc) = ws.doc() else { return };
-                                if editable {
+                                {
                                     match convert(ws, doc, level) {
                                         Ok(_) => ui.error.set(String::new()),
                                         Err(e) => ui.error.set(e),

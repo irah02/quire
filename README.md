@@ -28,10 +28,28 @@ A fast, native PDF reader and workbench for the desktop, built with
 * **Comments and markup.** Notes, highlights, underlines, strike-outs, shapes, lines, arrows,
   clouds, free text, callouts, ink and attachments, threaded replies and statuses. The eraser
   rubs out ink and removes the highlights it crosses.
+* **Read Aloud.** A natural voice reads to you and marks each word as you hear it; click a word to go on
+  from there. It runs on your own computer, after one download that Quire asks about first. English only.
+* **Edit pages.** Change the text and pictures that are already there, find and replace, and add text, pictures,
+  links, watermarks, backgrounds, headers, footers, page numbers and Bates numbers.
+* **Redact.** Mark text, areas or whole pages, or search for what to remove. Applying it takes the content out of the
+  file rather than covering it. Sanitize removes hidden information such as metadata, scripts and attachments.
+* **Sign and check signatures.** Sign or certify with a digital ID, and see whether the signatures in a document are
+  valid and what changed since.
+* **Measure.** Distances, perimeters and areas at the drawing's scale, snapping to its lines, with CSV export.
+* **Accessible PDFs.** Check a document for accessibility, tag it automatically and describe its pictures.
+* **Do it to many files.** Combine and split documents, and run a series of steps over a folder of them with the Action
+  Wizard.
 * **Scan & OCR, compare, standards, export.** Recognize text in scanned pages (searchable or
   editable), compare two versions of a document word by word and visually, check and convert to
   PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
-* **Forms.** Fill forms, detect blank fields in a flat document, and author fields by hand.
+* **Forms.** Fill forms with the mouse or the keyboard, detect blank fields in a flat document, and author
+  fields by hand. Press a signature field to sign it. Buttons work, and a switch in Preferences turns the scripts in documents off.
+* **Screen readers.** They read the document as well as the buttons: headings, lists, tables and picture
+  descriptions where the PDF has them, and paragraphs in reading order where it doesn't.
+* **Many languages.** Add text, comments and form answers in Arabic, Hindi, Chinese, Japanese, Korean, Thai and other
+  scripts. Quire writes Latin, Greek and Cyrillic by itself, and asks once before it downloads the font for another.
+* **Printing.** Choose a printer, both sides, black and white, and fit pages to its paper.
 * **Find.** Ctrl+F searches the whole document as you type. Text is extracted on a background
   thread, every match is highlighted and the current one is scrolled into view. Match case and
   whole words are options.
@@ -49,7 +67,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   them up. Each card's source leads back to where you read it. Keep as many boards as you like.
 * **Updates itself.** Quire looks for a new version once a day, says what's new, and installs it when
   you agree, after checking its signature. Help → Check for Updates Automatically turns that off;
-  it is the only thing Quire goes online for by itself.
+  it is the only thing Quire goes online for by itself. The voice (174 MB), the files for recognizing
+  text (12 MB) and further fonts are downloaded once, when you first need them and say yes.
 * **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
@@ -79,19 +98,40 @@ A fast, native PDF reader and workbench for the desktop, built with
   quire report.pdf --run find.search '{"query": "revenue"}'   # prints the matches as JSON
   ```
 
-Quire is young; more of the engine's capabilities are still to come.
+  `quire --mcp` offers the same commands to an AI agent as an MCP server.
+
+### What it can't do yet
+
+* A paragraph that is already on a page can be changed to Latin, Greek, Cyrillic, Chinese, Japanese, Korean, Hebrew
+  or Thai text, but not to Arabic, Hindi and the other scripts whose letters join. Those can be added as new text, and
+  written in forms and comments.
+* Read Aloud speaks English only. Recognizing text in other languages than English needs
+  [Tesseract](https://github.com/tesseract-ocr/tesseract).
+* Opening Word, Excel and PowerPoint files needs [LibreOffice](https://www.libreoffice.org).
+* Printing has been tested with a stand-in for a printer, not with many real ones. There is no print preview and no
+  booklet printing. On Linux it needs CUPS (`lp`).
+* Redaction refuses a few files with content it can't clean safely, and says so, instead of leaving something behind.
+* On pages turned by 90, 180 or 270 degrees, callouts and Replace Text are refused, with the reason: the engine draws
+  them sideways or upside down there. Fixes are proposed to the engine for
+  [callouts](https://github.com/storytold/pdfcraft/pull/5354) and [Replace Text](https://github.com/storytold/pdfcraft/pull/10777), and Quire will allow both once it has them.
+* An eraser stroke through the empty part of a drawing erases nothing but still adds an "Erase" step to Undo. We have
+  [sent the engine a fix](https://github.com/storytold/pdfcraft/pull/11920).
+* Quire is developed on Linux. On macOS and Windows, automated tests check every change; if something looks wrong
+  there, please [open an issue](https://github.com/irah02/quire/issues).
+
+[docs/FEATURES.md](docs/FEATURES.md) compares it with PdfCraft command by command.
 
 ## Performance
 
 Measured in December 2026 on one Linux computer, with the same 1276-page text PDF, window size and
 input for each app. Numbers will differ on yours; `bench/` has the script.
 
-| | Quire 0.5.2 | PdfCraft 0.23.2 | Okular 26.08.3 |
+| | Quire 0.6.0 | PdfCraft 0.23.2 | Okular 26.08.3 |
 |---|---|---|---|
-| Launch to a page with text on screen | 0.38 s | 0.30 s | 0.18 s |
-| Jump to the last page | 0.06 s | 0.09 s | 0.25 s (0.07–0.25) |
-| Memory after opening (PSS) | 171 MB | 265 MB | 113 MB |
-| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.5 s / page 19 | 0.7 s / page 15 |
+| Launch to a page with text on screen | 0.32 s | 0.31 s | 0.19 s |
+| Jump to the last page | 0.06 s | 0.09 s | 0.07 s (0.03–0.25) |
+| Memory after opening (PSS) | 180 MB | 273 MB | 123 MB |
+| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.7 s / page 21 | 0.7 s / page 15 |
 | Blank pages seen while scrolling | 0 | 0 | 0 |
 
 Okular is the lightest and the first on screen. It glides to a far page instead of jumping, so its
@@ -115,7 +155,7 @@ Prebuilt binaries are on the [releases page](https://github.com/irah02/quire/rel
 ## Build
 
 Quire needs Rust 1.100 or later and, on Linux, the usual GPUI dependencies (Wayland or X11,
-Vulkan, fontconfig, xkbcommon).
+Vulkan, fontconfig, xkbcommon) and ALSA for sound.
 
 ```sh
 git clone https://github.com/irah02/quire && cd quire
@@ -153,6 +193,17 @@ independent app with its own interface, and the PdfCraft project does not mainta
 
 The interface is set in [Instrument Sans](https://github.com/Instrument/instrument-sans), under the
 [SIL Open Font License](assets/fonts/OFL.txt).
+
+Read Aloud speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), and knows how words are
+said from [Misaki](https://github.com/hexgrad/misaki) (Apache-2.0) and
+[voice-g2p](https://github.com/rgbkrk/voicers) (MIT); see [`voice/`](voice/README.md).
+
+Text in other scripts is written with the [Noto](https://fonts.google.com/noto) fonts, under the SIL Open Font License.
+Each is downloaded when its script is first written. `vendor/pdfcraft-fonts` is the engine's font crate with a small
+change of ours for that.
+
+Recognize Text reads with [ocrs](https://github.com/robertknight/ocrs) by Robert Knight; its models (CC BY-SA 4.0) are
+downloaded when they are first needed.
 
 Quire is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT License](LICENSE-MIT), at your option.

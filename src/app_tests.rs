@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use pdfcraft_engine::Edit;
 use ripplet::gpui::{self, TestAppContext, VisualTestContext};
 use ripplet::prelude::*;
 use ripplet::testing::{click, mount_app, press, settle};
@@ -489,7 +490,7 @@ fn redacting_finds_text_in_hidden_layers(cx: &mut TestAppContext) {
 fn the_picture_of_a_file_goes_as_soon_as_it_is_saved(cx: &mut TestAppContext) {
     let mut q = start(cx, "cover-redacted");
     let doc = q.open("compare-old.pdf");
-    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    let path = crate::files::real_path(&doc.path.get_untracked().unwrap()).display().to_string();
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
     assert!(q.cx.update(|_, _| crate::covers::of(&path)).is_some());
@@ -508,7 +509,7 @@ fn nothing_is_copied_from_a_document_that_forbids_it(cx: &mut TestAppContext) {
     let doc = q.open("restricted.pdf");
     let refused = [
         q.cx.update(|_, _| crate::selection::copy(doc)),
-        q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None)),
+        q.cx.update(|_, _| crate::snapshot::copy_area(doc, 0, [10., 10., 90., 90.], None, None, 0)),
         q.cx.update(|_, _| crate::board::add_area(doc, 0, [10., 10., 90., 90.])),
         q.try_run("comment.export", json!({ "path": q.dir.join("out.xfdf") })),
         q.try_run("text.get", json!({ "all": true })),
@@ -770,6 +771,11 @@ fn a_signed_file_keeps_its_signature_when_a_comment_is_added(cx: &mut TestAppCon
     assert!(after.starts_with(&before) && after.len() > before.len(), "added after the signed part");
     let entry = open(&to).signatures.get_untracked()[0].clone();
     assert_ne!(entry.status_name(), "invalid", "{:?}", entry.details);
+    // Under another name too.
+    let copy = q.dir.join("copy.pdf");
+    q.run("file.save-as", json!({ "path": copy }));
+    let entry = open(&copy).signatures.get_untracked()[0].clone();
+    assert_ne!(entry.status_name(), "invalid", "{:?}", entry.details);
 }
 
 #[gpui::test]
@@ -810,6 +816,37 @@ fn a_cancelled_job_finishes_nothing_and_the_next_one_runs(cx: &mut TestAppContex
     assert_eq!(finished.get(), 1);
 }
 
+/// A file that is being written is written: "Cancelled" would be wrong.
+#[gpui::test]
+fn a_job_past_cancelling_ends_as_usual(cx: &mut TestAppContext) {
+    let q = start(cx, "job-commit");
+    let result = std::rc::Rc::new(RefCell::new(None));
+    for late in [true, false] {
+        let sink = result.clone();
+        // Cancelled from inside the work: just after, or just before it commits.
+        q.cx.update(|_, _| {
+            let work = move |ctx: &crate::jobs::JobCtx| {
+                if !late {
+                    crate::jobs::cancel();
+                }
+                ctx.commit()?;
+                if late {
+                    crate::jobs::cancel();
+                }
+                assert!(!ctx.cancelled());
+                Ok(crate::jobs::Outcome::toast("Written", json!(true)))
+            };
+            crate::jobs::run("Test", work, move |r| {
+                *sink.borrow_mut() = r.as_ref().ok().map(|o| o.value.clone());
+                r.map(|o| o.value)
+            })
+            .unwrap();
+        });
+        settle(q.cx);
+        assert_eq!(result.borrow_mut().take(), late.then(|| json!(true)));
+    }
+}
+
 #[gpui::test]
 fn a_job_that_fails_or_panics_says_so_and_frees_the_next(cx: &mut TestAppContext) {
     let q = start(cx, "job-fail");
@@ -831,7 +868,7 @@ fn a_job_that_fails_or_panics_says_so_and_frees_the_next(cx: &mut TestAppContext
         });
         settle(q.cx);
         let error = result.borrow_mut().take().expect("finished");
-        assert_eq!(error, if panics { "The task failed unexpectedly" } else { "No room" });
+        assert_eq!(error, if panics { "It stopped unexpectedly" } else { "No room" });
     }
 }
 
@@ -935,6 +972,52 @@ fn an_edited_paragraph_that_cannot_be_applied_stays_open(cx: &mut TestAppContext
     assert!(all_text(doc).contains("typed"));
 }
 
+/// What is typed and not applied yet is in the backup, and stays open.
+#[gpui::test]
+fn what_is_being_typed_is_backed_up(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-backup");
+    let doc = q.open("field-guide.pdf");
+    let backup = |q: &mut Quire| {
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(61));
+        // The files are written on another thread.
+        q.cx.executor().allow_parking();
+        settle(q.cx);
+        let folder = q.dir.join("data/recovery");
+        let files = std::fs::read_dir(folder).into_iter().flatten().map(|e| e.unwrap().path());
+        files.filter(|p| p.extension().is_some_and(|e| e == "pdf")).collect::<Vec<_>>()
+    };
+    assert!(backup(&mut q).is_empty(), "nothing to keep");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let rect: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, rect[0] + 40., (rect[1] + rect[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input(" first");
+    settle(q.cx);
+    let files = backup(&mut q);
+    assert_eq!(files.len(), 1);
+    assert!(all_text(open(&files[0])).contains("first"));
+    assert!(!doc.dirty.get_untracked() && crate::edit_text::has_open_edit(doc), "still being typed");
+    q.cx.simulate_input(" more");
+    settle(q.cx);
+    assert_eq!(backup(&mut q), files, "in the same file");
+    assert!(all_text(open(&files[0])).contains("more"));
+    // Given up: there is nothing to restore any more.
+    q.run("edit.edit-text.cancel", json!({}));
+    assert!(backup(&mut q).is_empty());
+}
+
+#[gpui::test]
+fn a_copy_saved_elsewhere_is_among_the_recent_files(cx: &mut TestAppContext) {
+    let mut q = start(cx, "recent-copy");
+    q.open("form.pdf");
+    let to = q.dir.join("copy.pdf");
+    q.run("file.save-as", json!({ "path": to }));
+    assert!(crate::home::is_recent(&crate::files::real_path(&to).display().to_string()));
+    assert_eq!(crate::home::recent_paths().len(), 2);
+}
+
 #[gpui::test]
 fn what_is_being_typed_is_signed_too(cx: &mut TestAppContext) {
     let mut q = start(cx, "sign-typing");
@@ -990,15 +1073,14 @@ fn text_that_cannot_be_placed_stays_open(cx: &mut TestAppContext) {
     assert_eq!(tool(), Tool::Hand);
     assert_eq!(doc.annotations.get_untracked().len(), before + 1);
 
-    // Letters PDF's standard fonts lack are kept, but show as ?: it says so.
+    // Letters PDF's standard fonts lack are kept, but show as ? until their font is there.
     q.choose("sign.fill.text", Args::new()).unwrap();
     q.cx.update(|_, _| crate::fillsign::page_clicked(doc, 0, &info, [80., 200.])).unwrap();
     settle(q.cx);
     ripplet::testing::type_text(q.cx, "Hi 你好");
     q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
     assert!(doc.annotations.get_untracked().iter().any(|a| a.contents.as_deref() == Some("Hi 你好")));
-    let said = untrack(ripplet::prelude::toast::current);
-    assert!(said.iter().any(|t| t.message.contains('你')), "it warns");
+    assert!(crate::font_files::is_open(), "it offers the font");
 }
 
 #[gpui::test]
@@ -1152,6 +1234,230 @@ fn every_command_on_a_commented_document(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_command_on_a_restricted_document(cx: &mut TestAppContext) {
     choose_everything(cx, Some("restricted.pdf"));
+}
+
+/// Commands, keys, clicks, drags, window sizes, and documents that open and close, in a
+/// random order, with a screen reader listening. Nothing may panic, and a dialog has to
+/// stay inside the window.
+fn at_random(cx: &mut TestAppContext, seed: u64, steps: usize) {
+    const SAMPLES: [&str; 8] = [
+        "field-guide.pdf",
+        "form.pdf",
+        "commented.pdf",
+        "mixed-sizes.pdf",
+        "layers.pdf",
+        "attachments.pdf",
+        "restricted.pdf",
+        "scan-sample.pdf",
+    ];
+    const KEYS: [&str; 30] = [
+        "escape",
+        "enter",
+        "tab",
+        "shift-tab",
+        "space",
+        "down",
+        "up",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pagedown",
+        "delete",
+        "backspace",
+        "ctrl-z",
+        "ctrl-shift-z",
+        "ctrl-a",
+        "ctrl-c",
+        "ctrl-v",
+        "ctrl-x",
+        "ctrl-f",
+        "ctrl-w",
+        "ctrl-tab",
+        "ctrl-shift-p",
+        "f3",
+        "n",
+        "1",
+        "a",
+        "alt-left",
+        "ctrl-0",
+    ];
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut roll = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % below
+    };
+    let _voice = crate::aloud::tests::StandIn::install();
+    let mut q = start(cx, &format!("random-{seed}"));
+    q.open(SAMPLES[roll(SAMPLES.len())]);
+    let ids: Vec<String> =
+        command::commands().iter().map(|c| c.id.to_string()).filter(|id| id != "file.quit").collect();
+    let left = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::default();
+    for step in 0..steps {
+        let size = q.cx.update(|window, _| window.viewport_size());
+        let mut spot = || {
+            gpui::point(size.width * (roll(1000) as f32 / 1000.), size.height * (roll(1000) as f32 / 1000.))
+        };
+        let (from, to) = (spot(), spot());
+        match roll(20) {
+            0..=8 => {
+                let id = &ids[roll(ids.len())];
+                println!("{seed}.{step} {id}");
+                let _ = q.choose(id, Args::new());
+            }
+            9..=12 => {
+                let key = KEYS[roll(KEYS.len())];
+                println!("{seed}.{step} key {key}");
+                press(q.cx, key);
+            }
+            13..=14 => {
+                let times = 1 + roll(3);
+                println!("{seed}.{step} click {from:?} {times}");
+                click_at(&mut q, from, times);
+            }
+            15 => {
+                println!("{seed}.{step} right click {from:?}");
+                q.cx.simulate_mouse_down(from, gpui::MouseButton::Right, none);
+                q.cx.simulate_mouse_up(from, gpui::MouseButton::Right, none);
+            }
+            16 => {
+                println!("{seed}.{step} drag {from:?} {to:?}");
+                q.cx.simulate_mouse_down(from, left, none);
+                q.cx.simulate_mouse_move(from + (to - from) * 0.5, left, none);
+                q.cx.simulate_mouse_move(to, left, none);
+                q.cx.simulate_mouse_up(to, left, none);
+            }
+            17 => {
+                let (w, h) = [(1400., 900.), (1000., 700.), (800., 560.), (480., 360.)][roll(4)];
+                println!("{seed}.{step} size {w} {h}");
+                q.cx.simulate_resize(ripplet::gpui::size(px(w), px(h)));
+            }
+            18 => {
+                let sample = SAMPLES[roll(SAMPLES.len())];
+                println!("{seed}.{step} open {sample}");
+                q.open(sample);
+            }
+            _ => {
+                println!("{seed}.{step} type");
+                ripplet::testing::type_text(q.cx, ["12", "Word", "0", "é漢", "-3.5"][roll(5)]);
+            }
+        }
+        settle(q.cx);
+        // Makes the window tell it everything, in which two of one name panic.
+        ripplet::testing::screen_reader(q.cx);
+        let size = q.cx.update(|window, _| window.viewport_size());
+        if let Some(card) = q.cx.debug_bounds("modal") {
+            assert!(
+                card.top() >= px(0.) && card.bottom() <= size.height && card.right() <= size.width + px(1.),
+                "{card:?} in {size:?}"
+            );
+        }
+    }
+    assert_eq!(ripplet::testing::warnings(), Vec::<String>::new());
+}
+
+/// `QUIRE_RANDOM=7,400` runs seed 7 for 400 steps.
+#[gpui::test]
+fn anything_in_any_order(cx: &mut TestAppContext) {
+    let asked = std::env::var("QUIRE_RANDOM").ok();
+    let (seed, steps) = asked.as_deref().and_then(|a| a.split_once(',')).unwrap_or(("1", "150"));
+    at_random(cx, seed.parse().unwrap(), steps.parse().unwrap());
+}
+
+/// Every dialog, with its document closed under it. Those that stay are about no document.
+/// One of four parts of the commands, to run beside each other.
+fn no_dialog_outlives_its_document(cx: &mut TestAppContext, part: usize) {
+    const STAY: [&str; 27] = [
+        "aloud.toggle",
+        "actions.distribution",
+        "actions.optimize_scans",
+        "actions.wizard",
+        "app.preferences",
+        "board.new",
+        "create.blank",
+        "doc.compare",
+        "edit.advanced_search",
+        "edit.replace",
+        "file.close",
+        "file.close-all",
+        "file.close-others",
+        "fonts.download",
+        "help.about",
+        "help.shortcuts",
+        "help.whats-new",
+        "ocr.correct",
+        "ocr.enhance",
+        "ocr.recognize",
+        "redact.properties",
+        "sign.fill.initials",
+        "sign.fill.initials.change",
+        "sign.fill.signature",
+        "sign.fill.signature.change",
+        "sign.trusted",
+        "view.all-tools",
+    ];
+    let mut q = start(cx, &format!("dialogs-outlive-{part}"));
+    q.open("form.pdf");
+    let ids: Vec<String> =
+        command::commands().iter().map(|c| c.id.to_string()).filter(|i| i != "file.quit").collect();
+    let (mut seen, mut doc, mut wrong) = (0, None::<Doc>, Vec::new());
+    for id in ids.into_iter().skip(part).step_by(4) {
+        // A new one only after the last was closed: opening takes the time.
+        if doc.is_none_or(|d| !d.is_open() || q.ws.active.get_untracked() != Some(d.id)) {
+            for old in q.ws.docs.get_untracked() {
+                q.ws.close(old.id);
+            }
+            q.open("form.pdf");
+            doc = Some(q.open("commented.pdf"));
+            // Something to revert and to save.
+            q.run("pages.rotate-right", json!({}));
+        }
+        let doc = doc.unwrap();
+        doc.selected.set([1].into());
+        println!("{id}");
+        let _ = q.choose(&id, Args::new());
+        if ripplet::testing::exists(q.cx, "modal") && q.ws.doc().is_some_and(|d| d.id == doc.id) {
+            seen += 1;
+            q.ws.close(doc.id);
+            q.cx.update(|window, _| window.refresh());
+            settle(q.cx);
+            let stays = ripplet::testing::exists(q.cx, "modal");
+            if stays && !STAY.contains(&id.as_str()) {
+                wrong.push(id.clone());
+            }
+            press(q.cx, "enter");
+        }
+        for _ in 0..3 {
+            if ripplet::testing::exists(q.cx, "modal") {
+                press(q.cx, "escape");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "stay open: {wrong:?}");
+    assert!(seen > 8, "only {seen} dialogs");
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_a(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 0);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_b(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 1);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_c(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 2);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_d(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 3);
 }
 
 // ---- Links ----------------------------------------------------------------
@@ -1703,6 +2009,34 @@ fn notes_are_written_on_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_note_left_empty_takes_nothing_else_with_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-empty-note");
+    q.run("view.board", json!({}));
+    q.run("board.note", json!({ "text": "First" }));
+    let empty = q.cx.debug_bounds("board-view").unwrap().origin + gpui::point(px(90.), px(300.));
+    click_at(&mut q, empty, 2);
+    assert_eq!(card_texts(&mut q).len(), 2, "a note is being written");
+    // Something else changes while it is being written.
+    q.run("board.edit", json!({ "id": 1, "text": "Changed" }));
+    click_at(&mut q, empty + gpui::point(px(100.), px(-250.)), 1);
+    assert_eq!(card_texts(&mut q), ["Changed"]);
+}
+
+#[gpui::test]
+fn the_boards_keys_rest_in_read_mode(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-read-mode");
+    q.open("field-guide.pdf");
+    q.run("board.note", json!({ "text": "Stays" }));
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 1);
+    q.run("view.read-mode", json!({}));
+    settle(q.cx);
+    press(q.cx, "delete");
+    q.run("view.read-mode", json!({}));
+    assert_eq!(card_texts(&mut q), ["Stays"]);
+}
+
+#[gpui::test]
 fn an_area_of_a_page_goes_on_the_board(cx: &mut TestAppContext) {
     let mut q = start(cx, "board-area");
     let doc = q.open("field-guide.pdf");
@@ -1899,13 +2233,43 @@ fn a_change_to_a_document_is_seen_whole(cx: &mut TestAppContext) {
     assert_eq!(*seen.borrow(), [(count - 1, count), (0, 1)]);
 }
 
+/// Quire 0.5 wrote paths on Windows as `\\?\C:\…`: where each file was read,
+/// the recent files and their pictures are still there after the update.
+#[gpui::test]
+fn what_an_older_quire_remembered_is_kept(cx: &mut TestAppContext) {
+    let dir = {
+        let mut q = start(cx, "old-paths");
+        let doc = q.open("field-guide.pdf");
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        settle(q.cx);
+        q.cx.update(|_, _| crate::viewer::show_page(doc, 3));
+        settle(q.cx);
+        crate::reading::note_all(q.ws);
+        crate::home::age_paths();
+        crate::reading::age_paths();
+        let dir = q.dir.clone();
+        // Its folder goes with it.
+        std::mem::forget(q);
+        dir
+    };
+    let q = start_in(cx, dir.clone());
+    settle(q.cx);
+    let path = crate::files::real_path(&dir.join("field-guide.pdf"));
+    let name = path.display().to_string();
+    assert!(crate::home::is_recent(&name));
+    assert!(q.cx.update(|_, _| crate::covers::of(&name)).is_some(), "its picture");
+    let doc = q.ws.open_path(&path).unwrap();
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 3, "where it was read");
+}
+
 // ---- The window's look ----------------------------------------------------
 
 #[gpui::test]
 fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestAppContext) {
     let mut q = start(cx, "covers");
     let doc = q.open("field-guide.pdf");
-    let path = doc.path.get_untracked().unwrap().canonicalize().unwrap().display().to_string();
+    let path = crate::files::real_path(&doc.path.get_untracked().unwrap()).display().to_string();
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
     let cover = q.cx.update(|_, _| crate::covers::of(&path)).expect("a picture of the first page");
@@ -1931,7 +2295,7 @@ fn recent_files_show_their_first_page_unless_they_took_a_password(cx: &mut TestA
     q.run("file.open", json!({ "path": locked, "password": "open sesame" }));
     q.cx.executor().advance_clock(std::time::Duration::from_secs(2));
     settle(q.cx);
-    let locked = locked.canonicalize().unwrap().display().to_string();
+    let locked = crate::files::real_path(&locked).display().to_string();
     assert!(q.cx.update(|_, _| crate::home::is_recent(&locked)));
     assert!(q.cx.update(|_, _| crate::covers::of(&locked)).is_none());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3);
@@ -2157,15 +2521,71 @@ fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
     for (id, button) in [
         ("doc.compare", "compare-picker-go"),
         ("ocr.recognize", "ocr-recognize-go"),
-        ("app.preferences", "prefs-accent-more"),
+        ("edit.header_footer", "hf-apply"),
+        ("edit.watermark", "wm-apply"),
+        ("edit.background", "bg-apply"),
+        ("edit.bates", "bates-apply"),
+        ("optimize.advanced", "opt-run"),
+        ("help.shortcuts", "shortcuts-close"),
     ] {
         q.choose(id, Args::new()).unwrap();
-        let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
-        let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
-        assert!(button.right() + px(12.) <= card.right(), "{id}: {button:?} in {card:?}");
+        for (w, h) in [(1120., 720.), (800., 600.), (720., 480.)] {
+            q.cx.simulate_resize(ripplet::gpui::size(px(w), px(h)));
+            settle(q.cx);
+            let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
+            let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
+            assert!(
+                button.right() + px(12.) <= card.right() && button.bottom() + px(12.) <= card.bottom(),
+                "{id} at {w}×{h}: {button:?} in {card:?}"
+            );
+        }
         press(q.cx, "escape");
         assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
     }
+}
+
+#[gpui::test]
+fn the_reading_bar_fits_a_small_window(cx: &mut TestAppContext) {
+    let _voice = crate::aloud::tests::StandIn::install();
+    let mut q = start(cx, "aloud-small");
+    q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    let sizes = [(1120., 720.), (800., 600.), (560., 480.)];
+    let problems = ripplet::testing::check_layout(q.cx, &sizes, &["aloud-bar", "aloud-play", "aloud-stop"]);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Every command that opens a dialog, also ones added later.
+#[gpui::test]
+fn every_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs-fit");
+    q.open("field-guide.pdf");
+    let ids: Vec<String> = ripplet::command::commands()
+        .into_iter()
+        .filter(|c| c.label.ends_with('…') && c.enabled)
+        .map(|c| c.id.to_string())
+        .collect();
+    let (mut seen, mut problems) = (0, Vec::new());
+    for id in &ids {
+        // A picker of the system, or a reason why not, is no dialog of Quire.
+        let _ = q.choose(id, Args::new());
+        settle(q.cx);
+        if ripplet::testing::exists(q.cx, "modal") {
+            seen += 1;
+            let sizes = [(1120., 720.), (800., 600.), (480., 360.)];
+            let found = ripplet::testing::check_layout(q.cx, &sizes, &[]);
+            problems.extend(found.iter().map(|p| format!("{id} {p}")));
+        }
+        for _ in 0..3 {
+            if ripplet::testing::exists(q.cx, "modal") {
+                press(q.cx, "escape");
+            }
+        }
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id} closes with Escape");
+    }
+    assert!(seen > 25, "only {seen} of {} opened a dialog", ids.len());
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(ripplet::testing::warnings(), Vec::<String>::new());
 }
 
 // ---- Dialogs and pickers that outlive their document ------------------------
@@ -2180,12 +2600,15 @@ fn dialogs_close_with_their_document(cx: &mut TestAppContext) {
         "optimize.advanced",
         "pages.move-to",
         "page.number",
+        "edit.image",
     ];
     for id in opens {
         q.open("field-guide.pdf");
         q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(ripplet::testing::exists(q.cx, "modal"), "{id} opens a dialog");
         q.run("file.close", json!({}));
         assert!(q.ws.doc().is_none(), "{id}");
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id} closes with it");
         // Drawn again, and answered: neither may touch what is gone.
         q.cx.update(|window, _| window.refresh());
         press(q.cx, "enter");
@@ -2234,4 +2657,1545 @@ fn results_made_from_an_older_version_are_refused(cx: &mut TestAppContext) {
     assert_eq!(kept(), 1);
     q.run("file.revert", json!({}));
     assert_eq!(kept(), 0, "nothing of what was discarded is kept");
+}
+
+// ---- Read Aloud -----------------------------------------------------------
+
+#[gpui::test]
+fn reading_aloud_marks_each_word_and_goes_through_the_document(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud");
+    let doc = q.open("field-guide.pdf");
+    assert_eq!(q.run("aloud.toggle", json!({}))["playing"], true);
+    assert!(voice.playing() && q.cx.debug_bounds("aloud-bar").is_some());
+    voice.hears(0, 0);
+    voice.hears(0, 1);
+    let (page, sentence, word) = marked(doc).unwrap();
+    println!("{:?}", voice.said());
+    assert_eq!(page, 0);
+    assert_eq!(voice.said()[0].split(' ').nth(1), Some(word.as_str()));
+    assert!(sentence.contains(&word));
+
+    // It is given more before it runs out, across pages, to the very end.
+    let mut heard = 0;
+    while crate::aloud::is_open(doc) {
+        heard += 1;
+        let given = voice.said().len();
+        voice.hears(given - 1, 0);
+        if voice.said().len() == given {
+            // The last ones, or pages without text.
+            voice.finishes();
+        }
+        assert!(heard < 5_000, "it ends");
+    }
+    let last = doc.pages.get_untracked().len() - 1;
+    let end = crate::text::ensure_pages_sync(doc, &[last]).unwrap()[0].plain_text();
+    let end = end.split_whitespace().last().unwrap().to_string();
+    assert!(voice.said().last().unwrap().ends_with(&end), "{:?} {end}", voice.said().last());
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("aloud-bar").is_none() && marked(doc).is_none());
+}
+
+#[gpui::test]
+fn reading_aloud_goes_on_from_the_word_that_is_clicked(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-click");
+    let doc = q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    voice.hears(1, 0);
+    let text = crate::text::ensure_pages_sync(doc, &[0]).unwrap().remove(0);
+    let middle = (text.glyphs.len() / 2..).find(|&i| !text.glyphs[i].text.trim().is_empty()).unwrap();
+    let (first, last) = text.word_at(middle).unwrap();
+    let word = text.text_of(first..last + 1);
+    let r = text.glyphs[middle].rect;
+    let at = on_page(&mut q, doc, 0, (r[0] + r[2]) / 2., (r[1] + r[3]) / 2.);
+    click_at(&mut q, at, 1);
+    voice.hears(0, 0);
+    let (_, _, marked_word) = marked(doc).unwrap();
+    assert!(marked_word.contains(word.trim()), "{marked_word} {word}");
+
+    // Another voice or speed starts over at that word, not at the beginning.
+    q.run("aloud.settings", json!({ "voice": "bf_emma", "speed": 1.5 }));
+    assert_eq!(voice.settings(), "bf_emma 1.5");
+    voice.hears(0, 0);
+    assert_eq!(marked(doc).unwrap().2, marked_word);
+    assert!(q.try_run("aloud.settings", json!({ "voice": "nobody" })).is_err());
+
+    let before = marked(doc).unwrap().1;
+    q.run("aloud.next", json!({}));
+    voice.hears(0, 0);
+    let next = marked(doc).unwrap().1;
+    q.run("aloud.previous", json!({}));
+    voice.hears(0, 0);
+    assert_ne!(before, next);
+    assert_ne!(marked(doc).unwrap().1, next);
+}
+
+#[gpui::test]
+fn reading_aloud_pauses_out_of_sight_and_stops_with_its_document(cx: &mut TestAppContext) {
+    use crate::aloud::tests::StandIn;
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-tabs");
+    let doc = q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    q.run("aloud.toggle", json!({}));
+    assert!(!voice.playing() && crate::aloud::is_open(doc), "paused");
+    q.run("aloud.toggle", json!({}));
+    let other = q.open("form.pdf");
+    assert!(!voice.playing() && crate::aloud::is_open(doc) && !crate::aloud::is_open(other));
+    q.run("aloud.toggle", json!({}));
+    assert!(voice.playing() && crate::aloud::is_open(other), "one document at a time");
+    voice.fails("No sound");
+    settle(q.cx);
+    assert!(!crate::aloud::is_open(other));
+}
+
+#[gpui::test]
+fn the_window_can_be_closed_in_mid_sentence(cx: &mut TestAppContext) {
+    use crate::aloud::tests::StandIn;
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-window");
+    q.open("field-guide.pdf");
+    q.choose("aloud.toggle", Args::new()).unwrap();
+    voice.hears(0, 0);
+    assert!(voice.playing());
+    q.cx.update(|window, _| window.remove_window());
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    q.cx.executor().run_until_parked();
+}
+
+#[gpui::test]
+fn the_voice_is_only_fetched_when_told_to(cx: &mut TestAppContext) {
+    let mut q = start(cx, "aloud-offer");
+    let doc = q.open("field-guide.pdf");
+    assert!(q.try_run("aloud.toggle", json!({})).unwrap_err().contains("aloud.download"));
+    q.choose("aloud.toggle", Args::new()).unwrap();
+    assert!(q.cx.debug_bounds("aloud-offer-yes").is_some());
+    click(q.cx, "aloud-offer-no");
+    assert!(!crate::aloud::is_open(doc));
+    assert!(!q.dir.join("data/voice").exists());
+}
+
+// ---- Closing the window ---------------------------------------------------
+
+/// Everything written in the app's folder.
+fn written(dir: &Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out += &written(&path);
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out += &std::fs::read_to_string(&path).unwrap_or_default();
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn closing_the_window_keeps_the_note_and_the_place(cx: &mut TestAppContext) {
+    // As the window manager does, which asks nobody.
+    note_and_place_are_kept(cx, "close-window", |q| {
+        q.cx.update(|window, _| window.remove_window());
+        q.cx.executor().run_until_parked();
+    });
+}
+
+#[gpui::test]
+fn quitting_keeps_the_note_and_the_place(cx: &mut TestAppContext) {
+    note_and_place_are_kept(cx, "close-quit", |_| {});
+}
+
+fn note_and_place_are_kept(cx: &mut TestAppContext, tag: &str, close: impl FnOnce(&mut Quire)) {
+    let mut q = start(cx, tag);
+    q.open("field-guide.pdf");
+    q.run("go.page", json!({ "page": 4 }));
+    q.run("view.board", json!({}));
+    click(q.cx, "board-note");
+    q.cx.simulate_input("Half a thought");
+    assert!(!written(&q.dir).contains("Half a thought"), "not kept yet");
+    close(&mut q);
+    q.cx.cx.update(|cx| cx.shutdown());
+    let written = written(&q.dir);
+    assert!(written.contains("Half a thought"), "{written}");
+    assert!(written.contains("\"page\": 3"), "{written}");
+}
+
+// ---- Screen readers -------------------------------------------------------
+
+/// What a screen reader is told once the pages in view have been read.
+fn heard(q: &mut Quire) -> Vec<ripplet::testing::Spoken> {
+    for _ in 0..500 {
+        let all = ripplet::testing::screen_reader(q.cx);
+        if !all.iter().any(|s| s.value == "Reading the page…") {
+            return all;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the page was never read");
+}
+
+#[gpui::test]
+fn a_screen_reader_is_told_what_is_on_the_page(cx: &mut TestAppContext) {
+    let mut q = start(cx, "screen-reader");
+    q.open("field-guide.pdf");
+    q.run("go.page", json!({ "page": 2 }));
+    let all = heard(&mut q);
+    let is = |role: &str, name: &str| all.iter().any(|s| s.role == role && s.name == name);
+    assert!(is("Tab", "field-guide.pdf") && is("Document", "field-guide.pdf"));
+    assert!(is("Heading", "1. What a ripple is") && is("Status", "Page 2 of 6"));
+    let text = |start: &str| all.iter().any(|s| s.value.starts_with(start));
+    assert!(text("Page 2 of 6") && text("Drop a pebble into still water"));
+    let unnamed: Vec<_> = all.iter().filter(|s| s.clickable && s.name.is_empty()).collect();
+    assert!(unnamed.is_empty(), "{unnamed:#?}");
+    // A scan says what to do about it.
+    q.open("scan-sample.pdf");
+    assert!(heard(&mut q).iter().any(|s| s.value.contains("Recognize Text")));
+}
+
+#[gpui::test]
+fn many_pages_in_view_are_each_read_once(cx: &mut TestAppContext) {
+    let mut q = start(cx, "screen-reader-many");
+    let doc = q.open("field-guide.pdf");
+    for _ in 0..3 {
+        q.run("pages.select-all", json!({}));
+        q.run("pages.duplicate", json!({}));
+    }
+    q.run("view.two-up-continuous", json!({}));
+    q.run("view.zoom", json!({ "percent": 10 }));
+    q.cx.simulate_resize(ripplet::gpui::size(px(1400.), px(1500.)));
+    settle(q.cx);
+    let layout = crate::viewer::layout(doc).unwrap();
+    let shown = crate::viewer::pages_in_view(&layout, doc.scroll.get_untracked()).len();
+    assert!(shown > 24, "{shown} of {} in view", doc.pages.with_untracked(|p| p.len()));
+    heard(&mut q);
+}
+
+#[gpui::test]
+fn pages_are_not_read_without_a_screen_reader(cx: &mut TestAppContext) {
+    let mut q = start(cx, "no-screen-reader");
+    q.open("field-guide.pdf");
+    settle(q.cx);
+    assert_eq!(crate::reader::kept(), 0);
+}
+
+// ---- Recognizing text -----------------------------------------------------
+
+/// Reads the sample scan with Quire's own engine, as on a computer without
+/// Tesseract. Needs its files: `QUIRE_OCR=folder`, which CI sets.
+#[gpui::test]
+fn a_scan_is_read_without_any_other_program(cx: &mut TestAppContext) {
+    use crate::ocr_files::tests::TESSERACT;
+    TESSERACT.set(Some(false));
+    let mut q = start(cx, "ocr-fresh");
+    q.open("scan-sample.pdf");
+    q.choose("ocr.recognize", Args::new()).unwrap();
+    settle(q.cx);
+    click(q.cx, "ocr-recognize-go");
+    // It asks first, and nothing is fetched if the answer is no.
+    assert!(ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+    click(q.cx, "ocr-offer-no");
+    assert!(!ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+    if std::env::var_os("QUIRE_OCR").is_none() {
+        eprintln!("QUIRE_OCR isn't set: the scan is not read");
+        return;
+    }
+    q.choose("ocr.recognize", Args::new().with("page", 1)).unwrap();
+    settle(q.cx);
+    click(q.cx, "ocr-offer-yes");
+    let mut text = String::new();
+    for _ in 0..3000 {
+        settle(q.cx);
+        text = q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap_or_default().to_string();
+        if !text.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(text.contains("The quick brown fox jumps over the lazy dog"), "{text}");
+}
+
+#[gpui::test]
+fn changing_one_thing_about_a_link_keeps_the_rest(cx: &mut TestAppContext) {
+    let mut q = start(cx, "link-style");
+    let doc = q.open("field-guide.pdf");
+    let place = json!({ "page": 1, "rect": [100, 60, 200, 80], "url": "https://example.org/", "visible": true, "width": 3 });
+    q.run("edit.link", place);
+    let link = |q: &mut Quire| {
+        let all = q.run("edit.link", json!({ "action": "list" }));
+        all["links"].as_array().unwrap().iter().find(|l| l["url"] == "https://example.org/").unwrap().clone()
+    };
+    let index = link(&mut q)["index"].clone();
+    q.run("edit.link", json!({ "action": "edit", "page": 1, "index": index, "color": "#ff0000" }));
+    let after = link(&mut q);
+    assert_eq!((&after["width"], &after["visible"]), (&json!(3.0), &json!(true)), "{after}");
+    assert_eq!(doc.page_count(), 6);
+}
+
+/// Messages say what happened, also when it was nothing.
+#[gpui::test]
+fn no_message_is_empty_or_claims_too_much(cx: &mut TestAppContext) {
+    let mut q = start(cx, "messages");
+    let said = |q: &mut Quire, id: &str, args: Value| {
+        for t in ripplet::toast::current() {
+            ripplet::toast::dismiss(t.id);
+        }
+        q.run(id, args);
+        ripplet::toast::current().iter().map(|t| t.message.to_string()).collect::<Vec<_>>()
+    };
+    q.open("field-guide.pdf");
+    let links = said(&mut q, "edit.links_from_urls", json!({}));
+    assert!(links.len() == 1 && links[0].starts_with("No unlinked"), "{links:?}");
+    let dir = q.dir.join("pictures");
+    let none = said(&mut q, "export.all_images", json!({ "dir": dir }));
+    assert_eq!(none, ["There are no pictures to export on these pages"]);
+    let replaced = said(&mut q, "edit.replace", json!({ "find": "the", "replace": "日本", "all": true }));
+    assert!(replaced[0].contains("skipped: the "), "it says why: {replaced:?}");
+}
+
+// ---- Found by the audit before 0.6 ----------------------------------------
+
+#[gpui::test]
+fn dialogs_about_a_document_close_with_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs-close");
+    for id in ["file.print", "document.sanitize", "redact.pages", "redact.search"] {
+        q.open("field-guide.pdf");
+        q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(ripplet::testing::exists(q.cx, "modal"), "{id}");
+        q.run("file.close", json!({}));
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id}");
+    }
+    q.open("field-guide.pdf");
+    q.run("redact.pages", json!({ "pages": [2] }));
+    q.choose("redact.apply", Args::new()).unwrap();
+    assert!(ripplet::testing::exists(q.cx, "modal"));
+    q.ws.docs.get_untracked()[0].dirty.set(false);
+    q.run("file.close", json!({}));
+    assert!(!ripplet::testing::exists(q.cx, "modal"));
+}
+
+#[gpui::test]
+fn redacting_a_page_also_removes_what_its_crop_hides(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact-crop");
+    let doc = q.open("compare-old.pdf");
+    let text =
+        |q: &mut Quire| q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap().trim().to_string();
+    assert!(text(&mut q).contains("Project"));
+    // Nothing of the text is left in view.
+    q.run("page.crop", json!({ "pages": [1], "margins": [0, 0, 0, 780] }));
+    q.run("redact.pages", json!({ "pages": [1] }));
+    q.run("redact.apply", json!({}));
+    q.run("page.crop", json!({ "pages": [1], "remove": true }));
+    assert_eq!(text(&mut q), "", "gone from the file");
+    assert_eq!(doc.page_count(), 1);
+}
+
+#[gpui::test]
+fn exporting_text_from_the_dialog_never_replaces_a_file(cx: &mut TestAppContext) {
+    let mut q = start(cx, "export-text-twice");
+    q.open("field-guide.pdf");
+    let mine = q.dir.join("field-guide.txt");
+    std::fs::write(&mine, "mine").unwrap();
+    q.choose("export.text", Args::new()).unwrap();
+    click(q.cx, "export-text-ok");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(
+        std::fs::read_dir(&q.dir)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "txt"))
+            .count(),
+        2
+    );
+}
+
+/// Without the files to read with, the wizard asks for them; it doesn't fail
+/// on every scan.
+#[gpui::test]
+fn the_wizard_asks_for_text_recognition_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "wizard-ocr");
+    let scans = q.dir.join("scans");
+    std::fs::create_dir_all(&scans).unwrap();
+    std::fs::copy(q.copy("scan-sample.pdf"), scans.join("scan.pdf")).unwrap();
+    let args = Args::new().with("input", &scans).with("output", q.dir.join("out"));
+    q.choose("actions.optimize_scans", args).unwrap();
+    assert!(ripplet::testing::exists(q.cx, "ocr-offer-yes"));
+}
+
+/// Presses a field of the form as a click on the page does.
+fn press_field(q: &mut Quire, doc: Doc, name: &str) -> Result<(), String> {
+    let at = doc.forms.with_untracked(|f| f.iter().position(|f| f.name == name)).unwrap();
+    let done = q.cx.update(|window, cx| crate::forms::press_widget(doc, at, 0, window, cx));
+    settle(q.cx);
+    done
+}
+
+fn field(doc: Doc, name: &str) -> crate::forms::FormFieldInfo {
+    doc.forms.with_untracked(|f| f.iter().find(|f| f.name == name).unwrap().clone())
+}
+
+#[gpui::test]
+fn a_multi_line_field_takes_several_lines(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-lines");
+    let doc = q.open("field-guide.pdf");
+    let add = Edit::AddField {
+        page: 0,
+        rect: [72., 500., 300., 600.],
+        kind: pdfcraft_engine::NewField::Text { multiline: true },
+        name: Some("address".into()),
+    };
+    doc.apply(add).unwrap();
+    press_field(&mut q, doc, "address").unwrap();
+    q.cx.simulate_input("1 High Street");
+    press(q.cx, "enter");
+    q.cx.simulate_input("Springfield");
+    crate::forms::page_clicked(doc);
+    assert_eq!(field(doc, "address").value, ["1 High Street\nSpringfield"]);
+}
+
+#[gpui::test]
+fn what_a_form_field_refuses_stays_to_be_put_right(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-refused");
+    let doc = q.open("field-guide.pdf");
+    let add = |name: &str, x: f64| Edit::AddField {
+        page: 0,
+        rect: [x, 500., x + 100., 520.],
+        kind: pdfcraft_engine::NewField::Text { multiline: false },
+        name: Some(name.into()),
+    };
+    doc.apply(add("code", 72.)).unwrap();
+    doc.apply(add("secret", 200.)).unwrap();
+    q.run("form.field.properties", json!({ "name": "code", "max_length": 4 }));
+    press_field(&mut q, doc, "code").unwrap();
+    q.cx.simulate_input("too long");
+    crate::forms::page_clicked(doc);
+    assert!(crate::forms::has_open_edit(doc), "still being typed");
+    crate::forms::blur(doc);
+    // A password is dots in the list of fields too.
+    q.run("form.field.properties", json!({ "name": "secret", "flags": { "password": true } }));
+    q.run("form.set", json!({ "name": "secret", "value": "hunter2" }));
+    assert_eq!(field(doc, "secret").display_value, "•••••••");
+}
+
+#[gpui::test]
+fn buttons_in_a_form_do_what_they_say(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-buttons");
+    let doc = q.open("field-guide.pdf");
+    let kinds = [
+        ("name", pdfcraft_engine::NewField::Text { multiline: false }),
+        ("clear", pdfcraft_engine::NewField::Button { caption: "Clear".into() }),
+        ("greet", pdfcraft_engine::NewField::Button { caption: "Greet".into() }),
+        ("broken", pdfcraft_engine::NewField::Button { caption: "Broken".into() }),
+    ];
+    for (i, (name, kind)) in kinds.into_iter().enumerate() {
+        let x = 72. + 100. * i as f64;
+        let rect = [x, 500., x + 90., 520.];
+        doc.apply(Edit::AddField { page: 0, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    for (name, script) in [
+        ("clear", "this.resetForm();"),
+        ("greet", "this.getField('name').value = 'Hello ' + (1 + 1);"),
+        ("broken", "nothing.here();"),
+    ] {
+        let script = Some(script.to_string());
+        doc.apply(Edit::SetFieldScript { name: name.into(), event: "mouse_up".into(), script }).unwrap();
+    }
+    press_field(&mut q, doc, "greet").unwrap();
+    assert_eq!(field(doc, "name").value, ["Hello 2"]);
+    press_field(&mut q, doc, "clear").unwrap();
+    assert!(field(doc, "name").value.concat().is_empty());
+    let failed = press_field(&mut q, doc, "broken").unwrap_err();
+    assert!(failed.contains("script failed"), "{failed}");
+}
+
+#[gpui::test]
+fn delete_leaves_the_page_being_read_alone(cx: &mut TestAppContext) {
+    let mut q = start(cx, "delete-key");
+    let doc = q.open("field-guide.pdf");
+    let pages = doc.page_count();
+    press(q.cx, "delete");
+    assert_eq!(doc.page_count(), pages, "nothing was selected");
+    doc.selected.set([1].into());
+    press(q.cx, "delete");
+    assert_eq!(doc.page_count(), pages - 1);
+}
+
+#[gpui::test]
+fn page_dialogs_take_the_pages_they_show(cx: &mut TestAppContext) {
+    let mut q = start(cx, "rotate-pages");
+    let doc = q.open("field-guide.pdf");
+    doc.selected.set([1, 2].into());
+    q.choose("page.rotate_dialog", Args::new()).unwrap();
+    click(q.cx, "rotate-ok");
+    let turned: Vec<usize> =
+        doc.pages.with_untracked(|p| (0..p.len()).filter(|&i| p[i].rotation != 0).collect());
+    assert_eq!(turned, [1, 2]);
+}
+
+#[gpui::test]
+fn reverting_says_what_it_did(cx: &mut TestAppContext) {
+    let mut q = start(cx, "revert-honest");
+    let doc = q.open("field-guide.pdf");
+    q.run("page.rotate_dialog", json!({ "pages": [1], "degrees": 90 }));
+    q.run("file.save", json!({}));
+    assert_eq!(q.run("file.revert", json!({}))["reverted"], false);
+    assert!(doc.undo.with_untracked(Option::is_some), "nothing was lost");
+    // Brought back after a crash: there is no saved version to go back to.
+    let path = doc.path.get_untracked().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let back = Doc::open_recovered("back.pdf".into(), bytes, path.to_str(), None).ok().unwrap();
+    assert!(back.revert().unwrap_err().contains("close it without saving"));
+    back.close();
+}
+
+#[gpui::test]
+fn a_file_opened_from_here_has_its_whole_path(_: &mut TestAppContext) {
+    let doc = Doc::open_with_password(Path::new("samples/form.pdf"), None).ok().unwrap();
+    assert!(doc.path.get_untracked().unwrap().is_absolute());
+    doc.close();
+}
+
+#[gpui::test]
+fn a_document_can_be_signed_once_its_restrictions_are_lifted(cx: &mut TestAppContext) {
+    let mut q = start(cx, "sign-unlocked");
+    let doc = q.open("field-guide.pdf");
+    let locked = q.dir.join("locked.pdf");
+    q.run("document.protect", json!({ "permissions_password": "owner", "changes": "none" }));
+    assert!(!doc.security.get_untracked().restricted, "it doesn't restrict who protected it");
+    q.run("file.save-as", json!({ "path": locked }));
+    q.run("file.close", json!({}));
+    q.run("file.open", json!({ "path": locked }));
+    let to = q.dir.join("signed.pdf");
+    assert!(q.try_run("sign.digital", signing("quire-test", &to)).is_err(), "restricted");
+    q.run("document.unlock", json!({ "password": "owner" }));
+    assert_eq!(q.run("sign.digital", signing("quire-test", &to))["signed"], true);
+}
+
+#[gpui::test]
+fn attachments_with_one_name_are_told_apart(cx: &mut TestAppContext) {
+    let mut q = start(cx, "attachments-twins");
+    q.open("field-guide.pdf");
+    for text in ["first", "second"] {
+        let folder = q.dir.join(text);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), text).unwrap();
+        q.run("edit.attach", json!({ "path": folder.join("notes.txt") }));
+    }
+    let mut saved = Vec::new();
+    for at in [1, 2] {
+        let to = q.dir.join(format!("{at}.txt"));
+        q.run("attachments.save", json!({ "index": at, "path": to }));
+        saved.push(std::fs::read_to_string(&to).unwrap());
+    }
+    saved.sort();
+    assert_eq!(saved, ["first", "second"]);
+}
+
+#[gpui::test]
+fn a_documents_scripts_speak_and_can_be_turned_off(cx: &mut TestAppContext) {
+    let mut q = start(cx, "scripts");
+    let doc = q.open("field-guide.pdf");
+    for (name, x) in [("age", 72.), ("go", 200.)] {
+        let kind = match name {
+            "go" => pdfcraft_engine::NewField::Button { caption: "Go".into() },
+            _ => pdfcraft_engine::NewField::Text { multiline: false },
+        };
+        let rect = [x, 500., x + 90., 520.];
+        doc.apply(Edit::AddField { page: 0, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    let script = |name: &str, event: &str, script: &str| Edit::SetFieldScript {
+        name: name.into(),
+        event: event.into(),
+        script: Some(script.into()),
+    };
+    doc.apply(script("age", "validate", "console.println('checked ' + event.value);")).unwrap();
+    doc.apply(script("go", "mouse_up", "this.getField('age').value = '7';")).unwrap();
+    q.run("form.set", json!({ "name": "age", "value": "42" }));
+    let lines = q.run("tools.js_console", json!({}))["log_lines"].clone();
+    assert_eq!(lines, 1, "what the script printed");
+
+    crate::view::state().scripts.set(false);
+    settle(q.cx);
+    let off = press_field(&mut q, doc, "go").unwrap_err();
+    assert!(off.contains("scripts are off"), "{off}");
+    assert_eq!(field(doc, "age").value, ["42"]);
+    crate::view::state().scripts.set(true);
+    settle(q.cx);
+}
+
+#[gpui::test]
+fn tab_starts_on_the_page_being_read(cx: &mut TestAppContext) {
+    let mut q = start(cx, "form-tab");
+    let doc = q.open("field-guide.pdf");
+    for (name, page) in [("one", 0), ("three", 2)] {
+        let kind = pdfcraft_engine::NewField::Text { multiline: false };
+        let rect = [72., 500., 200., 520.];
+        doc.apply(Edit::AddField { page, rect, kind, name: Some(name.into()) }).unwrap();
+    }
+    doc.current.set(2);
+    q.cx.update(|window, cx| crate::forms::tab_move(doc, true, window, cx));
+    settle(q.cx);
+    q.cx.simulate_input("here");
+    crate::forms::page_clicked(doc);
+    assert_eq!(field(doc, "three").value, ["here"]);
+}
+
+/// Turning the page or hiding a layer while a paragraph is open keeps what
+/// was typed.
+#[gpui::test]
+fn a_paragraph_being_edited_survives_changes_to_the_page(cx: &mut TestAppContext) {
+    let mut q = start(cx, "edit-kept");
+    let doc = q.open("compare-old.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let view: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, view[0] + 40., (view[1] + view[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input("KEPT");
+    q.run("pages.rotate-right", json!({}));
+    settle(q.cx);
+    assert!(crate::edit_text::has_open_edit(doc), "still open with what was typed");
+    q.run("edit.edit-text.apply", json!({}));
+    settle(q.cx);
+    let after = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    assert!(after["text"].as_str().unwrap().contains("KEPT"), "{after}");
+}
+
+#[gpui::test]
+fn printing_checks_its_options(cx: &mut TestAppContext) {
+    let mut q = start(cx, "print-options");
+    q.open("field-guide.pdf");
+    let error = q.try_run("file.print", json!({ "sides": "three" })).unwrap_err();
+    assert!(error.contains("both-short"), "{error}");
+    let grey = q.dir.join("grey.pdf");
+    q.run("file.print", json!({ "path": grey, "range": "1", "grayscale": true, "sides": "both" }));
+    assert_eq!(open(&grey).page_count(), 1);
+    q.run("file.print", json!({}));
+    settle(q.cx);
+    assert!(q.cx.debug_bounds("print-submit").is_some());
+    assert!(q.cx.debug_bounds("print-sides").is_some());
+}
+
+/// A dropdown can be used without the mouse.
+#[gpui::test]
+fn dropdowns_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dropdown-keys");
+    let doc = q.open("field-guide.pdf");
+    let options = json!(["One", "Two", "Three", "Four"]);
+    q.run(
+        "form.add.combo",
+        json!({ "page": 1, "rect": [100, 200, 300, 220], "name": "pick", "options": options }),
+    );
+    q.run("view.hand-tool", json!({}));
+    press_field(&mut q, doc, "pick").unwrap();
+    assert!(q.cx.debug_bounds("form-option-0").is_some(), "the list is open");
+    press(q.cx, "t");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").picked, [1], "T goes to Two");
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "down");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").picked, [2], "down moves on from what was chosen");
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "end");
+    press(q.cx, "escape");
+    assert_eq!(field(doc, "pick").picked, [2], "Escape chooses nothing");
+}
+
+/// A dropdown that allows it takes text that isn't among its options.
+#[gpui::test]
+fn a_dropdown_takes_other_text(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dropdown-other");
+    let doc = q.open("field-guide.pdf");
+    let options = json!(["One", "Two"]);
+    let rect = json!([100, 200, 300, 220]);
+    q.run(
+        "form.add.combo",
+        json!({ "page": 1, "rect": rect, "name": "pick", "options": options, "editable": true }),
+    );
+    q.run("view.hand-tool", json!({}));
+    press_field(&mut q, doc, "pick").unwrap();
+    q.cx.simulate_input("Thirteen");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").value, ["Thirteen"]);
+    assert!(!ripplet::testing::exists(q.cx, "form-dropdown"), "done");
+    // The arrows still choose, and an option typed out is that option.
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "down");
+    press(q.cx, "enter");
+    assert_eq!((field(doc, "pick").value, field(doc, "pick").picked), (vec!["One".to_string()], vec![0]));
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "ctrl-a");
+    q.cx.simulate_input("Two");
+    q.run("file.save-as", json!({ "path": q.dir.join("saved.pdf") }));
+    assert_eq!(field(doc, "pick").picked, [1], "applied before saving");
+}
+
+#[gpui::test]
+fn a_signature_field_is_signed_by_pressing_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "press-signature");
+    let doc = q.open("field-guide.pdf");
+    q.run("form.add.signature", json!({ "page": 2, "rect": [100, 200, 300, 260], "name": "here" }));
+    press_field(&mut q, doc, "here").unwrap();
+    assert!(ripplet::testing::exists(q.cx, "sign-confirm"));
+}
+
+/// The pad's empty margin doesn't push a drawn signature away from the click.
+#[gpui::test]
+fn a_drawn_signature_starts_where_it_is_put(cx: &mut TestAppContext) {
+    let mut q = start(cx, "drawn-signature");
+    let doc = q.open("field-guide.pdf");
+    let strokes = json!([[[0.5, 0.4], [0.6, 0.6], [0.7, 0.4]]]);
+    q.run("sign.fill.signature", json!({ "page": 1, "at": [100, 300], "strokes": strokes }));
+    let rect = doc.annotations.get_untracked().last().unwrap().rect;
+    assert!((rect[0] - 100.).abs() < 4. && (rect[2] - 130.).abs() < 4., "{rect:?}");
+}
+
+/// A comment still being typed is unsaved work like any other.
+#[gpui::test]
+fn a_comment_being_typed_is_not_lost(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-comment");
+    let doc = q.open("field-guide.pdf");
+    let note = json!({ "type": "note", "page": 1, "at": [100, 100], "text": "First" });
+    q.run("annot.add", note);
+    q.run("file.save", json!({}));
+    let index = doc.annotations.get_untracked().iter().find(|a| a.subtype == "Text").unwrap().index;
+    crate::annot::open_edit(doc, 0, index).unwrap();
+    settle(q.cx);
+    assert!(!crate::doc::has_open_edits(doc), "nothing typed yet");
+    q.cx.simulate_input(" and second");
+    settle(q.cx);
+    assert!(crate::doc::has_open_edits(doc) && crate::doc::draft_edit(doc).is_some());
+    crate::safety::request_quit(q.ws).unwrap();
+    settle(q.cx);
+    assert!(crate::safety::prompt_open(), "asks first");
+    let said = doc.annotations.get_untracked()[index].contents.clone().unwrap();
+    assert!(said.contains("First") && said.contains("and second"), "{said}");
+}
+
+/// Files given at launch are read before the window is there.
+#[gpui::test]
+fn files_read_ahead_open_like_any_other(cx: &mut TestAppContext) {
+    let q = start(cx, "read-ahead");
+    let (good, missing) = (q.copy("field-guide.pdf"), q.dir.join("missing.pdf"));
+    crate::security::read_ahead(&[missing.clone(), good.clone()]);
+    crate::security::open_path_now(q.ws, &missing);
+    assert!(q.ws.doc().is_none());
+    crate::security::open_path_now(q.ws, &good);
+    let doc = q.ws.doc().expect("open");
+    assert!(!doc.dirty.get_untracked() && !doc.changed_on_disk());
+    // Read once: given again, it is the same document.
+    crate::security::open_path_now(q.ws, &good);
+    assert_eq!(q.ws.docs.get_untracked().len(), 1);
+}
+
+/// What a page's crop hides is found, and gone after redacting.
+#[gpui::test]
+fn text_outside_the_crop_is_redacted_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact-cropped");
+    let doc = q.open("field-guide.pdf");
+    let count = |doc: Doc| all_text(doc).matches("still water").count();
+    assert_eq!(count(doc), 1);
+    let box_ = crate::doc::with_document(doc.id, |d| d.page_boxes()[1][0]).unwrap();
+    // Only the bottom of the page is left to see.
+    let height = box_[3] - box_[1];
+    q.run("page.boxes", json!({ "page": 2, "box": "crop", "margins": [20, 0, 0, height * 0.7] }));
+    assert_eq!(count(doc), 0, "hidden");
+    let found = q.run("redact.search", json!({ "text": "still water" }));
+    assert_eq!(found["marked"], 1, "{found}");
+    q.run("redact.apply", json!({}));
+    q.run("page.boxes", json!({ "page": 2, "box": "crop", "remove": true }));
+    let text = all_text(doc);
+    assert!(!text.contains("still water") && text.contains("bobs up"), "{text}");
+}
+
+/// Print, Export and the page dialogs read "1-3" alike, and as the page box
+/// does.
+#[gpui::test]
+fn page_ranges_mean_the_same_everywhere(cx: &mut TestAppContext) {
+    use crate::doc::{page_range_text, parse_page_list, parse_page_range_text};
+    let mut q = start(cx, "page-ranges");
+    let doc = q.open("field-guide.pdf");
+    // i, ii, 1, 2, 3, 4
+    q.run("page.number", json!({ "from": 1, "to": 2, "style": "lower_roman" }));
+    q.run("page.number", json!({ "from": 3, "to": 6, "style": "decimal" }));
+    let pages = doc.pages.get_untracked();
+    let read = |text: &str| parse_page_range_text(&pages, text).unwrap();
+    assert_eq!(read("1-3"), [2, 3, 4]);
+    assert_eq!(read("(1)-(3)"), [0, 1, 2]);
+    assert_eq!(read("ii-2, last"), [1, 2, 3, 5]);
+    assert_eq!(read("3-1"), [2, 3, 4]);
+    assert_eq!(parse_page_list(&pages, "2, i").unwrap(), [3, 0], "printed in this order");
+    assert!(parse_page_range_text(&pages, "9").is_err());
+    for chosen in [vec![0], vec![0, 1, 2], vec![0, 2, 3, 5], (0..6).collect()] {
+        let text = page_range_text(&pages, &chosen);
+        assert_eq!(read(&text), chosen, "{text}");
+    }
+    assert_eq!(page_range_text(&pages, &[1, 2, 3, 5]), "ii-2, 4");
+    // The same number twice names the first; the other is named by its place.
+    q.run("page.number", json!({ "from": 1, "to": 2, "style": "decimal" }));
+    let pages = doc.pages.get_untracked();
+    let text = page_range_text(&pages, &[2, 3]);
+    assert_eq!(text, "(3)-(4)");
+    assert_eq!(parse_page_range_text(&pages, &text).unwrap(), [2, 3]);
+}
+
+#[gpui::test]
+fn each_page_box_shows_its_own_numbers(cx: &mut TestAppContext) {
+    let mut q = start(cx, "page-boxes");
+    let doc = q.open("field-guide.pdf");
+    let media = crate::doc::with_document(doc.id, |d| d.page_boxes()[0][0]).unwrap();
+    q.run("page.boxes", json!({ "page": 1, "box": "crop", "margins": [10, 20, 30, 40] }));
+    q.run("page.boxes", json!({ "page": 1, "box": "trim", "margins": [50, 60, 70, 80] }));
+    let crop = [media[0] + 10., media[1] + 20., media[2] - 30., media[3] - 40.];
+    let trim = [media[0] + 50., media[1] + 60., media[2] - 70., media[3] - 80.];
+    let near = |(margins, rect): ([f64; 4], [f64; 4]), m: [f64; 4], r: [f64; 4]| {
+        margins.iter().zip(m).chain(rect.iter().zip(r)).all(|(a, b)| (a - b).abs() < 0.02)
+    };
+    q.choose("page.boxes", Args::new()).unwrap();
+    assert!(near(crate::pageops::box_fields(), [10., 20., 30., 40.], crop));
+    q.cx.update(|_, _| crate::pageops::choose_trim());
+    settle(q.cx);
+    assert!(near(crate::pageops::box_fields(), [50., 60., 70., 80.], trim));
+}
+
+/// What a script asks for happens, or the console says that it doesn't.
+#[gpui::test]
+fn the_console_does_what_a_script_asks(cx: &mut TestAppContext) {
+    let mut q = start(cx, "script-asks");
+    let doc = q.open("form.pdf");
+    let name = doc.forms.with_untracked(|f| {
+        f.iter().find(|f| f.kind == crate::forms::FormKind::Text && !f.read_only).unwrap().name.clone()
+    });
+    let done = q.run("tools.js_console", json!({ "script": "this.zoom = 200;" }));
+    assert_eq!(done["requests"], json!(["zoom 200%"]));
+    assert_eq!(doc.zoom.get_untracked(), 2.);
+    q.run("tools.js_console", json!({ "script": format!("this.getField({name:?}).setFocus();") }));
+    let focused = crate::forms::focused_widget(doc).map(|(at, _)| doc.forms.get_untracked()[at].name.clone());
+    assert_eq!(focused, Some(name));
+}
+
+/// A large file is read in the background, once, and then shown.
+#[gpui::test]
+fn large_files_open_in_the_background(cx: &mut TestAppContext) {
+    let mut q = start(cx, "open-large");
+    q.cx.executor().allow_parking();
+    let ws = q.ws;
+    // Filled up after its end, which PDF readers allow.
+    let large = |q: &mut Quire, sample: &str, name: &str| {
+        let path = q.dir.join(name);
+        let mut bytes = std::fs::read(q.copy(sample)).unwrap();
+        bytes.resize(5 << 20, b'\n');
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let wait = |q: &mut Quire, done: &dyn Fn(&mut Quire) -> bool| {
+        for _ in 0..500 {
+            settle(q.cx);
+            if done(q) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it took too long");
+    };
+    let path = large(&mut q, "field-guide.pdf", "large.pdf");
+    for _ in 0..2 {
+        q.cx.update(|_, _| crate::security::open_path(ws, &path));
+    }
+    assert!(ws.doc().is_none(), "the window doesn't wait");
+    wait(&mut q, &|_| ws.doc().is_some());
+    let doc = ws.doc().unwrap();
+    assert_eq!(doc.path.get_untracked(), Some(path));
+    assert!(!doc.changed_on_disk() && !doc.dirty.get_untracked());
+    assert_eq!(ws.docs.with_untracked(|d| d.len()), 1);
+
+    let broken = q.dir.join("broken.pdf");
+    std::fs::write(&broken, vec![b'x'; 5 << 20]).unwrap();
+    q.cx.update(|_, _| crate::security::open_path(ws, &broken));
+    settle(q.cx);
+    assert_eq!(ws.docs.with_untracked(|d| d.len()), 1, "a file that isn't a PDF opens nothing");
+}
+
+// ---- Fonts for other scripts ----------------------------------------------
+
+/// The engine keeps a font for all tests, and others here count on there being
+/// none: this one runs by itself, in a Quire of its own.
+#[test]
+fn a_font_is_fetched_when_its_script_is_written() {
+    let own = std::env::current_exe().unwrap();
+    let only = "app_tests::fonts_in_a_quire_of_their_own";
+    let out = std::process::Command::new(own).args([only, "--exact", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[gpui::test]
+#[ignore = "run by a_font_is_fetched_when_its_script_is_written"]
+fn fonts_in_a_quire_of_their_own(cx: &mut TestAppContext) {
+    let mut q = start(cx, "fonts");
+    let asked = |q: &mut Quire| ripplet::testing::exists(q.cx, "fonts-offer-yes");
+    let marks = |doc: Doc| {
+        crate::doc::with_document(doc.id, |d| {
+            d.edit_notices.iter().map(|n| n.to_string()).collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+
+    // An agent is told what to do, and nothing is asked on the screen.
+    let doc = q.open("compare-old.pdf");
+    let error = q.try_run("edit.text", json!({ "text": "你好", "at": [72, 60], "page": 1 })).unwrap_err();
+    assert!(error.contains("fonts.download") && error.contains("Jpan"), "{error}");
+    assert!(!asked(&mut q));
+
+    // A form keeps what is typed, shows ? and has it drawn once the font is there.
+    q.run("form.add.text", json!({ "page": 1, "rect": [72, 600, 372, 630], "name": "name" }));
+    let mut args = Args::new();
+    args = args.with("name", "name").with("value", "日本語です。(1) 価格");
+    q.choose("form.set", args.clone()).unwrap();
+    assert!(asked(&mut q));
+    // Escape is a no as well.
+    press(q.cx, "escape");
+    assert!(!asked(&mut q));
+    q.choose("form.set", args.with("value", "日本語")).unwrap();
+    assert!(!asked(&mut q), "asked once is enough while the text is kept");
+    let error = q
+        .choose("edit.text", Args::new().with("text", "日本語").with("page", 1).with("at", json!([72, 60])))
+        .unwrap_err();
+    assert!(error.contains("Chinese, Japanese and Korean"), "{error}");
+    assert!(asked(&mut q), "this can't be written without it");
+    click(q.cx, "fonts-offer-yes");
+    settle(q.cx);
+    assert!(!asked(&mut q));
+
+    // Everything writes it now.
+    for (script, text) in [
+        ("Japanese", "こんにちは 漢字"),
+        ("Korean", "안녕하세요 세계"),
+        ("Arabic", "مرحبا بالعالم"),
+        ("Hebrew", "שלום עולם (1) abc"),
+        ("Tamil", "வணக்கம் உலகம்"),
+        ("Thai", "สวัสดี"),
+    ] {
+        q.run("fonts.download", json!({ "script": script }));
+        q.run("form.set", json!({ "name": "name", "value": text }));
+        assert_eq!(marks(doc), [] as [&str; 0], "{script}, in a form");
+        q.run(
+            "annot.add",
+            json!({ "type": "freetext", "page": 1, "rect": [72, 650, 372, 690], "text": text }),
+        );
+        assert_eq!(marks(doc), [] as [&str; 0], "{script}, in a comment");
+        q.run("edit.text", json!({ "text": text, "at": [72, 60], "page": 1 }));
+        let on_page =
+            q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap_or_default().to_string();
+        let first = text.split(' ').next().unwrap();
+        assert!(on_page.contains(first), "{script}, added: {on_page}");
+        assert!(!on_page.contains('?'), "{script}: {on_page}");
+    }
+
+    // A PDF made of text writes them too, on as many pages as it takes.
+    let text = q.dir.join("notes.txt");
+    let line = "Mixed: 日本語 안녕하세요 สวัสดี\nمرحبا بالعالم\n";
+    std::fs::write(&text, line.repeat(60)).unwrap();
+    q.run("create.file", json!({ "path": text }));
+    let made = q.ws.doc().unwrap();
+    assert!(made.id != doc.id && made.page_count() == 3, "{} pages", made.page_count());
+    let last = q.run("text.get", json!({ "page": 3 }))["text"].as_str().unwrap().to_string();
+    assert!(last.contains("日本語 안녕하세요") && last.contains("مرحبا") && !last.contains('?'), "{last}");
+    std::fs::write(&text, "A smile: 🙂 日本").unwrap();
+    assert!(q.try_run("create.file", json!({ "path": text })).unwrap_err().contains('🙂'));
+    q.ws.active.set(Some(doc.id));
+    settle(q.cx);
+
+    // Changing a paragraph: some scripts can be, and the others say what can.
+    q.run("edit.edit-block", json!({ "page": 1, "block": 1, "text": "안녕하세요" }));
+    let error = q.try_run("edit.edit-block", json!({ "page": 1, "block": 1, "text": "مرحبا" })).unwrap_err();
+    assert!(error.contains("Add Text"), "{error}");
+}
+
+/// Text already in a form or a comment is drawn again when its font arrives.
+#[test]
+fn what_showed_question_marks_is_drawn_again() {
+    let own = std::env::current_exe().unwrap();
+    let only = "app_tests::fonts_that_arrive_later";
+    let out = std::process::Command::new(own).args([only, "--exact", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[gpui::test]
+#[ignore = "run by what_showed_question_marks_is_drawn_again"]
+fn fonts_that_arrive_later(cx: &mut TestAppContext) {
+    let mut q = start(cx, "fonts-later");
+    let doc = q.open("compare-old.pdf");
+    q.run("form.add.text", json!({ "page": 1, "rect": [72, 600, 372, 630], "name": "name" }));
+    q.run("form.set", json!({ "name": "name", "value": "שלום" }));
+    let comment =
+        Args::new().with("type", "freetext").with("page", 1).with("rect", json!([72, 650, 372, 690]));
+    q.choose("annot.add", comment.with("text", "עולם")).unwrap();
+    click(q.cx, "fonts-offer-yes");
+    settle(q.cx);
+    let undrawn = |doc: Doc| {
+        let bytes = crate::doc::with_session(|s| s.save_full_bytes(doc.id)).unwrap();
+        bytes.windows(9).filter(|w| *w == b"PCUndrawn").count()
+    };
+    assert_eq!(undrawn(doc), 0);
+    q.run("edit.undo", json!({}));
+    assert_eq!(doc.forms.get_untracked()[0].value, ["שלום"], "undo takes back the drawing, not the text");
+}
+
+#[gpui::test]
+fn a_click_with_the_link_tool_changes_or_deletes_a_link(cx: &mut TestAppContext) {
+    let mut q = start(cx, "link-tool");
+    let doc = q.open("field-guide.pdf");
+    let look = json!({ "page": 1, "rect": [100, 60, 200, 80], "to_page": 3, "zoom": "133%",
+        "visible": true, "dashed": true, "width": 3 });
+    q.run("edit.link", look);
+    let links = |q: &mut Quire| q.run("edit.link", json!({ "action": "list" }))["links"].clone();
+    let before = links(&mut q);
+    q.run("edit.link", json!({}));
+    let at = on_page(&mut q, doc, 0, 150., 70.);
+    click_at(&mut q, at, 1);
+    click(q.cx, "link-highlight");
+    press(q.cx, "down enter");
+    click(q.cx, "link-apply");
+    let after = links(&mut q);
+    assert_ne!(before, after, "the highlight changed");
+    // What the dialog can't show stays: the odd zoom and the dashes.
+    let link = crate::doc::with_document(doc.id, |d| d.links().last().cloned()).flatten().unwrap();
+    assert_eq!((link.style.width, link.style.dashed), (3., true));
+    let odd = pdfcraft_engine::LinkZoom::Percent(133.);
+    assert_eq!(link.action, pdfcraft_engine::LinkAction::Page { page: 2, zoom: odd });
+    q.run("edit.link", json!({}));
+    click_at(&mut q, at, 1);
+    click(q.cx, "link-delete");
+    assert_eq!(links(&mut q).as_array().unwrap().len(), before.as_array().unwrap().len() - 1);
+}
+
+#[gpui::test]
+fn the_header_dialog_previews_what_it_makes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "marks-preview");
+    let doc = q.open("field-guide.pdf");
+    q.run("edit.header_footer", json!({ "header_left": "Keep me", "footer_center": "<<1>>" }));
+    // Changing one thing leaves the texts alone.
+    q.run("edit.header_footer.update", json!({ "font_size": 14 }));
+    let marks = crate::doc::with_document(doc.id, |d| d.header_footers()).unwrap();
+    assert_eq!((marks[0].settings.text[0].as_str(), marks[0].settings.font_size), ("Keep me", 14.));
+    assert!(q.try_run("edit.header_footer.update", json!({ "index": 3, "font_size": 9 })).is_err());
+    q.choose("edit.watermark", ripplet::command::Args::default()).unwrap();
+    let drawn = |q: &mut Quire| {
+        for _ in 0..400 {
+            q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            settle(q.cx);
+            if let Some(made) = crate::marks::previewed() {
+                return made;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no preview was drawn");
+    };
+    let (plain, note) = drawn(&mut q);
+    assert!(note.unwrap().contains("Type the watermark text"));
+    q.cx.simulate_input("DRAFT");
+    let mut marked = plain.clone();
+    for _ in 0..100 {
+        marked = drawn(&mut q).0;
+        if marked != plain {
+            break;
+        }
+    }
+    assert!(marked != plain, "the watermark shows in the preview");
+}
+
+/// What the page view shows at its middle.
+fn page_in_the_middle(doc: Doc) -> usize {
+    let l = crate::viewer::layout(doc).unwrap();
+    l.page_at(doc.scroll.get_untracked().1)
+}
+
+#[gpui::test]
+fn fit_page_stays_at_a_page_of_another_size(cx: &mut TestAppContext) {
+    let mut q = start(cx, "mixed-sizes");
+    let doc = q.open("field-guide.pdf");
+    doc.selected.set(std::collections::BTreeSet::from([3]));
+    q.run("pages.rotate-right", json!({}));
+    q.run("view.fit-page", json!({}));
+    settle(q.cx);
+    for page in [3, 4, 5, 4, 3] {
+        q.run("go.page", json!({ "page": page }));
+        settle(q.cx);
+        assert_eq!(doc.current.get_untracked() + 1, page);
+        assert_eq!(page_in_the_middle(doc) + 1, page, "page {page} is what is shown");
+    }
+    // Scrolling on from page 3 comes to 4, and doesn't jump about.
+    let mut seen = vec![doc.current.get_untracked()];
+    for _ in 0..60 {
+        crate::viewer::scroll_by(doc, 0., 40.);
+        settle(q.cx);
+        let page = doc.current.get_untracked();
+        if seen.last() != Some(&page) {
+            seen.push(page);
+        }
+    }
+    assert!(seen.is_sorted() && seen.contains(&3) && seen.contains(&4), "{seen:?}");
+}
+
+#[gpui::test]
+fn the_page_asked_for_is_the_current_one_at_any_zoom(cx: &mut TestAppContext) {
+    let mut q = start(cx, "small-pages");
+    let doc = q.open("field-guide.pdf");
+    q.run("view.zoom", json!({ "percent": 25 }));
+    settle(q.cx);
+    q.run("go.page", json!({ "page": 3 }));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 2);
+    q.run("go.previous-page", json!({}));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 1);
+    q.run("go.previous-page", json!({}));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 0);
+    // A page taller than the view is read to its end first.
+    q.run("view.zoom", json!({ "percent": 200 }));
+    q.run("go.page", json!({ "page": 1 }));
+    settle(q.cx);
+    let top = doc.scroll.get_untracked().1;
+    press(q.cx, "pagedown");
+    assert_eq!(doc.current.get_untracked(), 0);
+    assert!(doc.scroll.get_untracked().1 > top);
+    let before = doc.scroll.get_untracked().1;
+    let at = q.cx.debug_bounds("page-view").unwrap().center();
+    click_at(&mut q, at, 1);
+    press(q.cx, "down");
+    assert!(doc.scroll.get_untracked().1 > before);
+    for _ in 0..4 {
+        press(q.cx, "pagedown");
+    }
+    assert!(doc.current.get_untracked() >= 1);
+}
+
+#[gpui::test]
+fn an_eraser_stroke_takes_only_what_it_touches(cx: &mut TestAppContext) {
+    let mut q = start(cx, "eraser");
+    let doc = q.open("field-guide.pdf");
+    q.run("annot.add", json!({ "type": "ink", "page": 1, "points": [[100, 100], [130, 100]] }));
+    q.run("annot.add", json!({ "type": "ink", "page": 1, "points": [[100, 300], [130, 300]] }));
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [300, 300], "text": "stays" }));
+    let kinds = |q: &mut Quire| {
+        settle(q.cx);
+        let all = doc.annotations.get_untracked();
+        all.iter().filter(|a| a.is_comment()).map(|a| a.subtype.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&mut q), ["Ink", "Ink", "Text"]);
+    let undo = doc.undo.get_untracked();
+    let erase = |q: &mut Quire, y: f32| {
+        crate::annot::draft_start(doc, 0, crate::annot::AnnotTool::Eraser, [80., y]);
+        let l = crate::viewer::layout(doc).unwrap();
+        let r = l.rects[0];
+        let pages = doc.pages.get_untracked();
+        for x in (80..=150).step_by(5) {
+            crate::annot::draft_move(doc, &l, &pages, r[0] + x as f32 * l.zoom, r[1] + y * l.zoom);
+        }
+        crate::annot::draft_finish(doc).unwrap();
+        settle(q.cx);
+    };
+    // Over nothing: nothing to undo.
+    erase(&mut q, 500.);
+    assert_eq!(doc.undo.get_untracked(), undo);
+    erase(&mut q, 100.);
+    assert_eq!(kinds(&mut q), ["Ink", "Text"]);
+}
+
+#[gpui::test]
+fn bookmarks_are_named_renamed_and_deleted(cx: &mut TestAppContext) {
+    let mut q = start(cx, "bookmark-names");
+    let doc = q.open("field-guide.pdf");
+    let titles =
+        || doc.outline.with_untracked(|items| items.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
+    let before = titles().len();
+    q.choose("bookmark.add", ripplet::command::Args::default()).unwrap();
+    settle(q.cx);
+    q.cx.simulate_input("Mine");
+    press(q.cx, "enter");
+    assert_eq!(titles().last().unwrap(), "Mine");
+    q.run("bookmark.rename", json!({ "path": [before], "title": "Ours" }));
+    assert_eq!(titles().last().unwrap(), "Ours");
+    assert!(q.try_run("bookmark.delete", json!({ "path": [before + 5] })).is_err());
+    q.run("bookmark.delete", json!({ "path": [before] }));
+    assert_eq!(titles().len(), before);
+}
+
+#[gpui::test]
+fn a_page_edit_keeps_the_paragraph_being_typed(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-kept");
+    let doc = q.open("compare-old.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let view: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, view[0] + 40., (view[1] + view[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input("KEPT");
+    q.run("pages.insert-blank", json!({}));
+    settle(q.cx);
+    assert!(all_text(doc).contains("KEPT"), "applied, not dropped");
+}
+
+/// Turns the wheel over the page view: a notch down is negative.
+fn wheel(q: &mut Quire, notches: f32) {
+    let position = q.cx.debug_bounds("page-view").unwrap().center();
+    let delta = gpui::ScrollDelta::Lines(gpui::point(0., notches * 3.));
+    q.cx.simulate_event(gpui::ScrollEvent { position, delta, ..Default::default() });
+    settle(q.cx);
+}
+
+#[gpui::test]
+fn the_wheel_turns_whole_pages_shown_one_at_a_time(cx: &mut TestAppContext) {
+    let mut q = start(cx, "one-page");
+    let doc = q.open("field-guide.pdf");
+    q.run("view.single-page", json!({}));
+    q.run("view.fit-page", json!({}));
+    settle(q.cx);
+    let whole = |doc: Doc| {
+        let l = crate::viewer::layout(doc).unwrap();
+        let page = doc.current.get_untracked();
+        (l.scroll_to(page) - doc.scroll.get_untracked().1).abs() < 1.
+    };
+    for page in [1, 2, 3] {
+        wheel(&mut q, -1.);
+        assert_eq!(doc.current.get_untracked(), page);
+        assert!(whole(doc), "not half of two pages");
+    }
+    wheel(&mut q, 1.);
+    assert_eq!(doc.current.get_untracked(), 2);
+    // Larger than the view: through the page first.
+    q.run("view.zoom", json!({ "percent": 200 }));
+    q.run("go.page", json!({ "page": 2 }));
+    settle(q.cx);
+    let top = doc.scroll.get_untracked().1;
+    wheel(&mut q, -1.);
+    assert_eq!(doc.current.get_untracked(), 1);
+    assert!(doc.scroll.get_untracked().1 > top);
+    for _ in 0..5 {
+        press(q.cx, "pagedown");
+    }
+    assert!(doc.current.get_untracked() > 1, "Page Down comes to the next page");
+}
+
+#[gpui::test]
+fn selecting_goes_on_by_words_and_past_the_edge(cx: &mut TestAppContext) {
+    let mut q = start(cx, "select-far");
+    let doc = q.open("field-guide.pdf");
+    q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    settle(q.cx);
+    let text = crate::text::cached_page(doc, 0).expect("read before anything is pressed");
+    // Two words of one line.
+    let (first, last) = (0..text.glyphs.len())
+        .find_map(|g| {
+            let word = text.word_at(g)?;
+            let line = text.line_at(g)?;
+            (line.1 > word.1 + 6 && word.1 > word.0 + 2).then_some((word, line))
+        })
+        .map(|(word, line)| (word, text.word_at(line.1).unwrap()))
+        .unwrap();
+    let middle = |glyph: usize| {
+        let r = text.line_rects(glyph..glyph + 1)[0];
+        ((r[0] + r[2]) / 2., (r[1] + r[3]) / 2.)
+    };
+    let (a, b) = (middle(first.0 + 1), middle(last.0));
+    let from = on_page(&mut q, doc, 0, a.0, a.1);
+    let to = on_page(&mut q, doc, 0, b.0, b.1);
+    click_at(&mut q, from, 1);
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+    let down = |position, click_count| gpui::MouseDownEvent {
+        position,
+        modifiers,
+        button,
+        click_count,
+        first_mouse: false,
+    };
+    q.cx.simulate_event(down(from, 2));
+    q.cx.simulate_mouse_move(to, button, modifiers);
+    settle(q.cx);
+    let selection = doc.selection.get_untracked().unwrap().ordered();
+    assert_eq!((selection.0.glyph, selection.1.glyph), (first.0, last.1), "whole words at both ends");
+    // Below the view, it scrolls and selects on, for as long as it is held.
+    let view = q.cx.debug_bounds("page-view").unwrap();
+    let below = gpui::point(from.x, view.bottom() + px(60.));
+    q.cx.simulate_mouse_move(below, button, modifiers);
+    for _ in 0..80 {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(17));
+        settle(q.cx);
+    }
+    let far = doc.scroll.get_untracked().1;
+    assert!(far > 500., "{far}");
+    assert!(doc.selection.get_untracked().unwrap().ordered().1.page > 0);
+    q.cx.simulate_mouse_up(below, button, modifiers);
+    for _ in 0..5 {
+        q.cx.executor().advance_clock(std::time::Duration::from_millis(17));
+        settle(q.cx);
+    }
+    assert!((doc.scroll.get_untracked().1 - far).abs() < 20., "released, it stays");
+}
+
+#[gpui::test]
+fn a_snapshot_is_turned_like_the_view(cx: &mut TestAppContext) {
+    let mut q = start(cx, "turned-snapshot");
+    let doc = q.open("field-guide.pdf");
+    let size = |turned| {
+        let (_, w, h, _) =
+            crate::snapshot::render_area_png(doc, 0, [0., 0., 100., 40.], Some(1.), turned).unwrap();
+        (w, h)
+    };
+    assert_eq!((size(0), size(90), size(180)), ((100, 40), (40, 100), (100, 40)));
+    click(q.cx, "thumbnails-list");
+    press(q.cx, "end");
+    assert_eq!(doc.current.get_untracked() + 1, doc.page_count());
+    press(q.cx, "up home down");
+    assert_eq!(doc.current.get_untracked(), 1);
+}
+
+#[gpui::test]
+fn searching_again_after_an_edit_or_in_another_tab_keeps_the_place(cx: &mut TestAppContext) {
+    let mut q = start(cx, "find-place");
+    let doc = q.open("field-guide.pdf");
+    let wait = |q: &mut Quire| {
+        for _ in 0..4 {
+            q.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            settle(q.cx);
+        }
+    };
+    press(q.cx, "ctrl-f");
+    q.cx.simulate_input("the");
+    wait(&mut q);
+    let at = || crate::find::current_matches(doc);
+    assert!(at().len() > 5, "{}", at().len());
+    for _ in 0..5 {
+        press(q.cx, "f3");
+    }
+    let place = doc.scroll.get_untracked();
+    let last = crate::find::current_index();
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [300, 300], "text": "x" }));
+    wait(&mut q);
+    assert_eq!(doc.scroll.get_untracked(), place, "an edit doesn't move the view");
+    assert_eq!(crate::find::current_index(), last, "nor the match");
+    assert_eq!(last, 5);
+    // Closed, the next match opens the search again.
+    press(q.cx, "escape");
+    assert!(!crate::find::is_open());
+    press(q.cx, "f3");
+    wait(&mut q);
+    assert!(crate::find::is_open() && !at().is_empty());
+    // A search in another tab finds what is there; back here, all is as it was.
+    let (place, here) = (doc.scroll.get_untracked(), at().len());
+    let other = q.open("compare-old.pdf");
+    wait(&mut q);
+    press(q.cx, "f3");
+    wait(&mut q);
+    let there = crate::find::current_matches(other).len();
+    assert!(there > 0 && there != here, "{there} {here}");
+    q.open("field-guide.pdf");
+    wait(&mut q);
+    assert_eq!(doc.scroll.get_untracked(), place);
+}
+
+#[gpui::test]
+fn commands_from_programs_say_what_is_missing(cx: &mut TestAppContext) {
+    let mut q = start(cx, "missing");
+    q.open("field-guide.pdf");
+    for id in ["file.save-as", "file.combine", "pages.insert-from-file"] {
+        assert!(q.try_run(id, json!({})).unwrap_err().contains("missing argument"), "{id}");
+    }
+    assert!(q.try_run("a11y.alt_text", json!({ "figure": 1 })).is_err());
+}
+
+#[gpui::test]
+fn a_polygon_is_clicked_corner_by_corner(cx: &mut TestAppContext) {
+    let mut q = start(cx, "corners");
+    let doc = q.open("field-guide.pdf");
+    q.run("annot.polygon", json!({}));
+    let count = || doc.annotations.get_untracked().len();
+    let before = count();
+    for (x, y) in [(100., 100.), (200., 100.), (200., 200.)] {
+        let at = on_page(&mut q, doc, 0, x, y);
+        click_at(&mut q, at, 1);
+        assert_eq!(count(), before, "not done yet");
+    }
+    press(q.cx, "enter");
+    settle(q.cx);
+    assert_eq!(count(), before + 1);
+    // Escape gives one up, Backspace takes a corner back.
+    let at = on_page(&mut q, doc, 0, 300., 300.);
+    click_at(&mut q, at, 1);
+    assert!(crate::annot::placing_corners(doc));
+    press(q.cx, "backspace");
+    assert!(!crate::annot::placing_corners(doc));
+    click_at(&mut q, at, 1);
+    press(q.cx, "escape");
+    assert!(!crate::annot::placing_corners(doc) && count() == before + 1);
+}
+
+#[gpui::test]
+fn a_scale_belongs_to_the_page_it_was_asked_for(cx: &mut TestAppContext) {
+    let mut q = start(cx, "scale-page");
+    q.open("field-guide.pdf");
+    q.run("measure.scale", json!({ "page": 2, "units_per_point": 0.5, "unit": "m" }));
+    // Only a page number is a full request.
+    let two = q.run("measure.scale", json!({ "page": 2 }));
+    let one = q.run("measure.scale", json!({ "page": 1 }));
+    assert_eq!((&two["page"], &two["unit"]), (&json!(2), &json!("m")), "{two}");
+    assert!(one["page"] == 1 && one["unit"] != "m", "{one}");
+    // On a turned page a callout would lie on its side: that is said.
+    q.run("pages.rotate-right", json!({}));
+    let error = q.try_run("annot.add", json!({ "type": "callout", "text": "x" })).unwrap_err();
+    assert!(error.contains("turned page"), "{error}");
+}
+
+/// On a small or scaled-up screen the comparison is as large as the window allows, with its close
+/// button inside.
+#[gpui::test]
+fn a_comparison_fits_its_window(cx: &mut TestAppContext) {
+    let mut q = start(cx, "compare-fits");
+    let (old, new) = (q.open("compare-old.pdf").path.get_untracked().unwrap(), q.copy("compare-new.pdf"));
+    for (width, height) in [(1400., 1000.), (1120., 720.), (820., 560.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        let args = Args::new().with("old", old.display().to_string()).with("new", new.display().to_string());
+        q.choose("doc.compare", args).unwrap();
+        settle(q.cx);
+        let dialog = q.cx.debug_bounds("modal").expect("the comparison is open");
+        for part in ["compare-view", "compare-close"] {
+            let part = q.cx.debug_bounds(part).unwrap();
+            assert!(part.left() >= dialog.left() && part.right() <= dialog.right(), "{part:?} in {dialog:?}");
+            assert!(part.top() >= dialog.top() && part.bottom() <= dialog.bottom(), "{part:?} in {dialog:?}");
+        }
+        assert!(dialog.top() >= px(0.) && dialog.bottom() <= px(height), "{dialog:?} at {width}×{height}");
+        click(q.cx, "compare-close");
+        settle(q.cx);
+    }
+}
+
+/// Only what the engine says it can't draw asks for a font: a file's name may hold such letters too.
+#[gpui::test]
+fn an_error_about_a_file_is_not_about_a_font(cx: &mut TestAppContext) {
+    let q = start(cx, "font-errors");
+    q.cx.update(|_, _| {
+        let about_a_file = "Couldn't read /tmp/日本語.txt: No such file or directory".to_string();
+        assert_eq!(crate::font_files::lacking(about_a_file.clone()), about_a_file);
+        assert!(!crate::font_files::is_open());
+        let drawn =
+            "neither Helvetica nor the bundled Inter face can draw \"語\" (U+8A9E) in the text".to_string();
+        assert!(crate::font_files::lacking(drawn).starts_with("Quire has no font for Chinese"));
+    });
+}
+
+/// The name in the research board's header is the way to its other boards.
+#[gpui::test]
+fn a_boards_name_opens_the_menu_of_boards(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-menu");
+    q.choose("view.board", Args::new()).unwrap();
+    let said = |cx: &mut VisualTestContext| {
+        let all = ripplet::testing::screen_reader(cx);
+        all.iter().any(|s| s.name.contains("Rename"))
+    };
+    assert!(!said(q.cx));
+    click(q.cx, "board-name");
+    assert!(said(q.cx), "the menu is open");
+    click(q.cx, "board-name");
+    assert!(!said(q.cx), "and closes again");
+}
+
+#[gpui::test]
+fn the_board_refuses_what_it_cannot_do(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-refuses");
+    let doc = q.open("compare-old.pdf");
+    q.run("view.select-tool", json!({}));
+    q.run("view.board", json!({}));
+    assert!(q.try_run("board.note", json!({ "text": "a", "x": 5 })).unwrap_err().contains("both"));
+    q.run("board.note", json!({ "text": "a", "x": 5, "y": 5 }));
+    // A note that is being written takes the new text, and keeps it.
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 2);
+    q.cx.simulate_input(" and b");
+    q.run("board.edit", json!({ "id": 1, "text": "c" }));
+    press(q.cx, "escape");
+    assert_eq!(card_texts(&mut q), ["c"]);
+
+    // Nothing lands on a board that was closed during the drag.
+    let (from, to) = (on_page(&mut q, doc, 0, 270., 195.), on_page(&mut q, doc, 0, 391., 195.));
+    drag_by_hand(&mut q, from, to);
+    let place = q.cx.debug_bounds("board-view").unwrap().center();
+    let on = on_page(&mut q, doc, 0, 330., 195.);
+    q.cx.simulate_mouse_down(on, gpui::MouseButton::Left, gpui::Modifiers::default());
+    for step in 1..=4 {
+        let at = on + (place - on) * (step as f32 / 4.);
+        q.cx.simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    }
+    q.run("view.board", json!({}));
+    q.cx.simulate_mouse_up(place, gpui::MouseButton::Left, gpui::Modifiers::default());
+    settle(q.cx);
+    q.run("view.board", json!({}));
+    assert_eq!(card_texts(&mut q), ["c"]);
+}
+
+#[gpui::test]
+fn files_that_cannot_be_read_are_not_called_a_success(cx: &mut TestAppContext) {
+    let mut q = start(cx, "batch-fails");
+    let bad = q.dir.join("bad.pdf");
+    std::fs::write(&bad, "nothing").unwrap();
+    let request = json!({ "paths": [bad], "folder": q.dir.join("out") });
+    // Without a document too. Without its files it says so, which is an error as well.
+    let error = q.try_run("ocr.recognize_batch", request).unwrap_err();
+    assert!(!error.contains("not available"), "{error}");
+}
+
+#[gpui::test]
+fn settings_given_to_the_optimizer_are_used_whichever_they_are(cx: &mut TestAppContext) {
+    let mut q = start(cx, "optimize-args");
+    q.open("field-guide.pdf");
+    let shown = |q: &mut Quire| ripplet::testing::exists(q.cx, "modal");
+    let _ = q.choose("optimize.advanced", Args::new().with("discard_thumbnails", true));
+    assert!(!shown(&mut q), "it was told what to do");
+    q.choose("optimize.advanced", Args::new()).unwrap();
+    assert!(shown(&mut q));
+    press(q.cx, "escape");
+    // What takes up space is told of the document in front only.
+    q.choose("optimize.audit", Args::new()).unwrap();
+    settle(q.cx);
+    assert!(shown(&mut q));
+    q.open("compare-old.pdf");
+    settle(q.cx);
+    assert!(!shown(&mut q), "another document is in front");
+}
+
+#[gpui::test]
+fn an_agent_is_told_what_is_missing_instead_of_shown_a_dialog(cx: &mut TestAppContext) {
+    let mut q = start(cx, "agent-args");
+    q.open("field-guide.pdf");
+    for id in ["edit.text", "edit.image"] {
+        assert!(q.try_run(id, json!({ "page": 1 })).unwrap_err().starts_with("Give the "), "{id}");
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id}");
+    }
+}
+
+#[gpui::test]
+fn a_paused_voice_follows_pages_that_change(cx: &mut TestAppContext) {
+    use crate::aloud::tests::{StandIn, marked};
+    let voice = StandIn::install();
+    let mut q = start(cx, "aloud-edit");
+    let doc = q.open("field-guide.pdf");
+    let last = doc.page_count();
+    q.run("view.focus_page_input", json!({ "page": last }));
+    q.run("aloud.toggle", json!({}));
+    voice.hears(0, 0);
+    assert_eq!(marked(doc).unwrap().0, last - 1);
+    q.run("aloud.toggle", json!({}));
+    q.run("pages.delete", json!({ "pages": format!("{last}") }));
+    settle(q.cx);
+    assert!(crate::aloud::is_open(doc), "it goes on with what is left");
+    assert!(marked(doc).is_none_or(|m| m.0 < last - 1));
 }

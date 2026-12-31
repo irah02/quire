@@ -16,7 +16,7 @@ use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::{self, Doc, Workspace, with_document, with_session};
+use crate::doc::{self, Doc, Workspace, with_document};
 use crate::view::use_theme;
 
 /// A box on a page, in the order the engine lists them.
@@ -338,6 +338,13 @@ pub fn init() {
         replace_src_from: signal("1".to_string()),
         error: signal(String::new()),
     };
+    // Another box has other numbers.
+    effect(move || {
+        ui.box_kind.get();
+        if ui.boxes_open.get_untracked() {
+            untrack(|| show_box(ui));
+        }
+    });
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
@@ -361,38 +368,11 @@ fn default_targets(doc: Doc) -> Vec<usize> {
     crate::organize::targets(doc)
 }
 
-fn range_text(pages: &[usize]) -> String {
-    if pages.is_empty() {
-        return String::new();
-    }
-    let mut sorted = pages.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut parts = Vec::new();
-    let mut start = sorted[0];
-    let mut end = start;
-    for &p in &sorted[1..] {
-        if p == end + 1 {
-            end = p;
-        } else {
-            parts.push(if start == end {
-                (start + 1).to_string()
-            } else {
-                format!("{}-{}", start + 1, end + 1)
-            });
-            start = p;
-            end = p;
-        }
-    }
-    parts.push(if start == end { (start + 1).to_string() } else { format!("{}-{}", start + 1, end + 1) });
-    parts.join(", ")
-}
-
-/// Parses a page range field, defaulting to the document's targets when blank.
+/// Parses a page range field; blank means all pages, as the field says.
 fn parse_range(doc: Doc, text: &str) -> Result<Vec<usize>, String> {
     let pages = doc.pages.get_untracked();
     if text.trim().is_empty() {
-        return Ok(default_targets(doc));
+        return Ok((0..pages.len()).collect());
     }
     doc::parse_page_range_text(&pages, text)
 }
@@ -693,41 +673,56 @@ fn command_crop(ws: Workspace, args: &Args) -> CommandResult {
 fn open_boxes(doc: Doc, kind: BoxKind, mode: Option<BoxMode>) {
     let Some(ui) = try_ui() else { return };
     let pages = default_targets(doc);
-    let range = range_text(&pages);
-    let current = doc.current.get_untracked();
-    let all = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
-    let boxes = all.get(current).copied().unwrap_or([[0.0; 4]; 5]);
-    let media = boxes[0];
-    let chosen = boxes[kind.index()];
-    let margins = if kind == BoxKind::Media {
-        [0.0; 4]
-    } else {
-        [
-            (chosen[0] - media[0]).max(0.0),
-            (chosen[1] - media[1]).max(0.0),
-            (media[2] - chosen[2]).max(0.0),
-            (media[3] - chosen[3]).max(0.0),
-        ]
-    };
-    let fmt = |v: f64| if (v - v.round()).abs() < 1e-6 { format!("{v:.0}") } else { format!("{v:.2}") };
+    let range = doc::page_range_text(&doc.pages.get_untracked(), &pages);
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
             ui.pages.set(range);
             ui.box_kind.set(kind);
             ui.box_mode.set(mode.unwrap_or(BoxMode::Margins));
-            ui.margin_left.set(fmt(margins[0]));
-            ui.margin_bottom.set(fmt(margins[1]));
-            ui.margin_right.set(fmt(margins[2]));
-            ui.margin_top.set(fmt(margins[3]));
-            ui.rect_x0.set(fmt(media[0]));
-            ui.rect_y0.set(fmt(media[1]));
-            ui.rect_x1.set(fmt(media[2]));
-            ui.rect_y1.set(fmt(media[3]));
             ui.error.set(String::new());
             ui.boxes_open.set(true);
         });
+        show_box(ui);
     });
+}
+
+/// Fills the margins and the rectangle with the chosen box of the page being
+/// read.
+fn show_box(ui: Ui) {
+    let Some(doc) = ui.doc.get_untracked() else { return };
+    let kind = ui.box_kind.get_untracked();
+    let all = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
+    let boxes = all.get(doc.current.get_untracked()).copied().unwrap_or([[0.0; 4]; 5]);
+    let (media, chosen) = (boxes[0], boxes[kind.index()]);
+    let margins = [chosen[0] - media[0], chosen[1] - media[1], media[2] - chosen[2], media[3] - chosen[3]];
+    let fmt = |v: f64| if (v - v.round()).abs() < 1e-6 { format!("{v:.0}") } else { format!("{v:.2}") };
+    let fields = [ui.margin_left, ui.margin_bottom, ui.margin_right, ui.margin_top];
+    let corners = [ui.rect_x0, ui.rect_y0, ui.rect_x1, ui.rect_y1];
+    batch(|| {
+        for (field, margin) in fields.iter().zip(margins) {
+            field.set(fmt(margin.max(0.0)));
+        }
+        for (field, corner) in corners.iter().zip(chosen) {
+            field.set(fmt(corner));
+        }
+    });
+}
+
+/// The margins and the rectangle the Set Page Boxes dialog shows.
+#[cfg(test)]
+pub fn box_fields() -> ([f64; 4], [f64; 4]) {
+    let ui = try_ui().unwrap();
+    let read = |fields: [Signal<String>; 4]| fields.map(|f| f.get_untracked().parse().unwrap());
+    (
+        read([ui.margin_left, ui.margin_bottom, ui.margin_right, ui.margin_top]),
+        read([ui.rect_x0, ui.rect_y0, ui.rect_x1, ui.rect_y1]),
+    )
+}
+
+#[cfg(test)]
+pub fn choose_trim() {
+    try_ui().unwrap().box_kind.set(BoxKind::Trim);
 }
 
 fn confirm_boxes(ui: Ui) {
@@ -792,7 +787,11 @@ fn boxes_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_2()
             .child(div().w(px(64.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(text_input(field).text_size(t.scaled(13.)).placeholder("0")))
+            .child(
+                div()
+                    .flex_1()
+                    .child(text_input(field).aria_label(label).text_size(t.scaled(13.)).placeholder("0")),
+            )
     };
     div()
         .flex()
@@ -810,11 +809,11 @@ fn boxes_body(ui: Ui) -> impl IntoElement {
                 .items_center()
                 .gap_3()
                 .child(div().w(px(64.)).text_size(t.scaled(12.)).text_color(t.muted).child("Box"))
-                .child(div().w(px(180.)).child(select(
+                .child(div().w(px(180.)).child(ripplet::labelled("Box", select(
                     "page-box-box",
                     ui.box_kind,
                     BoxKind::ALL.into_iter().map(|b| (b, SharedString::from(b.label()))).collect(),
-                ))),
+                )))),
         )
         .child(
             div()
@@ -1025,7 +1024,7 @@ fn open_number(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&targets));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &targets));
             ui.number_from.set(from.to_string());
             ui.number_to.set((to.max(from)).min(n).to_string());
             ui.number_style.set(NumberStyle::Decimal);
@@ -1070,7 +1069,7 @@ fn number_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(80.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     div()
         .flex()
@@ -1266,7 +1265,7 @@ fn command_rotate_dialog(ws: Workspace, args: &Args) -> CommandResult {
 fn open_rotate(doc: Doc) {
     let Some(ui) = try_ui() else { return };
     let targets = default_targets(doc);
-    let pages = if targets.len() > 1 || doc.selected.get_untracked().is_empty() {
+    let pages = if doc.selected.with_untracked(|s| s.is_empty()) {
         (0..doc.page_count()).collect::<Vec<_>>()
     } else {
         targets
@@ -1274,7 +1273,7 @@ fn open_rotate(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&pages));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &pages));
             ui.rotate_choice.set(RotateChoice::Cw90);
             ui.rotate_orientation.set(OrientationChoice::Both);
             ui.rotate_subset.set(SubsetChoice::All);
@@ -1313,7 +1312,7 @@ fn rotate_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(80.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     div()
         .flex()
@@ -1459,7 +1458,7 @@ fn open_properties(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&pages));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &pages));
             ui.tab_order.set(order);
             ui.error.set(String::new());
             ui.props_open.set(true);
@@ -1493,11 +1492,14 @@ fn properties_body(ui: Ui) -> impl IntoElement {
                 .text_color(t.muted)
                 .child("Choose the tab order for the pages' form fields and links."),
         )
-        .child(select(
-            "page-props-order",
-            ui.tab_order,
-            TabOrderChoice::ALL.into_iter().map(|o| (o, SharedString::from(o.label()))).collect(),
-        ))
+        .child(
+            select(
+                "page-props-order",
+                ui.tab_order,
+                TabOrderChoice::ALL.into_iter().map(|o| (o, SharedString::from(o.label()))).collect(),
+            )
+            .aria_label("Tab order"),
+        )
         .child(
             div()
                 .flex()
@@ -1541,7 +1543,7 @@ fn read_replace_source(path: &std::path::Path) -> Result<(String, Arc<Vec<u8>>, 
     let name =
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let bytes = Arc::new(bytes);
-    let pages = with_session(|s| s.page_count_of(&name, &bytes)).map_err(|e| e.to_string())?;
+    let pages = crate::doc::worker_session().page_count_of(&name, &bytes).map_err(|e| e.to_string())?;
     Ok((name, bytes, pages))
 }
 
@@ -1589,16 +1591,9 @@ fn apply_replace(
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = try_ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            for open in [ui.boxes_open, ui.number_open, ui.rotate_open, ui.props_open, ui.replace_open] {
-                open.set(false);
-            }
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.boxes_open, ui.number_open, ui.rotate_open, ui.props_open, ui.replace_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
     // However it is closed, the file to take pages from isn't kept.
     effect(move || {
         if !ui.replace_open.get() {
@@ -1611,7 +1606,7 @@ pub fn watch_active(ws: Workspace) {
 fn open_replace_modal(doc: Doc, source: ReplaceSource, pages: Vec<usize>) {
     let Some(ui) = try_ui() else { return };
     let src_from = 1usize;
-    let range = range_text(&pages);
+    let range = doc::page_range_text(&doc.pages.get_untracked(), &pages);
     REPLACE.with(|slot| *slot.borrow_mut() = Some(source.clone()));
     untrack(|| {
         batch(|| {
@@ -1676,9 +1671,14 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
     }
     spawn_local(async move {
         if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Pages")).await
-            && let Some(path) = paths.first()
+            && let Some(path) = paths.into_iter().next()
         {
-            match read_replace_source(path) {
+            let from = path.clone();
+            let read = spawn_background(async move { read_replace_source(&from) }).await;
+            if !doc::still_open(doc) {
+                return;
+            }
+            match read {
                 Ok((name, bytes, source_pages)) => {
                     let source = ReplaceSource {
                         doc: doc.id,
@@ -1775,7 +1775,7 @@ fn replace_body(ui: Ui) -> impl IntoElement {
                 .child(
                     div().flex_1().child(
                         text_input(ui.replace_src_from)
-                            .key("replace-src-from")
+                            .aria_label("From page").key("replace-src-from")
                             .text_size(t.scaled(13.))
                             .placeholder("1"),
                     ),

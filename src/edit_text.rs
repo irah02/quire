@@ -81,10 +81,10 @@ enum GestureKind {
     /// drag moves the paragraph.
     Text { block: usize, start_view: [f32; 2], start_user: [f64; 2], original: [f64; 4], moved: bool },
     /// A press inside an image moves it.
-    ImageMove { start_user: [f64; 2], original: [f64; 4] },
+    ImageMove { start_user: [f64; 2], original: [f64; 4], moved: bool },
     /// A press on a selected image's corner resizes it, keeping the opposite
     /// corner fixed; the two booleans say which user-space side moves.
-    ImageResize { x_high: bool, y_high: bool, original: [f64; 4] },
+    ImageResize { x_high: bool, y_high: bool, start_user: [f64; 2], original: [f64; 4], moved: bool },
 }
 
 /// A drag in progress. Its preview is in PDF user space and updated in a
@@ -246,7 +246,9 @@ pub fn on_document_changed(doc: Doc) {
         cache.images.retain(|(id, _), _| *id != doc.id);
     });
     if let Some(ui) = try_ui() {
-        if ui.editing.get_untracked().is_some_and(|e| e.doc == doc.id) {
+        // What is being typed stays while its paragraph does: turning the page
+        // or hiding a layer leaves it as it was.
+        if ui.editing.get_untracked().is_some_and(|e| e.doc == doc.id) && !still_there(doc) {
             clear_editing_state(Some(ui));
         }
         if ui.image.get_untracked().is_some_and(|s| s.doc == doc.id) {
@@ -256,6 +258,25 @@ pub fn on_document_changed(doc: Doc) {
             untrack(|| ui.gesture.set(None));
         }
     }
+}
+
+/// Whether the open paragraph is still in the changed document, unchanged. Its
+/// place on the page is then read again.
+fn still_there(doc: Doc) -> bool {
+    ORIGIN.with(|origin| {
+        let mut origin = origin.borrow_mut();
+        let Some(origin) = origin.as_mut().filter(|o| o.doc == doc.id) else { return false };
+        let pages = doc.pages.get_untracked();
+        let blocks = blocks_for(doc, doc.look.get_untracked(), origin.page);
+        let (Some(info), Some(block)) = (pages.get(origin.page), blocks.get(origin.block)) else {
+            return false;
+        };
+        if block.editor_text != origin.text {
+            return false;
+        }
+        origin.fit = fit_of(doc, origin.page, info, block);
+        true
+    })
 }
 
 fn clear_editing_state(ui: Option<Ui>) {
@@ -358,6 +379,16 @@ pub fn has_open_edit(doc: Doc) -> bool {
                 && (draft != o.text || style_from_signals(ui, o) != BlockStyle::default())
         })
     })
+}
+
+/// What applying the open editor would do to `doc`, for a backup.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    let ui = try_ui()?;
+    let editing = ui.editing.get_untracked().filter(|_| untrack(|| has_open_edit(doc)))?;
+    let style = ORIGIN.with(|o| o.borrow().as_ref().map(|o| style_from_signals(ui, o)))?;
+    let text = ui.draft.get_untracked();
+    let style = kept_on_page(doc, editing.page, editing.block, &text, style);
+    Some(Edit::EditTextBlock { page: editing.page, block: editing.block, text, style })
 }
 
 /// Applies the open editor when it belongs to `doc`, returning whether an
@@ -919,11 +950,13 @@ fn kept_on_page(doc: Doc, page: usize, index: usize, text: &str, style: BlockSty
     let (before, drawn) = (user_rect_view(info, block.rect), user_rect_view(info, drawn));
     let left = before[0] + style.offset.map_or(0.0, |_| drawn[0] - before[0]);
     let width = room(doc, page, info) - left;
+    // What is seen may be larger than the page's own units.
+    let unit = crate::measure::user_unit(doc, page) as f32;
     // Centred and right-aligned text grows to the left as well: that is the engine's to place.
-    if drawn[2] - left <= width + 0.5 || drawn[0] < left - 0.5 || width < block.size as f32 * 2.0 {
+    if drawn[2] - left <= width + 0.5 || drawn[0] < left - 0.5 || width < block.size as f32 * unit * 2.0 {
         return style;
     }
-    BlockStyle { width: Some(f64::from(width)), ..style }
+    BlockStyle { width: Some(f64::from(width / unit)), ..style }
 }
 
 /// Where a paragraph would be drawn with this text and style, in user space.
@@ -1082,7 +1115,9 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32), window: &mut Windo
     let Some(origin) = ORIGIN.with(|o| o.borrow().clone()) else { return div().into_any_element() };
     match origin.fit.clone().filter(|_| layout.rotation == 0) {
         Some(fit) => in_place(doc, ui, editing, &origin, &fit, layout, rect, scroll, window),
-        None => boxed(ui, layout, rect, block.rows.len() > 1),
+        None => {
+            boxed(ui, crate::measure::user_unit(doc, editing.page) as f32, layout, rect, block.rows.len() > 1)
+        }
     }
 }
 
@@ -1131,9 +1166,10 @@ fn in_place(
         strikethrough: None,
     };
     let text_system = window.text_system().clone();
-    let mut font_px = points.max(1.0) * zoom;
+    let unit = crate::measure::user_unit(doc, editing.page) as f32;
+    let mut font_px = points.max(1.0) * unit * zoom;
     if own && bold == origin.bold {
-        let measure = px(origin.size as f32);
+        let measure = px(origin.size as f32 * unit);
         // Justified lines are stretched: the least stretched one tells.
         let wider =
             fit.rows.iter().filter(|(text, _)| text.trim().chars().count() > 2).map(|(text, drawn)| {
@@ -1219,11 +1255,11 @@ fn in_place(
 }
 
 /// The editor for text that is turned, as a plain box over it.
-fn boxed(ui: Ui, layout: &Layout, rect: [f32; 4], multiline: bool) -> AnyElement {
+fn boxed(ui: Ui, unit: f32, layout: &Layout, rect: [f32; 4], multiline: bool) -> AnyElement {
     let t = use_theme();
     let serial = ui.serial.get();
     let zoom = layout.zoom.max(f32::MIN_POSITIVE);
-    let font_px = (ui.size.get().max(1.0) * zoom).clamp(6.0, 300.0);
+    let font_px = (ui.size.get().max(1.0) * unit * zoom).clamp(6.0, 300.0);
     let w = (rect[2] - rect[0]).max(font_px * 4.0).max(120.0);
     let h = (rect[3] - rect[1]).max(font_px * 1.2 + 8.0).max(28.0);
     let selector = format!("edit-text-editor-{serial}");
@@ -1284,6 +1320,9 @@ fn open_editor(doc: Doc, page: usize, block_index: usize) -> Result<Value, Strin
     let ui = ui();
     let text = block.editor_text.clone();
     let fit = doc.pages.get_untracked().get(page).and_then(|info| fit_of(doc, page, info, block));
+    if ui.editing.get_untracked().is_some_and(|open| open.doc != doc.id) {
+        return Err(waits_elsewhere());
+    }
     ORIGIN.with(|origin| {
         *origin.borrow_mut() = Some(OriginStyle {
             doc: doc.id,
@@ -1340,7 +1379,8 @@ fn family_choice(code: u8) -> Option<FontFamily> {
 fn style_from_signals(ui: Ui, origin: &OriginStyle) -> BlockStyle {
     let mut style = BlockStyle::default();
     let size = f64::from(ui.size.get_untracked()).clamp(1.0, 500.0);
-    if (size - origin.size).abs() > 0.01 {
+    // The field holds 1 to 500: larger text left alone keeps its size.
+    if (size - origin.size.clamp(1.0, 500.0)).abs() > 0.01 {
         style.size = Some(size);
     }
     let color = hsla_to_rgb(ui.color.get_untracked());
@@ -1410,6 +1450,11 @@ fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
     })))
 }
 
+/// Text typed in another document that couldn't be applied stays there.
+fn waits_elsewhere() -> String {
+    "Text you typed in another document is still open there: finish it first".to_string()
+}
+
 /// Discards the open editor without changing the document.
 fn cancel_edit() {
     clear_editing_state(try_ui());
@@ -1442,7 +1487,10 @@ pub fn pointer_down(
     if ui.gesture.get_untracked().is_some() {
         untrack(|| ui.gesture.set(None));
     }
-    if ui.editing.get_untracked().is_some() {
+    if let Some(editing) = ui.editing.get_untracked() {
+        if editing.doc != doc.id {
+            return Err(waits_elsewhere());
+        }
         commit_text(doc)?;
     }
     let Some(page) = layout.page_at_point(content.0, content.1) else {
@@ -1474,7 +1522,13 @@ pub fn pointer_down(
                         doc: doc.id,
                         page,
                         index: Some(sel.index),
-                        kind: GestureKind::ImageResize { x_high, y_high, original: image.rect },
+                        kind: GestureKind::ImageResize {
+                            x_high,
+                            y_high,
+                            start_user: info.view_to_user_f64(f64::from(view_pt[0]), f64::from(view_pt[1])),
+                            original: image.rect,
+                            moved: false,
+                        },
                         preview: image.rect,
                     }));
                 });
@@ -1527,7 +1581,7 @@ pub fn pointer_down(
                 doc: doc.id,
                 page,
                 index: Some(index),
-                kind: GestureKind::ImageMove { start_user, original: image.rect },
+                kind: GestureKind::ImageMove { start_user, original: image.rect, moved: false },
                 preview: image.rect,
             }));
         });
@@ -1552,6 +1606,10 @@ pub fn pointer_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content: (f32
     };
     let user_pt = info.view_to_user_f64(f64::from(view_pt[0]), f64::from(view_pt[1]));
     let zoom = layout.zoom.max(f32::MIN_POSITIVE);
+    // A hand that shakes while it clicks doesn't move the picture.
+    let far = |from: [f64; 2]| {
+        (user_pt[0] - from[0]).hypot(user_pt[1] - from[1]) * f64::from(zoom) > f64::from(DRAG_PX)
+    };
     match &mut gesture.kind {
         GestureKind::Text { start_view, start_user, original, moved, .. } => {
             let travel = (view_pt[0] - start_view[0]).hypot(view_pt[1] - start_view[1]) * zoom;
@@ -1563,11 +1621,19 @@ pub fn pointer_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content: (f32
                 gesture.preview = [original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy];
             }
         }
-        GestureKind::ImageMove { start_user, original } => {
+        GestureKind::ImageMove { start_user, original, moved } => {
+            *moved |= far(*start_user);
+            if !*moved {
+                return;
+            }
             let (dx, dy) = (user_pt[0] - start_user[0], user_pt[1] - start_user[1]);
             gesture.preview = [original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy];
         }
-        GestureKind::ImageResize { x_high, y_high, original } => {
+        GestureKind::ImageResize { x_high, y_high, start_user, original, moved } => {
+            *moved |= far(*start_user);
+            if !*moved {
+                return;
+            }
             let mut r = *original;
             if *x_high {
                 r[2] = user_pt[0].max(r[0] + MIN_IMAGE_SIDE);
@@ -1737,13 +1803,20 @@ fn resolve_image_index(ui: Ui, doc: Doc, page: usize, args: &Args) -> Result<usi
     Err("Pass index (0-based) or select an image first".to_string())
 }
 
+/// How far a page is turned on the screen: by itself, and by the view.
+fn seen_turned(doc: Doc, info: &PageInfo) -> u16 {
+    info.rotation + crate::viewer::layout_of(doc.id).map_or(0, |l| l.rotation)
+}
+
 fn parse_image_action(args: &Args, default: Option<&str>) -> Result<String, String> {
-    let raw = if let Some(action) = args.opt::<String>("action")? {
+    // What the caller made of the arguments comes first: `action` may only
+    // have said that it is about an image.
+    let raw = if let Some(action) = default {
+        action.to_string()
+    } else if let Some(action) = args.opt::<String>("action")? {
         action
     } else if let Some(action) = args.opt::<String>("image_action")? {
         action
-    } else if let Some(action) = default {
-        action.to_string()
     } else {
         "list".to_string()
     };
@@ -1844,11 +1917,11 @@ fn image_action_command(
             apply_image_change(doc, page, index, ImageEdit::RotateBy(degrees), "rotate", true)
         }
         "flip-horizontal" | "flip-h" => {
-            let horizontal = info.rotation % 180 == 0;
+            let horizontal = seen_turned(doc, &info).is_multiple_of(180);
             apply_image_change(doc, page, index, ImageEdit::Flip { horizontal }, "flip-horizontal", true)
         }
         "flip-vertical" | "flip-v" => {
-            let horizontal = info.rotation % 180 != 0;
+            let horizontal = !seen_turned(doc, &info).is_multiple_of(180);
             apply_image_change(doc, page, index, ImageEdit::Flip { horizontal }, "flip-vertical", true)
         }
         "arrange" => {
@@ -2227,7 +2300,10 @@ pub fn toolbar(doc: Doc) -> Component {
                                     .gap_1()
                                     .text_size(t.scaled(11.))
                                     .text_color(t.muted)
-                                    .child("Changes apply to the whole paragraph when you press Apply or Cmd+Enter.")
+                                    .child(format!(
+                                        "Changes apply to the whole paragraph when you press Apply or {}.",
+                                        command::format_keys("mod-enter")
+                                    ))
                                     .child("Font and bold/italic changes use the standard faces; other text keeps its source font.")
                                     .child("Right-to-left and complex-script formatting limits are checked by the engine."),
                             ),
@@ -2403,7 +2479,7 @@ fn command_edit_text(ws: Workspace, args: &Args) -> CommandResult {
             } else if has("opacity") {
                 "opacity"
             } else if has("dx") && has("dy") {
-                "move-by"
+                "move"
             } else {
                 "list"
             };
@@ -2490,11 +2566,13 @@ fn command_apply(ws: Workspace) -> CommandResult {
 fn command_cancel(ws: Workspace) -> CommandResult {
     let doc = ws.doc();
     let ui = ui();
-    let had_editing = ui.editing.get_untracked().is_some();
+    let had_editing = ui.editing.get_untracked().is_some_and(|e| doc.is_some_and(|d| d.id == e.doc));
     let had_image = ui.image.get_untracked().is_some();
     let had_gesture = ui.gesture.get_untracked().is_some();
     if had_editing || had_image || had_gesture {
-        cancel_edit();
+        if had_editing {
+            cancel_edit();
+        }
         untrack(|| {
             ui.image.set(None);
             ui.gesture.set(None);

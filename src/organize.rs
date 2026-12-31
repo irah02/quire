@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::view::use_theme;
@@ -182,10 +182,22 @@ pub fn insert_blank(doc: Doc) -> Result<Value, String> {
 
 /// Reads `path` and inserts all of its pages after the selection.
 pub fn insert_from_file(doc: Doc, path: &Path) -> Result<Value, String> {
+    let (name, bytes) = read_source(path)?;
+    insert_bytes(doc, name, bytes)
+}
+
+/// [`insert_from_file`] that reads the file in the background: it may be
+/// large, or far away.
+pub async fn insert_read(doc: Doc, path: PathBuf) -> Result<(), String> {
+    let (name, bytes) = spawn_background(async move { read_source(&path) }).await?;
+    if crate::doc::still_open(doc) { insert_bytes(doc, name, bytes).map(|_| ()) } else { Ok(()) }
+}
+
+fn read_source(path: &Path) -> Result<(String, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
     let name =
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    insert_bytes(doc, name, bytes)
+    Ok((name, bytes))
 }
 
 /// Inserts pages from in-memory PDF bytes after the selection.
@@ -491,14 +503,7 @@ fn move_dialog() -> Option<MoveDialog> {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: crate::doc::Workspace) {
     let Some(dialog) = move_dialog() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || dialog.doc.get_untracked().map(|d| d.id),
-        move || {
-            dialog.open.set(false);
-            dialog.doc.set(None);
-        },
-    );
+    crate::doc::close_with_document(ws, dialog.open, move || dialog.doc.get().map(|d| d.id));
 }
 
 /// Asks for a destination page for `pages.move-to` when it is run from a
@@ -533,6 +538,12 @@ fn confirm_move(dialog: MoveDialog) {
 pub fn dialog() -> AnyElement {
     let Some(dialog) = move_dialog() else { return div().into_any_element() };
     crate::view::dialog(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
+}
+
+/// Whether the grid of `doc` takes the keys. Its commands are still there, and
+/// asked by the menus, for a moment after the document was closed.
+fn organizing(doc: Doc) -> bool {
+    doc.is_open() && doc.organize.get_untracked()
 }
 
 fn move_dialog_body(dialog: MoveDialog) -> impl IntoElement {
@@ -702,6 +713,7 @@ pub fn view(doc: Doc) -> Component {
         let drag_pages = signal(Option::<Vec<usize>>::None);
         let drag_start = signal(Option::<(f32, f32)>::None);
         let drag_moved = signal(false);
+        let pressed = signal(None);
         let drag_gap = signal(Option::<usize>::None);
         let revealed = signal(Option::<usize>::None);
         let state = GridState {
@@ -712,6 +724,7 @@ pub fn view(doc: Doc) -> Component {
             drag_pages,
             drag_start,
             drag_moved,
+            pressed,
             drag_gap,
             revealed,
         };
@@ -724,7 +737,7 @@ pub fn view(doc: Doc) -> Component {
                 .description("Select every page")
                 .keys("mod-a")
                 .yield_to_text_input()
-                .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
+                .enabled_when(move || organizing(doc) && doc.page_count() > 0)
                 .run_with(move |_| select_all(doc)),
         );
 
@@ -744,7 +757,7 @@ pub fn view(doc: Doc) -> Component {
                     })
                     .keys(keys)
                     .yield_to_text_input()
-                    .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
+                    .enabled_when(move || organizing(doc) && doc.page_count() > 0)
                     .run_with(move |_| match run {
                         0 => copy_pages(doc, false),
                         1 => copy_pages(doc, true),
@@ -762,7 +775,7 @@ pub fn view(doc: Doc) -> Component {
                 navigate(doc, dx, dy, state);
             }
         };
-        let enabled = move || doc.organize.get_untracked();
+        let enabled = move || organizing(doc);
         shortcut_when("left", enabled, nav(-1, 0));
         shortcut_when("right", enabled, nav(1, 0));
         shortcut_when("up", enabled, nav(0, -1));
@@ -782,6 +795,8 @@ struct GridState {
     drag_pages: Signal<Option<Vec<usize>>>,
     drag_start: Signal<Option<(f32, f32)>>,
     drag_moved: Signal<bool>,
+    /// The selected page under the pointer when it was pressed.
+    pressed: Signal<Option<usize>>,
     drag_gap: Signal<Option<usize>>,
     revealed: Signal<Option<usize>>,
 }
@@ -913,7 +928,12 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
                     doc.select_anchor.set(Some(i));
                     doc.current.set(i);
                 } else {
-                    doc.selected.set(BTreeSet::from([i]));
+                    // One of several selected: they may be about to be
+                    // dragged. Released where it is, it is selected alone.
+                    if !doc.selected.with_untracked(|s| s.contains(&i)) {
+                        doc.selected.set(BTreeSet::from([i]));
+                    }
+                    state.pressed.set(Some(i));
                     doc.select_anchor.set(Some(i));
                     doc.current.set(i);
                 }
@@ -945,6 +965,10 @@ fn render(doc: Doc, state: GridState) -> impl IntoElement {
                 let moved = state.drag_moved.get_untracked();
                 let pages = state.drag_pages.get_untracked();
                 let gap = state.drag_gap.get_untracked();
+                if let Some(i) = state.pressed.get_untracked().filter(|_| !moved) {
+                    doc.selected.set(BTreeSet::from([i]));
+                }
+                state.pressed.set(None);
                 state.drag_pages.set(None);
                 state.drag_start.set(None);
                 state.drag_moved.set(false);

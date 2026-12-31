@@ -40,6 +40,8 @@ struct Ui {
 }
 
 thread_local! {
+    /// The document the console log is about.
+    static LOG_OF: std::cell::Cell<Option<DocId>> = const { std::cell::Cell::new(None) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
 }
@@ -101,8 +103,31 @@ pub fn forget(doc: DocId) {
     }
 }
 
+/// The log is about one document at a time: another's starts empty.
+fn show_log_of(ui: Ui, doc: Option<DocId>) {
+    if LOG_OF.replace(doc) != doc {
+        ui.log.set(Vec::new());
+    }
+}
+
+/// Shows what the scripts of `doc` said by themselves, as it opened or was
+/// edited: messages as notices, the rest in the console.
+pub fn report(doc: Doc) {
+    let Some(ui) = try_ui() else { return };
+    let said = with_session(|s| s.take_js_output(doc.id));
+    for alert in &said.alerts {
+        toast::info(format!("{} says: {}", doc.name.get_untracked(), alert.text));
+    }
+    let errors = said.errors.iter().map(|e| format!("Error: {e}"));
+    let lines: Vec<String> = said.console.iter().cloned().chain(errors).collect();
+    if !lines.is_empty() {
+        untrack(|| append_log(ui, Some(doc.id), lines));
+    }
+}
+
 /// Adds lines to the console log, keeping it bounded.
-fn append_log(ui: Ui, lines: impl IntoIterator<Item = String>) {
+fn append_log(ui: Ui, doc: Option<DocId>, lines: impl IntoIterator<Item = String>) {
+    show_log_of(ui, doc);
     let mut log = ui.log.get_untracked();
     log.extend(lines);
     if log.len() > MAX_LOG_LINES {
@@ -138,20 +163,34 @@ fn request_label(request: &Request) -> String {
     }
 }
 
-/// Acts on the requests a script made and returns their names.
-fn handle_requests(doc: Doc, outcome: &Outcome) -> Vec<String> {
+/// Acts on the requests a script made and returns their names, and those
+/// Quire doesn't act on.
+fn handle_requests(doc: Doc, outcome: &Outcome) -> (Vec<String>, Vec<String>) {
     let mut notes = Vec::new();
+    let mut ignored = Vec::new();
+    let person = !command::from_automation();
     for request in &outcome.requests {
         notes.push(request_label(request));
         match request {
             Request::GoToPage(page) if *page < doc.page_count() => viewer::show_page(doc, *page),
-            Request::Print if !command::from_automation() => {
-                command::trigger("file.print", Args::new());
+            Request::Print if person => command::trigger("file.print", Args::new()),
+            Request::SaveAs if person => command::trigger("file.save-as", Args::new()),
+            Request::Zoom(percent) if percent.is_finite() && *percent > 0. => {
+                viewer::zoom_to(doc, (*percent / 100.) as f32, None);
             }
-            _ => {}
+            Request::Highlight(on) => crate::view::state().highlight_fields.set(*on),
+            Request::Focus(name) | Request::FocusField { name, .. } => crate::forms::focus_named(doc, name),
+            // Asks first, as a link does.
+            Request::LaunchUrl(address) if person => {
+                if let Err(e) = crate::links::follow_address(doc, address) {
+                    ignored.push(e);
+                }
+            }
+            Request::Beep => {}
+            _ => ignored.push(format!("Quire doesn't do this: {}", request_label(request))),
         }
     }
-    notes
+    (notes, ignored)
 }
 
 /// Runs `script` in the document's retained sandboxed runtime and returns its
@@ -178,9 +217,10 @@ fn execute(doc: Doc, script: &str, target: Option<&str>) -> Result<Value, String
             alert.title.as_ref().filter(|s| !s.is_empty()).map(|t| format!("{t}: ")).unwrap_or_default();
         lines.push(format!("{title}{}", alert.text));
     }
-    let requests = handle_requests(doc, &outcome);
+    let (requests, ignored) = handle_requests(doc, &outcome);
+    lines.extend(ignored);
     if let Some(ui) = try_ui() {
-        append_log(ui, lines);
+        append_log(ui, Some(doc.id), lines);
     }
     let alerts: Vec<Value> =
         outcome.alerts.iter().map(|m| json!({"title": m.title, "text": m.text})).collect();
@@ -196,10 +236,25 @@ fn execute(doc: Doc, script: &str, target: Option<&str>) -> Result<Value, String
     }))
 }
 
+/// Runs the script of a button in the document, showing what it says.
+pub fn press_button(doc: Doc, script: &str, field: &str) -> Result<(), String> {
+    if !with_session(|s| s.javascript()) {
+        return Err("This button runs a script, and scripts are off".to_string());
+    }
+    let done = execute(doc, script, Some(field))?;
+    for alert in done["alerts"].as_array().into_iter().flatten() {
+        toast::info(alert["text"].as_str().unwrap_or_default().to_string());
+    }
+    match done["errors"].as_array().and_then(|e| e.first()).and_then(Value::as_str) {
+        Some(error) => Err(format!("This button's script failed: {error}")),
+        None => Ok(()),
+    }
+}
+
 fn run_console_ui(ui: Ui) {
     let Some(doc) = ui.doc.get_untracked().or_else(|| WORKSPACE.with(|w| w.borrow().and_then(|ws| ws.doc())))
     else {
-        append_log(ui, ["Error: No document is open".to_string()]);
+        append_log(ui, None, ["Error: No document is open".to_string()]);
         return;
     };
     let script = ui.input.get_untracked();
@@ -208,7 +263,7 @@ fn run_console_ui(ui: Ui) {
     }
     ui.doc.set(Some(doc));
     if let Err(error) = execute(doc, &script, None) {
-        append_log(ui, [format!("Error: {error}")]);
+        append_log(ui, Some(doc.id), [format!("Error: {error}")]);
     }
 }
 
@@ -546,6 +601,9 @@ fn docjs_body(ui: Ui) -> impl IntoElement {
 /// The `tools.js_console` command.
 fn js_console_command(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
+    if let Some(ui) = try_ui() {
+        untrack(|| show_log_of(ui, Some(doc.id)));
+    }
     let clear = args.opt::<bool>("clear")?.unwrap_or(false);
     if clear && let Some(ui) = try_ui() {
         untrack(|| ui.log.set(Vec::new()));

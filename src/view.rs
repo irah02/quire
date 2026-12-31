@@ -7,8 +7,9 @@
 //! module only holds the choices every part of the UI reads.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use ripplet::gpui::{AnyWindowHandle, AsyncApp, Hsla, Window};
+use ripplet::gpui::{AnyWindowHandle, AsyncApp, Hsla, ScrollHandle, Stateful, Window};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, Variant, button};
 use ripplet::widgets::{parse_hex, to_hex};
@@ -213,6 +214,8 @@ pub struct ViewState {
     pub full_screen: Signal<bool>,
     /// Whether form fields are highlighted on the page.
     pub highlight_fields: Signal<bool>,
+    /// Whether documents may run their scripts.
+    pub scripts: Signal<bool>,
 }
 
 impl ViewState {
@@ -272,7 +275,7 @@ thread_local! {
 
 /// Creates the persisted view state and records the window for full screen.
 /// Call once in the app's root component setup.
-pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
+pub fn init(ws: crate::doc::Workspace, window: &mut Window, cx: &mut ripplet::gpui::App) {
     let mode = persisted_with(
         "view_mode",
         ViewMode::Continuous,
@@ -299,6 +302,32 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         window.appearance(),
         ripplet::gpui::WindowAppearance::Light | ripplet::gpui::WindowAppearance::VibrantLight
     ));
+    window
+        .observe_window_appearance(move |window, _| {
+            use ripplet::gpui::WindowAppearance::{Light, VibrantLight};
+            system_light.set(matches!(window.appearance(), Light | VibrantLight));
+        })
+        .detach();
+    let watcher = cx.new(|cx| {
+        // The window manager can leave full screen too.
+        cx.observe_window_bounds(window, |_: &mut (), window, _| {
+            if let Some(state) = STATE.with(|s| *s.borrow())
+                && state.full_screen.is_alive()
+                && state.full_screen.get_untracked() != window.is_fullscreen()
+            {
+                state.full_screen.set(window.is_fullscreen());
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |_: &mut (), window, _| {
+            // The key's release goes to another window.
+            if !window.is_window_active() {
+                crate::viewer::let_go_of_space();
+            }
+        })
+        .detach();
+    });
+    on_cleanup(move || drop(watcher));
     let page_gaps = persisted("view_page_gaps", true);
     let rulers = persisted("view_rulers", false);
     let mode_now = theme_mode.get_untracked();
@@ -339,8 +368,13 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         tool: signal(Tool::Select),
         read_mode: signal(false),
         full_screen: signal(false),
-        highlight_fields: signal(false),
+        highlight_fields: persisted("highlight_fields", false),
+        scripts: persisted("document_scripts", true),
     };
+    effect(move || {
+        let on = state.scripts.get();
+        crate::doc::with_session(|s| s.set_javascript(on));
+    });
     STATE.with(|s| *s.borrow_mut() = Some(state));
     GO_DIALOG.with(|d| {
         *d.borrow_mut() = Some(GoDialog {
@@ -350,6 +384,9 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
             doc: signal(None),
         });
     });
+    if let Some(go) = GO_DIALOG.with(|d| *d.borrow()) {
+        doc::close_with_document(ws, go.open, move || go.doc.get().map(|d| d.id));
+    }
     PREFS_DIALOG.with(|d| *d.borrow_mut() = Some(PrefsDialog { open: signal(false) }));
     let win = (window.window_handle(), cx.to_async());
     WINDOW.with(|w| *w.borrow_mut() = Some(win));
@@ -795,9 +832,17 @@ fn preferences_body() -> impl IntoElement {
                 .child("Page view"),
         )
         .child(checkbox("prefs-page-gaps", s.page_gaps, "Show gaps between pages"))
-        .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges"))
+        .child(checkbox("prefs-rulers", s.rulers, "Show rulers along the page view edges, in points"))
         .child(checkbox("prefs-highlight-fields", s.highlight_fields, "Highlight form fields"))
         .child(checkbox("prefs-read-mode", s.read_mode, "Read mode"))
+        .child(
+            div()
+                .text_size(t.scaled(13.))
+                .font_weight(ripplet::gpui::FontWeight::SEMIBOLD)
+                .pt_1()
+                .child("Documents"),
+        )
+        .child(checkbox("prefs-scripts", s.scripts, "Let documents run their scripts (forms that calculate)"))
         .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(format!(
             "Current: {} pages, {} theme, gaps {} · rulers {}",
             if gaps { "gapped" } else { "touching" },
@@ -820,6 +865,39 @@ pub fn dialogs() -> AnyElement {
         .child(crate::view::dialog(go.open, "Go to Page", move || go_body(go)))
         .child(crate::view::dialog(prefs_open, "Preferences", preferences_body))
         .into_any_element()
+}
+
+/// A long part of a dialog that scrolls by itself, with a bar: `most` pixels high, or as much as
+/// the window has room for besides the `rest` of the dialog, its margins, title and buttons.
+pub fn scrolling(id: &'static str, most: f32, rest: f32, content: impl IntoElement) -> Stateful<Div> {
+    thread_local! {
+        static HANDLES: RefCell<HashMap<&'static str, ScrollHandle>> = RefCell::default();
+    }
+    let scroll = HANDLES.with_borrow_mut(|h| h.entry(id).or_default().clone());
+    let height = px(most.min(window_size().1 - rest).max(120.));
+    div()
+        .id(SharedString::from(format!("{id}-box")))
+        .relative()
+        .min_w_0()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .max_h(height)
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                // Room for the ring around what has the focus, and for the bar.
+                .pl(px(3.))
+                .pr(px(12.))
+                .py(px(3.))
+                .child(content),
+        )
+        .child(scrollbar(id, &scroll))
+        // Opened again, it starts at the top.
+        .child(component(move || {
+            on_cleanup(move || HANDLES.with_borrow_mut(|h| drop(h.remove(id))));
+            |_, _| div()
+        }))
 }
 
 /// Restores the persisted two-up choices (used by `--two-paged` before the

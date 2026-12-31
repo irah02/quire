@@ -172,6 +172,24 @@ pub fn init() {
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
+/// Closes the dialogs here when another document is in front, or none: they
+/// would mark or change that one.
+pub fn watch_active(ws: Workspace) {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
+    let before = std::cell::Cell::new(ws.active.get_untracked());
+    effect(move || {
+        let active = ws.active.get();
+        if before.replace(active) != active {
+            untrack(|| {
+                for open in [ui.confirm_open, ui.pages_open, ui.search_open] {
+                    open.set(false);
+                }
+                PENDING_APPLY.with(|p| p.borrow_mut().take());
+            });
+        }
+    });
+}
+
 fn prefs() -> RedactPrefs {
     PREFS.with(|p| p.borrow().clone())
 }
@@ -392,6 +410,11 @@ fn command_mark_selection(ws: Workspace) -> CommandResult {
 fn command_mark_matches(ws: Workspace) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
     ensure_editable(doc)?;
+    if find::is_searching(doc) {
+        return Err(
+            "Still searching: mark the matches when all pages are read, so that none is missed".into()
+        );
+    }
     let matches = find::current_matches(doc);
     if matches.is_empty() {
         return Err("There are no find matches to mark; search with find.search first".to_string());
@@ -463,6 +486,9 @@ fn apply_redactions(doc: Doc, pages: Option<Vec<usize>>) -> Result<Value, String
     );
     if elsewhere.total() > 0 {
         message.push_str(" Removed text still appears in other places; Sanitize removes them.");
+    }
+    if elsewhere.unsearched {
+        message.push_str(" Some text couldn't be read, so other places weren't searched for it.");
     }
     toast::success(message);
     Ok(json!({
@@ -680,7 +706,7 @@ fn props_body(ui: Ui) -> impl IntoElement {
             .items_center()
             .gap_3()
             .child(div().w(px(100.)).text_size(t.scaled(12.)).text_color(t.muted).child(label))
-            .child(div().flex_1().child(control))
+            .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     let fonts: Vec<(usize, SharedString)> =
         OverlayFont::ALL.iter().enumerate().map(|(i, f)| (i, SharedString::from(f.name()))).collect();
@@ -780,12 +806,18 @@ fn mark_pages(doc: Doc, pages: &[usize]) -> Result<Value, String> {
     if infos.is_empty() {
         return Err("The document has no pages".to_string());
     }
+    // All of the page, with what a crop hides: that is in the file too.
+    let boxes = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
     let mut edits = Vec::new();
     let mut marked = Vec::new();
     for &page in pages {
         let Some(info) = infos.get(page) else { continue };
-        let c = info.crop;
-        let quad = rect_quad([c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+        let mut c = info.crop.map(f64::from);
+        if let Some(b) = boxes.get(page) {
+            let m = b[0]; // The media box.
+            c = [c[0].min(m[0]), c[1].min(m[1]), c[2].max(m[2]), c[3].max(m[3])];
+        }
+        let quad = rect_quad(c);
         edits.push(mark_edit(page, vec![quad], None));
         marked.push(page + 1);
     }
@@ -1009,9 +1041,21 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     // Also in hidden layers: they are in the file, for anyone to show.
     let layers = doc.layers.get_untracked();
     config.layers = Arc::new(layers.iter().map(|l| (l.id.0 as i32, i32::from(l.id.1), true)).collect());
+    config.hide_comments = false;
     let (source, _) =
         crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
-    let infos = doc.pages.get_untracked().clone();
+    let mut infos = doc.pages.get_untracked().clone();
+    // What a page's crop hides is in the file too, and searched without it.
+    let hides = |b: &[[f64; 4]; 5]| {
+        let (media, crop) = (b[0], b[1]);
+        crop[0] > media[0] + 0.5
+            || crop[1] > media[1] + 0.5
+            || crop[2] < media[2] - 0.5
+            || crop[3] < media[3] - 0.5
+    };
+    let boxes = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
+    let cropped: Vec<usize> = pages.iter().copied().filter(|&p| boxes.get(p).is_some_and(hides)).collect();
+    let whole = if cropped.is_empty() { None } else { Some(crate::doc::WorkerCopy::of(doc.id)?) };
     let slot: Arc<Mutex<(FoundMarks, Vec<usize>)>> = Arc::default();
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
@@ -1019,6 +1063,16 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     jobs::run(
         "Finding text to redact…",
         move |ctx| {
+            let mut bytes = bytes;
+            if let Some(copy) = whole {
+                let (mut session, id) = copy.open()?;
+                let (which, spec) = (pdfcraft_engine::PageBox::Crop, pdfcraft_engine::BoxSpec::Remove);
+                let uncrop = Edit::SetPageBox { pages: cropped, which, spec };
+                session.apply(id, uncrop).map_err(|e| e.to_string())?;
+                let open = session.get(id).ok_or("The document is no longer open")?;
+                bytes = open.bytes.clone();
+                infos = Arc::new(crate::doc::page_infos(open));
+            }
             let mut renderer = PageRenderer::new(bytes, config);
             let total = pages.len().max(1);
             let mut found: FoundMarks = Vec::new();
@@ -1038,6 +1092,9 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
                     unread.push(page);
                     continue;
                 };
+                if text.truncated {
+                    unread.push(page);
+                }
                 let hits = match &spec_work {
                     SearchSpec::Phrase { text: needle, case_sensitive, whole_words } => {
                         text.find_opts(needle, *case_sensitive, *whole_words)

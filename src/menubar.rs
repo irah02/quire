@@ -203,6 +203,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                     ],
                 ),
                 Sep,
+                Cmd("aloud.toggle"),
                 Cmd("view.read-mode"),
                 Cmd("view.full-screen"),
                 Submenu(
@@ -244,6 +245,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                         Cmd("edit.text"),
                         Cmd("edit.image"),
                         Cmd("edit.link"),
+                        Cmd("fonts.download"),
                         Sep,
                         Cmd("edit.watermark"),
                         Cmd("edit.header_footer"),
@@ -493,6 +495,11 @@ pub fn bar(ws: Workspace) -> Component {
         // closes one may be on its way to the name of another.
         let unfolded = signal(false);
         let opens: Vec<Signal<bool>> = menus.iter().map(|m| m.2).collect();
+        // F10, and Left and Right from menu to menu. A Mac has its own.
+        if !cfg!(target_os = "macos") {
+            let menus = opens.clone();
+            ripplet::menu_bar_keys(move || menus.clone());
+        }
         let any_open = memo(move |_| opens.iter().filter(|o| o.get()).count() > 0);
         watch(
             move || any_open.get(),
@@ -561,7 +568,7 @@ pub fn bar(ws: Workspace) -> Component {
                                 .for_each(|o| o.set(false));
                         }
                     })
-                    .on_click(move |_, _, _| open.update(|o| *o = !*o))
+                    .on_click(|_, _, _| {})
                     .child(name);
                 menu(("quire-menu", i), open, trigger, move || items(ws, &entries)).key(("quire-menu", i))
             }))

@@ -44,9 +44,11 @@ A fast, native PDF reader and workbench for the desktop, built with
   editable), compare two versions of a document word by word and visually, check and convert to
   PDF/A, and export to Word, PowerPoint, HTML, RTF, text or images.
 * **Forms.** Fill forms with the mouse or the keyboard, detect blank fields in a flat document, and author
-  fields by hand. Buttons work, and a switch in Preferences turns the scripts in documents off.
+  fields by hand. Press a signature field to sign it. Buttons work, and a switch in Preferences turns the scripts in documents off.
 * **Screen readers.** They read the document as well as the buttons: headings, lists, tables and picture
   descriptions where the PDF has them, and paragraphs in reading order where it doesn't.
+* **Many languages.** Add text, comments and form answers in Arabic, Hindi, Chinese, Japanese, Korean, Thai and other
+  scripts. Quire writes Latin, Greek and Cyrillic by itself, and asks once before it downloads the font for another.
 * **Printing.** Choose a printer, both sides, black and white, and fit pages to its paper.
 * **Find.** Ctrl+F searches the whole document as you type. Text is extracted on a background
   thread, every match is highlighted and the current one is scrolled into view. Match case and
@@ -65,8 +67,8 @@ A fast, native PDF reader and workbench for the desktop, built with
   them up. Each card's source leads back to where you read it. Keep as many boards as you like.
 * **Updates itself.** Quire looks for a new version once a day, says what's new, and installs it when
   you agree, after checking its signature. Help → Check for Updates Automatically turns that off;
-  it is the only thing Quire goes online for by itself. The voice (174 MB) and the files for recognizing
-  text (12 MB) are downloaded once, when you first need them and say yes.
+  it is the only thing Quire goes online for by itself. The voice (174 MB), the files for recognizing
+  text (12 MB) and further fonts are downloaded once, when you first need them and say yes.
 * **Organize pages.** Ctrl+Shift+O opens a virtualized grid of page thumbnails with a toolbar,
   click/Ctrl-click/Shift-click selection, keyboard navigation and drag reordering. Rotate,
   delete, insert blank pages or pages from another PDF, duplicate, reverse and move pages;
@@ -119,12 +121,12 @@ A fast, native PDF reader and workbench for the desktop, built with
 Measured in December 2026 on one Linux computer, with the same 1276-page text PDF, window size and
 input for each app. Numbers will differ on yours; `bench/` has the script.
 
-| | Quire 0.5.2 | PdfCraft 0.23.2 | Okular 26.08.3 |
+| | Quire 0.6.0 | PdfCraft 0.23.2 | Okular 26.08.3 |
 |---|---|---|---|
-| Launch to a page with text on screen | 0.38 s | 0.30 s | 0.18 s |
-| Jump to the last page | 0.06 s | 0.09 s | 0.25 s (0.07–0.25) |
-| Memory after opening (PSS) | 171 MB | 265 MB | 113 MB |
-| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.5 s / page 19 | 0.7 s / page 15 |
+| Launch to a page with text on screen | 0.32 s | 0.31 s | 0.19 s |
+| Jump to the last page | 0.05 s | 0.09 s | 0.07 s (0.03–0.25) |
+| Memory after opening (PSS) | 179 MB | 273 MB | 123 MB |
+| 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.7 s / page 21 | 0.7 s / page 15 |
 | Blank pages seen while scrolling | 0 | 0 | 0 |
 
 Okular is the lightest and the first on screen. It glides to a far page instead of jumping, so its

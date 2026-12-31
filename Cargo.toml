@@ -27,6 +27,12 @@ ripplet-update = "2.4.3"
 # Reading aloud.
 quire-voice = { path = "voice" }
 
+# Smaller and faster, for a longer build.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
 # GPUI and the PDF engine are slow unoptimised; keep debug builds smooth.
 [profile.dev.package."*"]
 opt-level = 2

@@ -103,6 +103,7 @@ fn main() {
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
     let files: Arc<Vec<PathBuf>> =
         Arc::new(pdf_args(args.into_iter()).into_iter().map(PathBuf::from).collect());
+    let early = files.clone();
     App::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
@@ -113,6 +114,10 @@ fn main() {
         .font(include_bytes!("../assets/fonts/InstrumentSans-Bold.ttf"))
         .font_family("Instrument Sans")
         .automation(true)
+        .on_start(move |_, _| {
+            bench::stage("GPUI is up, fonts added");
+            security::read_ahead(&early);
+        })
         .on_open_files(|files| {
             for file in files {
                 command::trigger("file.open", Args::new().with("path", file));
@@ -167,6 +172,7 @@ fn pdf_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
 
 fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
     component_with(move |window, cx| {
+        bench::stage("window open");
         if let Some(dir) = data_dir()
             && let Err(error) = files::create_private_dir(&dir)
         {
@@ -258,12 +264,14 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         board::init(cx);
         reader::init(ws);
         panes::init(ws, side);
+        bench::stage("parts set up");
         // `--two-paged` wins over the layouts these files had.
         reading::keep_layout(two_paged);
         for file in files.iter() {
             security::open_path_now(ws, file);
         }
         reading::keep_layout(false);
+        bench::stage("files opening");
         menubar::install(cx, ws);
         recovery::start_autosave(ws);
         safety::watch(window, cx);
@@ -280,6 +288,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         .detach();
         move |_, _| {
             bench::root_render();
+            bench::stage("window drawn");
             let t = use_theme();
             provide_context(t);
             let read_mode = view::state().read_mode.get();

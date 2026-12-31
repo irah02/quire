@@ -26,6 +26,11 @@ Screen readers now read the document, not only the buttons around it: headings, 
 descriptions as a tagged PDF has them, and paragraphs in reading order in one without tags. On a page with no text,
 such as a scan, they say how to make it readable. Tabs, messages and the command palette are read out too.
 
+### Faster to start
+
+A PDF is read while the window opens, not after it. The first page of a document of 1276 pages is on the screen 0.32
+seconds after launch, down from 0.38.
+
 ### Fixed
 
 - **Recognize Text works without Tesseract.** Quire's own engine never had the files it reads with, so on most

@@ -2987,6 +2987,22 @@ fn a_signature_field_is_signed_by_pressing_it(cx: &mut TestAppContext) {
     assert!(ripplet::testing::exists(q.cx, "sign-confirm"));
 }
 
+/// Files given at launch are read before the window is there.
+#[gpui::test]
+fn files_read_ahead_open_like_any_other(cx: &mut TestAppContext) {
+    let q = start(cx, "read-ahead");
+    let (good, missing) = (q.copy("field-guide.pdf"), q.dir.join("missing.pdf"));
+    crate::security::read_ahead(&[missing.clone(), good.clone()]);
+    crate::security::open_path_now(q.ws, &missing);
+    assert!(q.ws.doc().is_none());
+    crate::security::open_path_now(q.ws, &good);
+    let doc = q.ws.doc().expect("open");
+    assert!(!doc.dirty.get_untracked() && !doc.changed_on_disk());
+    // Read once: given again, it is the same document.
+    crate::security::open_path_now(q.ws, &good);
+    assert_eq!(q.ws.docs.get_untracked().len(), 1);
+}
+
 /// What a page's crop hides is found, and gone after redacting.
 #[gpui::test]
 fn text_outside_the_crop_is_redacted_too(cx: &mut TestAppContext) {

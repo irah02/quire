@@ -84,6 +84,14 @@ pub fn launched() {
     LAUNCHED.get_or_init(Instant::now);
 }
 
+/// Prints when launching got to `stage`, for the startup benchmark.
+pub fn stage(stage: &str) {
+    let startup = BENCH.with(|b| b.borrow().as_ref().is_some_and(|b| b.mode == Mode::Startup));
+    if startup && let Some(at) = LAUNCHED.get() {
+        eprintln!("BENCH startup: {:>5.0} ms {stage}", at.elapsed().as_secs_f32() * 1000.);
+    }
+}
+
 /// Whether the benchmark is running (painting reports to it).
 pub fn active() -> bool {
     BENCH.with(|b| b.borrow().is_some())
@@ -118,6 +126,10 @@ pub fn frame(doc: Doc, window: &mut Window, paint: Duration, blank_pages: usize)
         let mut b = b.borrow_mut();
         let Some(bench) = b.as_mut() else { return false };
         if bench.mode == Mode::Startup {
+            let at = LAUNCHED.get().map_or(0., |t| t.elapsed().as_secs_f32() * 1000.);
+            if blank_pages > 0 {
+                eprintln!("BENCH startup: {at:>5.0} ms a frame with a blank page");
+            }
             if blank_pages == 0 && !doc.pages.get_untracked().is_empty() {
                 let since = LAUNCHED.get().map_or(Duration::ZERO, |t| t.elapsed());
                 eprintln!(

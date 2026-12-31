@@ -8,7 +8,7 @@
 //! open with an error so it can be retried.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pdfcraft_engine::{Algorithm, Changes, DocId, Document, Edit, Printing, Protection};
@@ -297,8 +297,31 @@ pub fn open_path(ws: Workspace, path: &Path) {
     }
 }
 
+type Reading = std::thread::JoinHandle<Result<ReadFile, OpenFailure>>;
+
+thread_local! {
+    /// Files being read before there is a window to show them in.
+    static AHEAD: RefCell<HashMap<PathBuf, Reading>> = RefCell::default();
+}
+
+/// Starts to read the files Quire was launched with, while the window opens.
+pub fn read_ahead(files: &[PathBuf]) {
+    let context = crate::doc::with_session(|s| s.open_context());
+    for path in files {
+        let (context, from) = (context.clone(), path.clone());
+        let read = move || ReadFile::read(&context, &from, None);
+        if let Ok(reader) = std::thread::Builder::new().name("quire-open".into()).spawn(read) {
+            AHEAD.with(|a| a.borrow_mut().insert(path.clone(), reader));
+        }
+    }
+}
+
 /// Opens `path` before going on, for what needs the document next.
 pub fn open_path_now(ws: Workspace, path: &Path) {
+    let ahead = AHEAD.with(|a| a.borrow_mut().remove(path));
+    if let Some(read) = ahead.and_then(|reader| reader.join().ok()) {
+        return opened(ws, path, read.map(|file| _ = ws.show_read(file)));
+    }
     opened(ws, path, ws.open_path_with_password(path, None).map(|_| ()));
 }
 

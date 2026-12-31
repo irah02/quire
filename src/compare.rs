@@ -985,6 +985,13 @@ fn compare_command(ws: Workspace, args: &Args) -> CommandResult {
     )
 }
 
+/// The size of a large dialog's content: `width` with a main part `height` high where the window has
+/// room for them, else what fits, with the dialog's margins and the lines above and below the part.
+pub fn roomy(window: &Window, width: f32, height: f32) -> (ripplet::gpui::Pixels, ripplet::gpui::Pixels) {
+    let room = window.viewport_size();
+    (px(width).min(room.width - px(90.)).max(px(280.)), px(height).min(room.height - px(230.)).max(px(160.)))
+}
+
 /// Registers the `doc.compare` command.
 pub fn register_commands(ws: Workspace) {
     command::register(
@@ -1232,7 +1239,7 @@ fn compare_view(ui: Ui) -> Component {
             })
             .detach();
         });
-        move |_, _| {
+        move |window: &mut Window, _| {
             let t = use_theme();
             let open = ui.open.get();
             if !open {
@@ -1266,7 +1273,8 @@ fn compare_view(ui: Ui) -> Component {
                     .text_size(t.scaled(11.))
                     .child(label)
             };
-            let mut root = div().w(px(1080.)).flex().flex_col().gap_2();
+            let (width, height) = roomy(window, 1080., 560.);
+            let mut root = div().debug_selector(|| "compare-view".into()).w(width).flex().flex_col().gap_2();
             root = root.child(
                 div()
                     .flex()
@@ -1318,7 +1326,7 @@ fn compare_view(ui: Ui) -> Component {
                         },
                     )),
             );
-            let mut main = div().flex().gap_3().h(px(560.)).min_h_0();
+            let mut main = div().flex().gap_3().h(height).min_h_0();
             let preview_area = div()
                 .flex_1()
                 .min_w_0()

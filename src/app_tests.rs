@@ -3710,3 +3710,26 @@ fn a_scale_belongs_to_the_page_it_was_asked_for(cx: &mut TestAppContext) {
     let error = q.try_run("annot.add", json!({ "type": "callout", "text": "x" })).unwrap_err();
     assert!(error.contains("turned page"), "{error}");
 }
+
+/// On a small or scaled-up screen the comparison is as large as the window allows, with its close
+/// button inside.
+#[gpui::test]
+fn a_comparison_fits_its_window(cx: &mut TestAppContext) {
+    let mut q = start(cx, "compare-fits");
+    let (old, new) = (q.open("compare-old.pdf").path.get_untracked().unwrap(), q.copy("compare-new.pdf"));
+    for (width, height) in [(1400., 1000.), (1120., 720.), (820., 560.)] {
+        q.cx.simulate_resize(gpui::size(px(width), px(height)));
+        let args = Args::new().with("old", old.display().to_string()).with("new", new.display().to_string());
+        q.choose("doc.compare", args).unwrap();
+        settle(q.cx);
+        let dialog = q.cx.debug_bounds("modal").expect("the comparison is open");
+        for part in ["compare-view", "compare-close"] {
+            let part = q.cx.debug_bounds(part).unwrap();
+            assert!(part.left() >= dialog.left() && part.right() <= dialog.right(), "{part:?} in {dialog:?}");
+            assert!(part.top() >= dialog.top() && part.bottom() <= dialog.bottom(), "{part:?} in {dialog:?}");
+        }
+        assert!(dialog.top() >= px(0.) && dialog.bottom() <= px(height), "{dialog:?} at {width}×{height}");
+        click(q.cx, "compare-close");
+        settle(q.cx);
+    }
+}

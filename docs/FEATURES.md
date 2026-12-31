@@ -95,11 +95,11 @@ Quire identifies actions as Ripplet `Command`s: every row marked `done` or `part
 | `comment.polygon` | Draw a polygon | `annot.polygon` | done | Polygon tool (drag out vertices or annot.add points). |
 | `comment.polyline` | Draw connected lines | `annot.polyline` | done | Connected-lines tool. |
 | `comment.cloud` | Draw a cloud | `annot.cloud` | done | Cloud tool (Engine Polygon with cloud border). |
-| `comment.callout` | Add a callout | `annot.callout` | done | Callout tool with leader line and composer. |
+| `comment.callout` | Add a callout | `annot.callout` | partial | Callout tool with leader line and composer. Refused on turned pages until the engine draws it upright there ([proposed fix](https://github.com/storytold/pdfcraft/pull/5354)). |
 | `comment.caret` | Insert text | `annot.caret` | done | Insert-text caret tool. |
-| `comment.replace` | Replace text | `annot.replace` | done | Replace Text: grouped strikeout + caret with replacement text. |
+| `comment.replace` | Replace text | `annot.replace` | partial | Replace Text: grouped strikeout + caret with replacement text. Refused on turned pages until the engine places the caret right there ([proposed fix](https://github.com/storytold/pdfcraft/pull/10777)). |
 | `comment.attach` | Attach a file | `annot.attach` | done | FileAttachment annotation tool and automation; edit.attach handles document-level attachments. |
-| `comment.eraser` | Erase drawings | `annot.eraser` | done | Eraser drag tool and automation (Engine Edit::EraseInk). |
+| `comment.eraser` | Erase drawings | `annot.eraser` | done | Eraser drag tool and automation (Engine Edit::EraseInk). A stroke that touches no line still adds an undo step ([our fix for the engine](https://github.com/storytold/pdfcraft/pull/11920)). |
 | `form.fields` | Form fields panel | `form.fields` | done | Toggles the form fields panel. |
 | `form.clear` | Clear form | `form.clear` | done | Resets form fields to defaults. |
 | `comment.flatten` | Flatten comments | `comment.flatten` | done | Engine Edit::Flatten comments. |

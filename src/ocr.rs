@@ -3188,7 +3188,7 @@ fn verify_view(ui: Ui) -> Component {
             })
             .detach();
         });
-        move |_, _| {
+        move |window: &mut Window, _| {
             let t = use_theme();
             let pages_signal = ui.verify_pages.get();
             let current = ui.verify_current.get();
@@ -3256,7 +3256,8 @@ fn verify_view(ui: Ui) -> Component {
                     ))
                     .into_any_element()
             };
-            let mut root = div().w(px(1040.)).flex().flex_col().gap_2();
+            let (width, height) = crate::compare::roomy(window, 1040., 540.);
+            let mut root = div().w(width).flex().flex_col().gap_2();
             root = root.child(
                 div()
                     .flex()
@@ -3292,7 +3293,7 @@ fn verify_view(ui: Ui) -> Component {
                             .on_click(move |_, _, _| verify_uncertain(ui, true)),
                     ),
             );
-            let mut main = div().flex().gap_3().h(px(540.)).min_h_0();
+            let mut main = div().flex().gap_3().h(height).min_h_0();
             let preview_area = div()
                 .flex_1()
                 .min_w_0()

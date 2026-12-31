@@ -111,6 +111,11 @@ A fast, native PDF reader and workbench for the desktop, built with
 * Printing has been tested with a stand-in for a printer, not with many real ones. There is no print preview and no
   booklet printing. On Linux it needs CUPS (`lp`).
 * Redaction refuses a few files with content it can't clean safely, and says so, instead of leaving something behind.
+* On pages turned by 90, 180 or 270 degrees, callouts and Replace Text are refused, with the reason: the engine draws
+  them sideways or upside down there. Fixes are proposed to the engine for
+  [callouts](https://github.com/storytold/pdfcraft/pull/5354) and [Replace Text](https://github.com/storytold/pdfcraft/pull/10777), and Quire will allow both once it has them.
+* An eraser stroke through the empty part of a drawing erases nothing but still adds an "Erase" step to Undo. We have
+  [sent the engine a fix](https://github.com/storytold/pdfcraft/pull/11920).
 * Quire is developed on Linux. On macOS and Windows, automated tests check every change; if something looks wrong
   there, please [open an issue](https://github.com/irah02/quire/issues).
 

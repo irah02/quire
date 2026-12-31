@@ -59,6 +59,8 @@ seconds after launch, down from 0.38.
 - Compare: a page added or removed no longer makes all later ones count as changed, a difference opens the page it is
   on, pages that look different are listed, and an open document is compared as it is on the screen.
 - Advanced Search says which files it couldn't read and where it stopped, and works without an open document.
+- Comparing files and cleaning up a scan fit into small windows. Their close button could be outside.
+- Long messages wrap instead of running out of the window.
 - Files opened for comparing, checking or converting never run their scripts.
 - Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click
   or Enter ends them, Backspace takes a corner back and Escape gives up.

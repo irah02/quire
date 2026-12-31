@@ -950,11 +950,13 @@ fn kept_on_page(doc: Doc, page: usize, index: usize, text: &str, style: BlockSty
     let (before, drawn) = (user_rect_view(info, block.rect), user_rect_view(info, drawn));
     let left = before[0] + style.offset.map_or(0.0, |_| drawn[0] - before[0]);
     let width = room(doc, page, info) - left;
+    // What is seen may be larger than the page's own units.
+    let unit = crate::measure::user_unit(doc, page) as f32;
     // Centred and right-aligned text grows to the left as well: that is the engine's to place.
-    if drawn[2] - left <= width + 0.5 || drawn[0] < left - 0.5 || width < block.size as f32 * 2.0 {
+    if drawn[2] - left <= width + 0.5 || drawn[0] < left - 0.5 || width < block.size as f32 * unit * 2.0 {
         return style;
     }
-    BlockStyle { width: Some(f64::from(width)), ..style }
+    BlockStyle { width: Some(f64::from(width / unit)), ..style }
 }
 
 /// Where a paragraph would be drawn with this text and style, in user space.
@@ -1113,7 +1115,9 @@ pub fn overlay(doc: Doc, layout: &Layout, scroll: (f32, f32), window: &mut Windo
     let Some(origin) = ORIGIN.with(|o| o.borrow().clone()) else { return div().into_any_element() };
     match origin.fit.clone().filter(|_| layout.rotation == 0) {
         Some(fit) => in_place(doc, ui, editing, &origin, &fit, layout, rect, scroll, window),
-        None => boxed(ui, layout, rect, block.rows.len() > 1),
+        None => {
+            boxed(ui, crate::measure::user_unit(doc, editing.page) as f32, layout, rect, block.rows.len() > 1)
+        }
     }
 }
 
@@ -1162,9 +1166,10 @@ fn in_place(
         strikethrough: None,
     };
     let text_system = window.text_system().clone();
-    let mut font_px = points.max(1.0) * zoom;
+    let unit = crate::measure::user_unit(doc, editing.page) as f32;
+    let mut font_px = points.max(1.0) * unit * zoom;
     if own && bold == origin.bold {
-        let measure = px(origin.size as f32);
+        let measure = px(origin.size as f32 * unit);
         // Justified lines are stretched: the least stretched one tells.
         let wider =
             fit.rows.iter().filter(|(text, _)| text.trim().chars().count() > 2).map(|(text, drawn)| {
@@ -1250,11 +1255,11 @@ fn in_place(
 }
 
 /// The editor for text that is turned, as a plain box over it.
-fn boxed(ui: Ui, layout: &Layout, rect: [f32; 4], multiline: bool) -> AnyElement {
+fn boxed(ui: Ui, unit: f32, layout: &Layout, rect: [f32; 4], multiline: bool) -> AnyElement {
     let t = use_theme();
     let serial = ui.serial.get();
     let zoom = layout.zoom.max(f32::MIN_POSITIVE);
-    let font_px = (ui.size.get().max(1.0) * zoom).clamp(6.0, 300.0);
+    let font_px = (ui.size.get().max(1.0) * unit * zoom).clamp(6.0, 300.0);
     let w = (rect[2] - rect[0]).max(font_px * 4.0).max(120.0);
     let h = (rect[3] - rect[1]).max(font_px * 1.2 + 8.0).max(28.0);
     let selector = format!("edit-text-editor-{serial}");
@@ -1374,7 +1379,8 @@ fn family_choice(code: u8) -> Option<FontFamily> {
 fn style_from_signals(ui: Ui, origin: &OriginStyle) -> BlockStyle {
     let mut style = BlockStyle::default();
     let size = f64::from(ui.size.get_untracked()).clamp(1.0, 500.0);
-    if (size - origin.size).abs() > 0.01 {
+    // The field holds 1 to 500: larger text left alone keeps its size.
+    if (size - origin.size.clamp(1.0, 500.0)).abs() > 0.01 {
         style.size = Some(size);
     }
     let color = hsla_to_rgb(ui.color.get_untracked());
@@ -1797,13 +1803,20 @@ fn resolve_image_index(ui: Ui, doc: Doc, page: usize, args: &Args) -> Result<usi
     Err("Pass index (0-based) or select an image first".to_string())
 }
 
+/// How far a page is turned on the screen: by itself, and by the view.
+fn seen_turned(doc: Doc, info: &PageInfo) -> u16 {
+    info.rotation + crate::viewer::layout_of(doc.id).map_or(0, |l| l.rotation)
+}
+
 fn parse_image_action(args: &Args, default: Option<&str>) -> Result<String, String> {
-    let raw = if let Some(action) = args.opt::<String>("action")? {
+    // What the caller made of the arguments comes first: `action` may only
+    // have said that it is about an image.
+    let raw = if let Some(action) = default {
+        action.to_string()
+    } else if let Some(action) = args.opt::<String>("action")? {
         action
     } else if let Some(action) = args.opt::<String>("image_action")? {
         action
-    } else if let Some(action) = default {
-        action.to_string()
     } else {
         "list".to_string()
     };
@@ -1904,11 +1917,11 @@ fn image_action_command(
             apply_image_change(doc, page, index, ImageEdit::RotateBy(degrees), "rotate", true)
         }
         "flip-horizontal" | "flip-h" => {
-            let horizontal = info.rotation % 180 == 0;
+            let horizontal = seen_turned(doc, &info).is_multiple_of(180);
             apply_image_change(doc, page, index, ImageEdit::Flip { horizontal }, "flip-horizontal", true)
         }
         "flip-vertical" | "flip-v" => {
-            let horizontal = info.rotation % 180 != 0;
+            let horizontal = !seen_turned(doc, &info).is_multiple_of(180);
             apply_image_change(doc, page, index, ImageEdit::Flip { horizontal }, "flip-vertical", true)
         }
         "arrange" => {
@@ -2287,7 +2300,10 @@ pub fn toolbar(doc: Doc) -> Component {
                                     .gap_1()
                                     .text_size(t.scaled(11.))
                                     .text_color(t.muted)
-                                    .child("Changes apply to the whole paragraph when you press Apply or Cmd+Enter.")
+                                    .child(format!(
+                                        "Changes apply to the whole paragraph when you press Apply or {}.",
+                                        command::format_keys("mod-enter")
+                                    ))
                                     .child("Font and bold/italic changes use the standard faces; other text keeps its source font.")
                                     .child("Right-to-left and complex-script formatting limits are checked by the engine."),
                             ),
@@ -2463,7 +2479,7 @@ fn command_edit_text(ws: Workspace, args: &Args) -> CommandResult {
             } else if has("opacity") {
                 "opacity"
             } else if has("dx") && has("dy") {
-                "move-by"
+                "move"
             } else {
                 "list"
             };

@@ -60,6 +60,16 @@ seconds after launch, down from 0.38.
   on, pages that look different are listed, and an open document is compared as it is on the screen.
 - Advanced Search says which files it couldn't read and where it stopped, and works without an open document.
 - Files opened for comparing, checking or converting never run their scripts.
+- Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click
+  or Enter ends them, Backspace takes a corner back and Escape gives up.
+- The eraser takes away what its trace covers, and no more.
+- Callouts and Replace Text are refused on turned pages, with the reason. They came out sideways.
+- An empty text box or reply is no longer added without being seen, and importing comments always says what came of it.
+- Text larger than 500 pt keeps its size when it is opened and left alone, and text on pages with their own unit is
+  edited at its real size.
+- Flipping a picture goes by what is on the screen when the view is turned.
+- The measuring bar shows the right scale on cropped pages; the scale dialog stays with the page it was opened for and
+  asks about "1,000"; a measurement half drawn ends when the page changes.
 - Asking for a picture's alternate text through a command no longer deletes it.
 - Tag properties you typed are kept when you choose another tag.
 - The page list, bookmark tools, reports and lists of results work with Tab and the arrow keys, and have names for

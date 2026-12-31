@@ -3672,3 +3672,41 @@ fn commands_from_programs_say_what_is_missing(cx: &mut TestAppContext) {
     }
     assert!(q.try_run("a11y.alt_text", json!({ "figure": 1 })).is_err());
 }
+
+#[gpui::test]
+fn a_polygon_is_clicked_corner_by_corner(cx: &mut TestAppContext) {
+    let mut q = start(cx, "corners");
+    let doc = q.open("field-guide.pdf");
+    q.run("annot.polygon", json!({}));
+    let count = || doc.annotations.get_untracked().len();
+    let before = count();
+    for (x, y) in [(100., 100.), (200., 100.), (200., 200.)] {
+        let at = on_page(&mut q, doc, 0, x, y);
+        click_at(&mut q, at, 1);
+        assert_eq!(count(), before, "not done yet");
+    }
+    press(q.cx, "enter");
+    settle(q.cx);
+    assert_eq!(count(), before + 1);
+    // Escape gives one up, Backspace takes a corner back.
+    let at = on_page(&mut q, doc, 0, 300., 300.);
+    click_at(&mut q, at, 1);
+    assert!(crate::annot::placing_corners(doc));
+    press(q.cx, "backspace");
+    assert!(!crate::annot::placing_corners(doc));
+    click_at(&mut q, at, 1);
+    press(q.cx, "escape");
+    assert!(!crate::annot::placing_corners(doc) && count() == before + 1);
+}
+
+#[gpui::test]
+fn a_scale_belongs_to_the_page_it_was_asked_for(cx: &mut TestAppContext) {
+    let mut q = start(cx, "scale-page");
+    q.open("field-guide.pdf");
+    // Only a page number is a full request.
+    assert!(!q.try_run("measure.scale", json!({ "page": 2 })).is_err_and(|e| e.contains("string")));
+    // On a turned page a callout would lie on its side: that is said.
+    q.run("pages.rotate-right", json!({}));
+    let error = q.try_run("annot.add", json!({ "type": "callout", "text": "x" })).unwrap_err();
+    assert!(error.contains("turned page"), "{error}");
+}

@@ -1574,7 +1574,15 @@ fn render(
                         }
                         set_drag_mode(DragMode::AnnotMarkup);
                     } else {
-                        annot::draft_start(doc, page, active, view_pt);
+                        if active.has_corners() {
+                            if let Err(err) =
+                                annot::corner_pressed(doc, page, active, view_pt, e.click_count, l.zoom)
+                            {
+                                toast::error(err);
+                            }
+                        } else {
+                            annot::draft_start(doc, page, active, view_pt);
+                        }
                         set_drag_mode(DragMode::AnnotDraw);
                         window.refresh();
                     }
@@ -1887,6 +1895,15 @@ fn render(
                 let looking = matches!(view::state().tool.get_untracked(), Tool::Select | Tool::Hand);
                 crate::links::pointer_moved(doc, &l, (looking && e.pressed_button.is_none()).then_some(at));
             }
+            if annot::placing_corners(doc)
+                && e.pressed_button.is_none()
+                && let Some(l) = layout_of(id)
+            {
+                let (ox, oy) = ORIGIN.with(|o| *o.borrow());
+                let (sx, sy) = doc.scroll.get_untracked();
+                let at = (f32::from(e.position.x) - ox + sx, f32::from(e.position.y) - oy + sy);
+                annot::draft_move(doc, &l, &doc.pages.get_untracked(), at.0, at.1);
+            }
             if view::state().tool.get_untracked() == Tool::Measure {
                 let (ox, oy) = ORIGIN.with(|o| *o.borrow());
                 let (sx, sy) = doc.scroll.get_untracked();
@@ -1971,6 +1988,28 @@ fn render(
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
+            }
+            if annot::placing_corners(doc) {
+                let done = match key {
+                    "escape" => {
+                        annot::cancel_corners();
+                        true
+                    }
+                    "enter" | "return" => {
+                        if let Err(err) = annot::finish_corners(doc) {
+                            toast::error(err);
+                        }
+                        true
+                    }
+                    "backspace" | "delete" => annot::undo_corner(doc),
+                    _ => false,
+                };
+                if done {
+                    window.refresh();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
             }
             if view::state().tool.get_untracked() == view::Tool::Measure {
                 match key {
@@ -2288,7 +2327,7 @@ fn update_cursor(
     }
 }
 
-fn layout_of(id: DocId) -> Option<Layout> {
+pub fn layout_of(id: DocId) -> Option<Layout> {
     LAYOUTS.with(|l| l.borrow().get(&id).cloned())
 }
 

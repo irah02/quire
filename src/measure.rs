@@ -102,6 +102,8 @@ struct Ui {
     label: Signal<String>,
     tick: Signal<u64>,
     scale_open: Signal<bool>,
+    /// The page the scale dialog is about.
+    scale_of: Signal<Option<(Doc, usize)>>,
     scale_page_distance: Signal<String>,
     scale_page_unit: Signal<String>,
     scale_real_distance: Signal<String>,
@@ -144,6 +146,7 @@ pub fn init_with_workspace(ws: Workspace) {
         label: signal(String::new()),
         tick: signal(0u64),
         scale_open: signal(false),
+        scale_of: signal(None),
         scale_page_distance: signal("1".to_string()),
         scale_page_unit: signal("mm".to_string()),
         scale_real_distance: signal("50".to_string()),
@@ -154,6 +157,14 @@ pub fn init_with_workspace(ws: Workspace) {
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
     WORKSPACE.with(|slot| *slot.borrow_mut() = Some(ws));
+    doc::close_with_document(
+        ws,
+        move || ui.scale_of.get_untracked().map(|(doc, _)| doc.id),
+        move || {
+            ui.scale_open.set(false);
+            ui.scale_of.set(None);
+        },
+    );
 }
 
 fn try_ui() -> Option<Ui> {
@@ -416,7 +427,8 @@ pub fn pointer_click(
     untrack(|| ui.error.set(note.unwrap_or_default()));
     let tool = ui.tool.get_untracked();
     let mut draft = ui.draft.get_untracked();
-    if draft.as_ref().is_some_and(|d| d.doc != doc.id || d.page != page) {
+    if draft.as_ref().is_some_and(|d| d.doc != doc.id || d.page != page || d.look != doc.look.get_untracked())
+    {
         draft = None;
     }
     if draft.is_none() {
@@ -500,6 +512,10 @@ pub fn finish_draft(doc: Doc) -> Result<(), String> {
     if draft.doc != doc.id {
         return Ok(());
     }
+    if draft.look != doc.look.get_untracked() {
+        cancel_draft();
+        return Err("The page changed in the meantime: measure again".to_string());
+    }
     let tool = ui.tool.get_untracked();
     let minimum = if tool == MeasureTool::Area { 3 } else { 2 };
     if draft.points.len() < minimum {
@@ -539,9 +555,9 @@ fn live_reading(info: &PageInfo, points: &[[f32; 2]], scale: &Scale, kind: Kind)
 }
 
 /// The page view points of the current draft with the hover point appended.
-fn draft_points_with_hover(ui: Ui, page: usize) -> Option<(Draft, Vec<[f32; 2]>)> {
+fn draft_points_with_hover(ui: Ui, doc: Doc, page: usize) -> Option<(Draft, Vec<[f32; 2]>)> {
     let draft = ui.draft.get_untracked()?;
-    if draft.page != page {
+    if draft.page != page || draft.look != doc.look.get_untracked() {
         return None;
     }
     let mut points = draft.points.clone();
@@ -585,6 +601,7 @@ pub fn paint_overlay(
     if let Some(draft) = draft
         && draft.doc == doc.id
         && draft.page == page
+        && draft.look == doc.look.get_untracked()
         && !draft.points.is_empty()
     {
         let mut points: Vec<[f32; 2]> = draft.points.clone();
@@ -695,7 +712,9 @@ pub fn toolbar(doc: Doc) -> Component {
             let page = doc.current.get_untracked();
             let unit = unit_label(&doc);
             let per = per_point(&unit).unwrap_or(1.0 / 72.0);
-            let scale = with_document(doc.id, |d| d.measurement_scale_or(page, [0.0, 0.0], per, &unit))
+            // The page's visible corner: a cropped page doesn't begin at 0, 0.
+            let corner = page_info(doc, page).map_or([0.0, 0.0], |info| info.view_to_user_f64(0.0, 0.0));
+            let scale = with_document(doc.id, |d| d.measurement_scale_or(page, corner, per, &unit))
                 .and_then(|r| r.ok());
             untrack(|| {
                 if page_scale.get_untracked() != scale {
@@ -723,7 +742,7 @@ pub fn toolbar(doc: Doc) -> Component {
             let reading_text = draft.as_ref().filter(|d| d.doc == doc.id).and_then(|d| {
                 let pages = doc.pages.get_untracked();
                 let info = pages.get(d.page)?;
-                let (_, points) = draft_points_with_hover(ui, d.page)?;
+                let (_, points) = draft_points_with_hover(ui, doc, d.page)?;
                 let reading = live_reading(info, &points, &d.scale, tool.kind())?;
                 Some(format!(
                     "{}  ·  X {:.2}  Y {:.2}  ·  {:.1}°",
@@ -1078,7 +1097,7 @@ fn scale_command(doc: Doc, args: &Args) -> CommandResult {
         let a = info.view_to_user_f64(from[0], from[1]);
         let b = info.view_to_user_f64(to[0], to[1]);
         let raw_scale = Scale::calibrate(a, b, length, &unit, precision).map_err(|e| e.to_string())?;
-        let per_point = raw_scale.x / doc_user_unit(doc, page);
+        let per_point = raw_scale.x / user_unit(doc, page);
         raw_scale.worded_per_point(per_point).map_err(|e| e.to_string())?
     } else if let Some(page_distance) = args.opt::<f64>("page_distance")? {
         if !page_distance.is_finite() || page_distance <= 0.0 {
@@ -1143,7 +1162,8 @@ fn scale_command(doc: Doc, args: &Args) -> CommandResult {
     apply_scale(doc, page, rect, &name, &scale)
 }
 
-fn doc_user_unit(doc: Doc, page: usize) -> f64 {
+/// How many points one unit of the page's own is: 1 on nearly every page.
+pub fn user_unit(doc: Doc, page: usize) -> f64 {
     with_document(doc.id, |d| d.page_user_unit(page)).unwrap_or(1.0)
 }
 
@@ -1514,7 +1534,7 @@ pub fn register_commands(ws: Workspace) {
                     || args.opt::<f64>("page_distance")?.is_some()
                     || args.opt::<Value>("distance")?.is_some()
                     || args.opt::<Value>("rect")?.is_some()
-                    || args.opt::<String>("page")?.is_some();
+                    || args.opt::<Value>("page")?.is_some();
                 if !has_args && !command::from_automation() {
                     open_scale_dialog(doc);
                     return Ok(json!({"prompted": true}));
@@ -1567,10 +1587,11 @@ pub fn register_commands(ws: Workspace) {
 // Scale dialog
 // ===========================================================================
 
-fn open_scale_dialog(_doc: Doc) {
+fn open_scale_dialog(doc: Doc) {
     let ui = ui();
     untrack(|| {
         ui.scale_error.set(String::new());
+        ui.scale_of.set(Some((doc, doc.current.get_untracked())));
         ui.scale_open.set(true);
     });
 }
@@ -1665,32 +1686,30 @@ fn scale_dialog_body(ui: Ui) -> impl IntoElement {
                         .on_click(move |_, _, _| ui.scale_open.set(false)),
                 )
                 .child(button("measure-scale-apply", "Apply Scale", Variant::Primary).on_click(move |_, _, _| {
-                    apply_scale_dialog(ui);
+                    apply_scale_fields(ui);
                 })),
         )
 }
 
-fn apply_scale_dialog(ui: Ui) {
-    let Some(ws) = WORKSPACE.with(|slot| *slot.borrow()) else {
-        ui.scale_error.set("The document is not open".to_string());
-        return;
-    };
-    apply_scale_fields(ws, ui);
-}
-
-/// Applies the scale fields in the dialog to the active document.
-fn apply_scale_fields(ws: Workspace, ui: Ui) {
-    let Some(doc) = ws.doc() else {
+/// Applies the scale fields in the dialog to the page it was opened for.
+fn apply_scale_fields(ui: Ui) {
+    let Some((doc, page)) = ui.scale_of.get_untracked() else {
         ui.scale_error.set("No document is open".to_string());
         return;
     };
-    let page = doc.current.get_untracked();
     let Ok(info) = page_info(doc, page) else {
         ui.scale_error.set("The document has no pages".to_string());
         return;
     };
     let parse_pos = |signal: Signal<String>, what: &str| -> Result<f64, String> {
         let text = signal.get_untracked();
+        // "1,000" is a thousand to some and one to others.
+        if text.trim().rsplit_once(',').is_some_and(|(_, d)| d.len() == 3 && !text.contains('.')) {
+            return Err(format!(
+                "{what}: write {} or use a point for decimals",
+                text.trim().replace(',', "")
+            ));
+        }
         let value =
             text.trim().replace(',', ".").parse::<f64>().map_err(|_| format!("{what} must be a number"))?;
         if !value.is_finite() || value <= 0.0 {

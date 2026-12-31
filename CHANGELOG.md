@@ -68,6 +68,8 @@ seconds after launch, down from 0.38.
 - `optimize.advanced` with `image_downsample` false leaves grey pictures alone too.
 - Read Aloud says 1,000th, 3.50 and very long numbers as they are written, and 9:00 before a word like "among".
 - Fetching the voice later no longer starts reading something that was given up before.
+- Add Text, Add Image and Link Properties close with their document. Pressing OK after it was closed crashed Quire.
+  The question before a web address is opened closes too.
 - Long messages wrap instead of running out of the window.
 - Files opened for comparing, checking or converting never run their scripts.
 - Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click

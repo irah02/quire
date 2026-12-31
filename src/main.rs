@@ -206,6 +206,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         aloud::init(ws);
         links::init();
         content::watch_active(ws);
+        links::watch_active(ws);
         snapshot::init();
         snapshot::watch_active(ws);
         search::init(ws);

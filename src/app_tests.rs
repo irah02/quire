@@ -2292,12 +2292,15 @@ fn dialogs_close_with_their_document(cx: &mut TestAppContext) {
         "optimize.advanced",
         "pages.move-to",
         "page.number",
+        "edit.image",
     ];
     for id in opens {
         q.open("field-guide.pdf");
         q.choose(id, Args::new()).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert!(ripplet::testing::exists(q.cx, "modal"), "{id} opens a dialog");
         q.run("file.close", json!({}));
         assert!(q.ws.doc().is_none(), "{id}");
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id} closes with it");
         // Drawn again, and answered: neither may touch what is gone.
         q.cx.update(|window, _| window.refresh());
         press(q.cx, "enter");

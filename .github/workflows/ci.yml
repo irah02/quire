@@ -88,4 +88,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked
-      - run: cargo test --locked --workspace -- save_tests:: carry::tests script::tests files::tests
+      - run: cargo test --locked --workspace -- save_tests carry::tests script::tests files::tests

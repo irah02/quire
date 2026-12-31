@@ -463,6 +463,12 @@ enum DragMode {
 thread_local! {
     /// Each document's last layout, for commands that scroll by pages.
     static LAYOUTS: RefCell<HashMap<DocId, Layout>> = RefCell::new(HashMap::new());
+    /// The page asked for, and the scroll it was shown at: it stays the
+    /// current one until the view is scrolled, also when a row is so short
+    /// that the middle of the view is on the next.
+    static ASKED: RefCell<HashMap<DocId, (usize, f32)>> = RefCell::new(HashMap::new());
+    /// The document the running drag began in.
+    static DRAGGED: std::cell::Cell<Option<DocId>> = const { std::cell::Cell::new(None) };
     /// Where the view sits in the window, for pointer-anchored zoom.
     static ORIGIN: RefCell<(f32, f32)> = const { RefCell::new((0., 0.)) };
     /// The page view's focus handle, for space-drag and keyboard focus.
@@ -559,6 +565,7 @@ pub fn show_place(doc: Doc, page: usize, top: Option<f32>) {
             }
             doc.scroll.update(|s| s.1 = target);
             doc.current.set(page);
+            asked_for(doc, page);
             if !RESTORING.with(|r| r.get()) {
                 record_spot(
                     doc,
@@ -680,6 +687,9 @@ pub fn forget(id: DocId) {
     });
     LAYOUTS.with(|l| {
         l.borrow_mut().remove(&id);
+    });
+    ASKED.with(|a| {
+        a.borrow_mut().remove(&id);
     });
     HISTORY.with(|h| {
         h.borrow_mut().remove(&id);
@@ -858,6 +868,7 @@ pub fn layout_changed(doc: Doc) {
         doc.zoom.set(zoom);
         doc.scroll.set((sx.clamp(0., max.0), sy));
     });
+    asked_for(doc, page);
 }
 
 /// Zooms to `zoom`, keeping the content point under `anchor` (a point in the
@@ -963,6 +974,7 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
     if doc.current.get_untracked() != page {
         doc.current.set(page);
     }
+    asked_for(doc, page);
 }
 
 /// The next zoom step above (or below) `zoom`.
@@ -972,6 +984,60 @@ pub fn step_zoom(zoom: f32, up: bool) -> f32 {
     } else {
         ZOOM_STEPS.iter().rev().copied().find(|&z| z < zoom * 0.99).unwrap_or(MIN_ZOOM)
     }
+}
+
+/// How far an arrow key scrolls.
+const SCROLL_STEP: f32 = 60.;
+
+/// Remembers that `page` was asked for, now that the scroll shows it.
+fn asked_for(doc: Doc, page: usize) {
+    let at = doc.scroll.get_untracked().1;
+    ASKED.with(|a| a.borrow_mut().insert(doc.id, (page, at)));
+}
+
+/// The page asked for, if the view is still where that put it.
+fn asked_page(doc: Doc, scroll_y: f32) -> Option<usize> {
+    ASKED.with(|a| a.borrow().get(&doc.id).filter(|(_, at)| (at - scroll_y).abs() < 0.5).map(|(p, _)| *p))
+}
+
+/// One screen up or down: within a page taller than the view first, then to
+/// the next one.
+pub fn screen_step(doc: Doc, forward: bool) {
+    let Some(l) = layout(doc) else { return show_page(doc, step_page(doc, forward)) };
+    let y = doc.scroll.get_untracked().1;
+    let row = l.row_of(doc.current.get_untracked());
+    let Some(&(_, bottom)) = l.row_bounds.get(row) else { return };
+    let height = l.viewport.1;
+    // Some of what was read stays in view.
+    let screen = (height * 0.9).max(1.);
+    let end = (bottom + PAD - height).min(l.max_scroll().1);
+    let start = l.scroll_to(l.rows[row].0);
+    if forward && y + 1. < end {
+        scroll_by(doc, 0., (y + screen).min(end) - y);
+    } else if !forward && y > start + 1. {
+        scroll_by(doc, 0., (y - screen).max(start) - y);
+    } else {
+        let page = step_page(doc, forward);
+        show_page(doc, page);
+        // Backwards, a tall page is entered at its end.
+        if !forward && l.row_of(page) != row {
+            let Some(&(_, bottom)) = l.row_bounds.get(l.row_of(page)) else { return };
+            let end = (bottom + PAD - height).min(l.max_scroll().1);
+            let now = doc.scroll.get_untracked().1;
+            if end > now {
+                scroll_by(doc, 0., end - now);
+                asked_for(doc, page);
+            }
+        }
+    }
+}
+
+/// Scrolls by so much, as far as the pages go.
+pub fn scroll_by(doc: Doc, dx: f32, dy: f32) {
+    let Some(l) = layout(doc) else { return };
+    let max = l.max_scroll();
+    let (x, y) = doc.scroll.get_untracked();
+    doc.scroll.set(((x + dx).clamp(0., max.0), (y + dy).clamp(0., max.1)));
 }
 
 /// The page view of the shown document.
@@ -1025,22 +1091,31 @@ fn render(
     let max = layout.max_scroll();
     let (mut sx, mut sy) = doc.scroll.get();
     if vw > 0. {
-        // A resize that changes the zoom (fit width/page) keeps the same
-        // spot of the same page at the top of the view; a raw pixel offset
-        // would land somewhere else at the new zoom.
+        // A zoom that came to be here (the view was resized, a page was turned
+        // or Fit Page came to a page of another size) keeps the same spot of
+        // the same page in view; a raw pixel offset would land somewhere else.
         if let Some(prev) = layout_of(doc.id)
-            && prev.viewport != (vw, vh)
             && prev.viewport.0 > 0.
             && (prev.zoom - zoom).abs() > 1e-4
             && prev.rects.len() == layout.rects.len()
             && !layout.rects.is_empty()
         {
-            let page = prev.rects.partition_point(|r| r[1] + r[3] < sy).min(prev.rects.len() - 1);
+            let asked = asked_page(doc, sy);
+            // The top of the view stays, or its middle, which says what page
+            // is the current one, if only that changed.
+            let (page, down) = match asked {
+                Some(page) => (page.min(prev.rects.len() - 1), 0.),
+                None if prev.viewport != (vw, vh) => {
+                    (prev.rects.partition_point(|r| r[1] + r[3] < sy).min(prev.rects.len() - 1), 0.)
+                }
+                None => (prev.page_at(sy), vh / 2.),
+            };
             let (old, new) = (prev.rects[page], layout.rects[page]);
-            let within = ((sy - old[1]) / old[3].max(1.)).clamp(-0.5, 1.);
-            sy = new[1] + within * new[3];
+            let within = ((sy + down - old[1]) / old[3].max(1.)).clamp(-0.5, 1.);
+            sy = (new[1] + within * new[3] - down).clamp(0., max.1);
             sx *= zoom / prev.zoom;
             untrack(|| doc.scroll.set((sx, sy)));
+            asked_for(doc, asked.unwrap_or(if down > 0. { current } else { layout.page_at(sy) }));
         }
         if let Some(page) = doc.go_to.get() {
             let at = OPEN_AT.with(|o| o.borrow_mut().remove(&doc.id));
@@ -1052,12 +1127,14 @@ fn render(
             };
             untrack(|| {
                 doc.go_to.set(None);
-                doc.scroll.set((sx, sy));
+                doc.scroll.set((sx, sy.clamp(0., max.1)));
             });
+            asked_for(doc, page.min(layout.rects.len().saturating_sub(1)));
         }
         sx = sx.clamp(0., max.0);
         sy = sy.clamp(0., max.1);
-        let page = layout.page_at(sy);
+        let page =
+            asked_page(doc, sy).filter(|p| *p < layout.rects.len()).unwrap_or_else(|| layout.page_at(sy));
         untrack(|| {
             // What is pressed is found by it: it must be what is drawn.
             if doc.scroll.get() != (sx, sy) {
@@ -1081,7 +1158,33 @@ fn render(
 
     let on_drag = move |e: &DragEvent, window: &mut Window, cx: &mut ripplet::gpui::App| {
         if e.button != MouseButton::Left {
+            // The menu that opens is about the comment under the pointer.
+            if e.button == MouseButton::Right
+                && matches!(e.phase, DragPhase::Start)
+                && let Some(l) = layout_of(doc.id)
+            {
+                let (sx, sy) = doc.scroll.get_untracked();
+                let at = (f32::from(e.local.x) + sx, f32::from(e.local.y) + sy);
+                let under = annot::annotation_at(doc, &l, &doc.pages.get_untracked(), at.0, at.1);
+                if doc.selected_annot.get_untracked() != under {
+                    doc.selected_annot.set(under);
+                }
+            }
             return;
+        }
+        // A drag belongs to the document it began in: the next tab's
+        // shortcut can bring another to the front meanwhile.
+        match e.phase {
+            DragPhase::Start => DRAGGED.set(Some(doc.id)),
+            _ if DRAGGED.get() != Some(doc.id) => {
+                set_drag_mode(DragMode::None);
+                annot::cancel_gesture();
+                MARQUEE.with(|m| *m.borrow_mut() = None);
+                panning.set(false);
+                crate::quickbar::set_pressed(false);
+                return;
+            }
+            _ => {}
         }
         // The quick-action bar hides while the button is down.
         match e.phase {
@@ -1097,6 +1200,11 @@ fn render(
         let pan = tool_now == view::Tool::Hand || space.get_untracked();
         match e.phase {
             DragPhase::Start => {
+                // A page gone to by its thumbnail is no longer meant when
+                // reading goes on: Delete would take it, out of sight.
+                if doc.selected.with_untracked(|s| s.len() == 1) {
+                    doc.selected.set(Default::default());
+                }
                 let plain = e.click_count < 2 && !e.modifiers.modified() && !space.get_untracked();
                 if plain && matches!(tool_now, view::Tool::Select | view::Tool::Hand) {
                     crate::links::pressed(doc, &l, &doc.pages.get_untracked(), content_pos);
@@ -1509,6 +1617,11 @@ fn render(
                 }
                 if mode == DragMode::AnnotMarkup {
                     let active = annot::active_tool();
+                    // A click without a drag marks nothing.
+                    if doc.selection.get_untracked().is_some_and(|s| s.anchor == s.head) && e.click_count < 2
+                    {
+                        selection::clear(doc);
+                    }
                     if doc.selection.get_untracked().is_some()
                         && let Err(err) = annot::apply_markup(doc, active)
                     {
@@ -1746,6 +1859,19 @@ fn render(
                     }
                     _ => {}
                 }
+            }
+            let step = match key {
+                "up" => Some((0., -SCROLL_STEP)),
+                "down" => Some((0., SCROLL_STEP)),
+                "left" => Some((-SCROLL_STEP, 0.)),
+                "right" => Some((SCROLL_STEP, 0.)),
+                _ => None,
+            };
+            if let Some((dx, dy)) = step.filter(|_| plain) {
+                scroll_by(doc, dx, dy);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
             }
             if is_space_key(key) {
                 if !space.get_untracked() {

@@ -208,8 +208,8 @@ fn per_point(unit: &str) -> Option<f64> {
         "mm" => Some(25.4 / 72.0),
         "cm" => Some(2.54 / 72.0),
         "m" => Some(0.0254 / 72.0),
-        "ft" => Some(0.3048 / 72.0),
-        "yd" => Some(0.9144 / 72.0),
+        "ft" => Some(1.0 / 864.0),
+        "yd" => Some(1.0 / 2592.0),
         _ => None,
     }
 }
@@ -925,9 +925,6 @@ fn resolve_optional_page(doc: Doc, args: &Args, default_current: bool) -> Result
     }
     if let Some(spec) = args.opt::<Value>("page")? {
         return Ok(Some(doc::resolve_page(&pages, doc.current.get_untracked(), &spec)?));
-    }
-    if let Some(label) = args.opt::<String>("label")? {
-        return Ok(Some(doc::resolve_page(&pages, doc.current.get_untracked(), &json!(label))?));
     }
     Ok(default_current.then(|| doc.current.get_untracked().min(pages.len() - 1)))
 }

@@ -33,6 +33,23 @@ seconds after launch, down from 0.38.
 
 ### Fixed
 
+- The previews for watermarks, backgrounds, headers and Bates numbers are drawn by the engine: they show exactly what
+  will be on the page, with its picture, rotation, date and page number.
+- Fit Page no longer jumps to other pages in a document with pages of different sizes.
+- Previous Page and "Go to page" work when pages are shown small or side by side.
+- Page Down and Page Up go through a page taller than the window before turning it, and the arrow keys scroll.
+- The Link tool changes or deletes a link you click.
+- Bookmarks can be named, renamed and deleted; they go to their place on the page, and those to a web address open it.
+- One eraser stroke never takes a comment it didn't touch.
+- Dragging over highlighted text selects the text instead of moving the highlight; comments can't be dragged off
+  their page.
+- The right-click menu is about the comment under the pointer.
+- A click with Highlight no longer marks a single letter.
+- Text being typed in a paragraph is applied, not dropped, when pages are added, moved or removed, or on Undo.
+- Pages no longer flash white after each edit.
+- The System theme follows the system while Quire is open.
+- Layers with the same name can each be switched.
+- Changing one setting of a header or footer through a command keeps its texts; feet and yards measure right.
 - **Recognize Text works without Tesseract.** Quire's own engine never had the files it reads with, so on most
   computers it only gave an error. It now offers to download them the first time, 12 MB, and works offline after
   that. It reads English; for a language it can't read, it says that Tesseract is needed instead of guessing.

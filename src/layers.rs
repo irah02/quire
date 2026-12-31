@@ -139,9 +139,13 @@ pub fn set_states(doc: Doc, changes: &[(pdfcraft_engine::form_scripts::LayerOp, 
 
 /// Shows or hides the layer named `name` for viewing. This updates the
 /// engine's render configuration and re-renders the pages.
-pub fn set_visible(doc: Doc, name: &str, visible: bool) -> Result<Value, String> {
+pub fn set_visible(doc: Doc, name: &str, index: Option<usize>, visible: bool) -> Result<Value, String> {
     let layers = doc.layers.get_untracked();
-    let index = find_layer(&layers, name)?;
+    let index = match index {
+        Some(index) if layers.get(index).is_some_and(|layer| layer.name == name) => index,
+        Some(index) => return Err(format!("Layer {index} is not named \"{name}\"")),
+        None => find_layer(&layers, name)?,
+    };
     let changed = with_session(|s| s.set_layer_visible(doc.id, index, visible));
     doc.sync();
     let layers = doc.layers.get_untracked();
@@ -277,7 +281,7 @@ fn layer_row(row_index: usize, row: &LayerRowInfo, layers: &[LayerInfo]) -> AnyE
         .on_click(move |_, _, _| {
             command::trigger(
                 "layers.set",
-                Args::new().with("name", row_name.clone()).with("visible", !visible),
+                Args::new().with("name", row_name.clone()).with("index", index).with("visible", !visible),
             );
         })
         .child(
@@ -292,7 +296,10 @@ fn layer_row(row_index: usize, row: &LayerRowInfo, layers: &[LayerInfo]) -> AnyE
                     cx.stop_propagation();
                     command::trigger(
                         "layers.set",
-                        Args::new().with("name", toggle_name.clone()).with("visible", !visible),
+                        Args::new()
+                            .with("name", toggle_name.clone())
+                            .with("index", index)
+                            .with("visible", !visible),
                     );
                 }),
             ),
@@ -328,13 +335,14 @@ pub fn register_commands(ws: Workspace) {
             .description("Show or hide a layer by name; the pages re-render with the new visibility")
             .param(Param::string("name", "The layer's name"))
             .param(Param::boolean("visible", "Whether the layer is shown"))
+            .param(Param::integer("index", "Its place in `layers.list`, where names repeat").optional())
             .hide_from_palette()
             .enabled_when(move || ws.doc().is_some())
             .run_with(move |args| {
                 let name: String = args.get("name")?;
                 let visible: bool = args.get("visible")?;
                 let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
-                set_visible(doc, &name, visible)
+                set_visible(doc, &name, args.opt::<usize>("index")?, visible)
             }),
     );
     command::register(

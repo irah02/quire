@@ -3318,3 +3318,200 @@ fn fonts_that_arrive_later(cx: &mut TestAppContext) {
     q.run("edit.undo", json!({}));
     assert_eq!(doc.forms.get_untracked()[0].value, ["שלום"], "undo takes back the drawing, not the text");
 }
+
+#[gpui::test]
+fn a_click_with_the_link_tool_changes_or_deletes_a_link(cx: &mut TestAppContext) {
+    let mut q = start(cx, "link-tool");
+    let doc = q.open("field-guide.pdf");
+    let look = json!({ "page": 1, "rect": [100, 60, 200, 80], "to_page": 3, "zoom": "133%",
+        "visible": true, "dashed": true, "width": 3 });
+    q.run("edit.link", look);
+    let links = |q: &mut Quire| q.run("edit.link", json!({ "action": "list" }))["links"].clone();
+    let before = links(&mut q);
+    q.run("edit.link", json!({}));
+    let at = on_page(&mut q, doc, 0, 150., 70.);
+    click_at(&mut q, at, 1);
+    click(q.cx, "link-highlight");
+    press(q.cx, "down enter");
+    click(q.cx, "link-apply");
+    let after = links(&mut q);
+    assert_ne!(before, after, "the highlight changed");
+    // What the dialog can't show stays: the odd zoom and the dashes.
+    let link = crate::doc::with_document(doc.id, |d| d.links().last().cloned()).flatten().unwrap();
+    assert_eq!((link.style.width, link.style.dashed), (3., true));
+    let odd = pdfcraft_engine::LinkZoom::Percent(133.);
+    assert_eq!(link.action, pdfcraft_engine::LinkAction::Page { page: 2, zoom: odd });
+    q.run("edit.link", json!({}));
+    click_at(&mut q, at, 1);
+    click(q.cx, "link-delete");
+    assert_eq!(links(&mut q).as_array().unwrap().len(), before.as_array().unwrap().len() - 1);
+}
+
+#[gpui::test]
+fn the_header_dialog_previews_what_it_makes(cx: &mut TestAppContext) {
+    let mut q = start(cx, "marks-preview");
+    let doc = q.open("field-guide.pdf");
+    q.run("edit.header_footer", json!({ "header_left": "Keep me", "footer_center": "<<1>>" }));
+    // Changing one thing leaves the texts alone.
+    q.run("edit.header_footer.update", json!({ "font_size": 14 }));
+    let marks = crate::doc::with_document(doc.id, |d| d.header_footers()).unwrap();
+    assert_eq!((marks[0].settings.text[0].as_str(), marks[0].settings.font_size), ("Keep me", 14.));
+    assert!(q.try_run("edit.header_footer.update", json!({ "index": 3, "font_size": 9 })).is_err());
+    q.choose("edit.watermark", ripplet::command::Args::default()).unwrap();
+    let drawn = |q: &mut Quire| {
+        for _ in 0..400 {
+            q.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            settle(q.cx);
+            if let Some(made) = crate::marks::previewed() {
+                return made;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no preview was drawn");
+    };
+    let (plain, note) = drawn(&mut q);
+    assert!(note.unwrap().contains("Type the watermark text"));
+    q.cx.simulate_input("DRAFT");
+    let mut marked = plain.clone();
+    for _ in 0..100 {
+        marked = drawn(&mut q).0;
+        if marked != plain {
+            break;
+        }
+    }
+    assert!(marked != plain, "the watermark shows in the preview");
+}
+
+/// What the page view shows at its middle.
+fn page_in_the_middle(doc: Doc) -> usize {
+    let l = crate::viewer::layout(doc).unwrap();
+    l.page_at(doc.scroll.get_untracked().1)
+}
+
+#[gpui::test]
+fn fit_page_stays_at_a_page_of_another_size(cx: &mut TestAppContext) {
+    let mut q = start(cx, "mixed-sizes");
+    let doc = q.open("field-guide.pdf");
+    doc.selected.set(std::collections::BTreeSet::from([3]));
+    q.run("pages.rotate-right", json!({}));
+    q.run("view.fit-page", json!({}));
+    settle(q.cx);
+    for page in [3, 4, 5, 4, 3] {
+        q.run("go.page", json!({ "page": page }));
+        settle(q.cx);
+        assert_eq!(doc.current.get_untracked() + 1, page);
+        assert_eq!(page_in_the_middle(doc) + 1, page, "page {page} is what is shown");
+    }
+    // Scrolling on from page 3 comes to 4, and doesn't jump about.
+    let mut seen = vec![doc.current.get_untracked()];
+    for _ in 0..60 {
+        crate::viewer::scroll_by(doc, 0., 40.);
+        settle(q.cx);
+        let page = doc.current.get_untracked();
+        if seen.last() != Some(&page) {
+            seen.push(page);
+        }
+    }
+    assert!(seen.is_sorted() && seen.contains(&3) && seen.contains(&4), "{seen:?}");
+}
+
+#[gpui::test]
+fn the_page_asked_for_is_the_current_one_at_any_zoom(cx: &mut TestAppContext) {
+    let mut q = start(cx, "small-pages");
+    let doc = q.open("field-guide.pdf");
+    q.run("view.zoom", json!({ "percent": 25 }));
+    settle(q.cx);
+    q.run("go.page", json!({ "page": 3 }));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 2);
+    q.run("go.previous-page", json!({}));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 1);
+    q.run("go.previous-page", json!({}));
+    settle(q.cx);
+    assert_eq!(doc.current.get_untracked(), 0);
+    // A page taller than the view is read to its end first.
+    q.run("view.zoom", json!({ "percent": 200 }));
+    q.run("go.page", json!({ "page": 1 }));
+    settle(q.cx);
+    let top = doc.scroll.get_untracked().1;
+    press(q.cx, "pagedown");
+    assert_eq!(doc.current.get_untracked(), 0);
+    assert!(doc.scroll.get_untracked().1 > top);
+    let before = doc.scroll.get_untracked().1;
+    let at = q.cx.debug_bounds("page-view").unwrap().center();
+    click_at(&mut q, at, 1);
+    press(q.cx, "down");
+    assert!(doc.scroll.get_untracked().1 > before);
+    for _ in 0..4 {
+        press(q.cx, "pagedown");
+    }
+    assert!(doc.current.get_untracked() >= 1);
+}
+
+#[gpui::test]
+fn an_eraser_stroke_takes_only_what_it_touches(cx: &mut TestAppContext) {
+    let mut q = start(cx, "eraser");
+    let doc = q.open("field-guide.pdf");
+    q.run("annot.add", json!({ "type": "ink", "page": 1, "points": [[100, 100], [130, 100]] }));
+    q.run("annot.add", json!({ "type": "ink", "page": 1, "points": [[100, 300], [130, 300]] }));
+    q.run("annot.add", json!({ "type": "note", "page": 1, "at": [300, 300], "text": "stays" }));
+    let kinds = |q: &mut Quire| {
+        settle(q.cx);
+        let all = doc.annotations.get_untracked();
+        all.iter().filter(|a| a.is_comment()).map(|a| a.subtype.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&mut q), ["Ink", "Ink", "Text"]);
+    let undo = doc.undo.get_untracked();
+    let erase = |q: &mut Quire, y: f32| {
+        crate::annot::draft_start(doc, 0, crate::annot::AnnotTool::Eraser, [80., y]);
+        let l = crate::viewer::layout(doc).unwrap();
+        let r = l.rects[0];
+        let pages = doc.pages.get_untracked();
+        for x in (80..=150).step_by(5) {
+            crate::annot::draft_move(doc, &l, &pages, r[0] + x as f32 * l.zoom, r[1] + y * l.zoom);
+        }
+        crate::annot::draft_finish(doc).unwrap();
+        settle(q.cx);
+    };
+    // Over nothing: nothing to undo.
+    erase(&mut q, 500.);
+    assert_eq!(doc.undo.get_untracked(), undo);
+    erase(&mut q, 100.);
+    assert_eq!(kinds(&mut q), ["Ink", "Text"]);
+}
+
+#[gpui::test]
+fn bookmarks_are_named_renamed_and_deleted(cx: &mut TestAppContext) {
+    let mut q = start(cx, "bookmark-names");
+    let doc = q.open("field-guide.pdf");
+    let titles =
+        || doc.outline.with_untracked(|items| items.iter().map(|b| b.title.clone()).collect::<Vec<_>>());
+    let before = titles().len();
+    q.choose("bookmark.add", ripplet::command::Args::default()).unwrap();
+    settle(q.cx);
+    q.cx.simulate_input("Mine");
+    press(q.cx, "enter");
+    assert_eq!(titles().last().unwrap(), "Mine");
+    q.run("bookmark.rename", json!({ "path": [before], "title": "Ours" }));
+    assert_eq!(titles().last().unwrap(), "Ours");
+    assert!(q.try_run("bookmark.delete", json!({ "path": [before + 5] })).is_err());
+    q.run("bookmark.delete", json!({ "path": [before] }));
+    assert_eq!(titles().len(), before);
+}
+
+#[gpui::test]
+fn a_page_edit_keeps_the_paragraph_being_typed(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-kept");
+    let doc = q.open("compare-old.pdf");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let view: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, view[0] + 40., (view[1] + view[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input("KEPT");
+    q.run("pages.insert-blank", json!({}));
+    settle(q.cx);
+    assert!(all_text(doc).contains("KEPT"), "applied, not dropped");
+}

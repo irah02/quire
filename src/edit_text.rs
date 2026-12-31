@@ -1315,6 +1315,9 @@ fn open_editor(doc: Doc, page: usize, block_index: usize) -> Result<Value, Strin
     let ui = ui();
     let text = block.editor_text.clone();
     let fit = doc.pages.get_untracked().get(page).and_then(|info| fit_of(doc, page, info, block));
+    if ui.editing.get_untracked().is_some_and(|open| open.doc != doc.id) {
+        return Err(waits_elsewhere());
+    }
     ORIGIN.with(|origin| {
         *origin.borrow_mut() = Some(OriginStyle {
             doc: doc.id,
@@ -1441,6 +1444,11 @@ fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
     })))
 }
 
+/// Text typed in another document that couldn't be applied stays there.
+fn waits_elsewhere() -> String {
+    "Text you typed in another document is still open there: finish it first".to_string()
+}
+
 /// Discards the open editor without changing the document.
 fn cancel_edit() {
     clear_editing_state(try_ui());
@@ -1473,7 +1481,10 @@ pub fn pointer_down(
     if ui.gesture.get_untracked().is_some() {
         untrack(|| ui.gesture.set(None));
     }
-    if ui.editing.get_untracked().is_some() {
+    if let Some(editing) = ui.editing.get_untracked() {
+        if editing.doc != doc.id {
+            return Err(waits_elsewhere());
+        }
         commit_text(doc)?;
     }
     let Some(page) = layout.page_at_point(content.0, content.1) else {
@@ -2539,11 +2550,13 @@ fn command_apply(ws: Workspace) -> CommandResult {
 fn command_cancel(ws: Workspace) -> CommandResult {
     let doc = ws.doc();
     let ui = ui();
-    let had_editing = ui.editing.get_untracked().is_some();
+    let had_editing = ui.editing.get_untracked().is_some_and(|e| doc.is_some_and(|d| d.id == e.doc));
     let had_image = ui.image.get_untracked().is_some();
     let had_gesture = ui.gesture.get_untracked().is_some();
     if had_editing || had_image || had_gesture {
-        cancel_edit();
+        if had_editing {
+            cancel_edit();
+        }
         untrack(|| {
             ui.image.set(None);
             ui.gesture.set(None);

@@ -84,7 +84,22 @@ pub fn init() {
 
 /// Where `link` leads, in a document with these pages.
 fn leads(link: &Link, pages: &[PageInfo]) -> Leads {
-    match &link.target {
+    leads_to(&link.target, pages)
+}
+
+/// Where a bookmark leads, if anywhere.
+pub fn bookmark_leads(bookmark: &crate::doc::Bookmark, pages: &[PageInfo]) -> Option<Leads> {
+    match (&bookmark.action, bookmark.page) {
+        (Some(action), _) => Some(leads_to(action, pages)),
+        (None, Some(page)) => {
+            Some(Leads::Page(page, pages.get(page).and_then(|info| dest_top(info, &bookmark.view))))
+        }
+        (None, None) => None,
+    }
+}
+
+fn leads_to(target: &LinkTarget, pages: &[PageInfo]) -> Leads {
+    match target {
         LinkTarget::Page(page, view) => match pages.get(*page) {
             Some(info) => Leads::Page(*page, dest_top(info, view)),
             None => Leads::Nowhere("This link leads to a page that doesn't exist".into()),
@@ -209,7 +224,7 @@ pub fn released(doc: Doc, layout: &Layout, at: (f32, f32)) {
 }
 
 /// Goes where a link leads. Previous View comes back.
-fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
+pub fn follow(doc: Doc, leads: &Leads) -> Result<(), String> {
     match leads {
         Leads::Page(page, top) => {
             viewer::show_place(doc, *page, *top);

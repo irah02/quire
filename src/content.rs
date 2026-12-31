@@ -81,6 +81,8 @@ struct Ui {
     link_page: Signal<usize>,
     link_rect: Signal<[f64; 4]>,
     link_index: Signal<Option<usize>>,
+    /// The link being changed, and what the dialog showed when it opened.
+    link_was: Signal<Option<(LinkStyle, LinkFields)>>,
     link_web: Signal<bool>,
     link_url: Signal<String>,
     link_target: Signal<String>,
@@ -124,6 +126,7 @@ pub fn init() {
         link_page: signal(0usize),
         link_rect: signal([0.0; 4]),
         link_index: signal(None),
+        link_was: signal(None),
         link_web: signal(true),
         link_url: signal("https://".to_string()),
         link_target: signal("1".to_string()),
@@ -166,7 +169,7 @@ pub fn toolbar(doc: Doc) -> impl IntoElement {
     let tool = view::tool();
     let (label, icon_kind) = match tool {
         Tool::AddText => ("Click the page to place a text box", Icon::Type),
-        _ => ("Drag a rectangle on the page to add a link", Icon::Link),
+        _ => ("Drag a rectangle on the page to add a link, or click a link to change it", Icon::Link),
     };
     let _ = doc;
     div()
@@ -265,6 +268,17 @@ pub fn link_draft_finish(doc: Doc) -> Result<(), String> {
     };
     let r = normalized_rect(draft.start, draft.end);
     if r[2] - r[0] < MIN_LINK_SIDE || r[3] - r[1] < MIN_LINK_SIDE {
+        // A click: the link under it, the topmost first.
+        let [x, y] = info.view_to_user_f64(f64::from(draft.start[0]), f64::from(draft.start[1]));
+        let clicked = with_document(doc.id, |d| {
+            let inside = |r: [f64; 4]| {
+                r[0].min(r[2]) <= x && x <= r[0].max(r[2]) && r[1].min(r[3]) <= y && y <= r[1].max(r[3])
+            };
+            d.links().iter().rev().find(|l| l.page == draft.page && inside(l.rect)).map(|l| (l.rect, l.index))
+        });
+        if let Some((rect, index)) = clicked.flatten() {
+            open_link_props(doc, draft.page, rect, Some(index));
+        }
         return Ok(());
     }
     let user = view_rect_to_user(&info, r);
@@ -517,10 +531,22 @@ fn apply_text_dialog(ui: Ui) {
         let page = parse_page_field(&page_text, &pages, doc.current.get_untracked())?;
         let info = pages.get(page).ok_or_else(|| "The page no longer exists".to_string())?;
         let ph = f64::from(info.height);
-        let x =
-            ui.text_x.get_untracked().trim().parse::<f64>().map_err(|_| "X must be a number".to_string())?;
-        let y =
-            ui.text_y.get_untracked().trim().parse::<f64>().map_err(|_| "Y must be a number".to_string())?;
+        let x = ui
+            .text_x
+            .get_untracked()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or("X must be a number")?;
+        let y = ui
+            .text_y
+            .get_untracked()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|y| y.is_finite())
+            .ok_or("Y must be a number")?;
         let width = ui
             .text_width
             .get_untracked()
@@ -890,6 +916,32 @@ fn links_json(doc: Doc) -> Vec<Value> {
     .unwrap_or_default()
 }
 
+/// Where the dialog says a link leads, and how it looks. What isn't changed
+/// there stays as it is in the file, also what the dialog can't show.
+#[derive(Clone, PartialEq)]
+struct LinkFields {
+    leads: (bool, String, String, usize),
+    visible: bool,
+    width: usize,
+    highlight: usize,
+    color: Hsla,
+}
+
+fn link_fields(ui: Ui) -> LinkFields {
+    let web = ui.link_web.get_untracked();
+    LinkFields {
+        leads: if web {
+            (true, ui.link_url.get_untracked(), String::new(), 0)
+        } else {
+            (false, String::new(), ui.link_target.get_untracked(), ui.link_zoom.get_untracked())
+        },
+        visible: ui.link_visible.get_untracked(),
+        width: ui.link_width.get_untracked(),
+        highlight: ui.link_highlight.get_untracked(),
+        color: ui.link_color.get_untracked(),
+    }
+}
+
 fn open_link_props(doc: Doc, page: usize, rect: [f64; 4], index: Option<usize>) {
     let ui = ui();
     let existing = index.and_then(|i| {
@@ -926,6 +978,19 @@ fn open_link_props(doc: Doc, page: usize, rect: [f64; 4], index: Option<usize>) 
         ui.link_error.set(String::new());
         ui.link_open.set(true);
     });
+    ui.link_was.set(existing.map(|l| (l.style, link_fields(ui))));
+}
+
+fn delete_link_dialog(ui: Ui) {
+    let (Some(doc), Some(index)) = (ui.doc.get_untracked(), ui.link_index.get_untracked()) else { return };
+    let edit = Edit::DeleteLink { page: ui.link_page.get_untracked(), index };
+    match ensure_editable(doc).and_then(|()| doc.apply(edit)) {
+        Ok(()) => {
+            ui.link_open.set(false);
+            toast::success("Link deleted");
+        }
+        Err(error) => ui.link_error.set(error),
+    }
 }
 
 fn apply_link_dialog(ui: Ui) {
@@ -940,13 +1005,18 @@ fn apply_link_dialog(ui: Ui) {
         if page >= pages.len() {
             return Err("The page no longer exists".to_string());
         }
+        let was = ui.link_was.get_untracked();
+        let now = link_fields(ui);
+        let same_target = was.as_ref().is_some_and(|(_, was)| was.leads == now.leads);
         let web = ui.link_web.get_untracked();
-        let action = if web {
+        let action = if same_target {
+            None
+        } else if web {
             let url = ui.link_url.get_untracked().trim().to_string();
             if matches!(url.as_str(), "" | "https://" | "http://") {
                 return Err("Type the web address".to_string());
             }
-            LinkAction::Uri(url)
+            Some(LinkAction::Uri(url))
         } else {
             let target = ui
                 .link_target
@@ -957,28 +1027,30 @@ fn apply_link_dialog(ui: Ui) {
             if target == 0 || target > pages.len() {
                 return Err(format!("The document has pages 1 to {}", pages.len()));
             }
-            LinkAction::Page { page: target - 1, zoom: zoom_from_index(ui.link_zoom.get_untracked()) }
+            Some(LinkAction::Page { page: target - 1, zoom: zoom_from_index(now.leads.3) })
         };
-        let visible = ui.link_visible.get_untracked();
-        let width = match ui.link_width.get_untracked() {
-            0 => 1.0,
-            1 => 2.0,
-            _ => 3.0,
-        };
-        let style = LinkStyle {
-            visible,
-            color: hsla_to_rgb(ui.link_color.get_untracked()),
-            width,
-            dashed: false,
-            underline: false,
-            highlight: highlight_from_index(ui.link_highlight.get_untracked()),
-        };
+        let mut style = was.as_ref().map(|(style, _)| *style).unwrap_or_default();
+        if was.as_ref().is_none_or(|(_, was)| was.width != now.width) {
+            style.width = [1.0, 2.0, 3.0][now.width.min(2)];
+        }
+        style.visible = now.visible;
+        style.highlight = highlight_from_index(now.highlight);
+        style.color = hsla_to_rgb(now.color);
         let rect = ui.link_rect.get_untracked();
         let edit = match ui.link_index.get_untracked() {
             Some(index) => {
-                Edit::SetLink { page, index, rect: Some(rect), action: Some(action), style: Some(style) }
+                let same_look =
+                    was.is_some_and(|(_, was)| LinkFields { leads: now.leads.clone(), ..was } == now);
+                let style = (!same_look).then_some(style);
+                if action.is_none() && style.is_none() {
+                    return Ok(());
+                }
+                Edit::SetLink { page, index, rect: None, action, style }
             }
-            None => Edit::AddLink { page, rect, action, style },
+            None => {
+                let action = action.ok_or("Say where the link leads")?;
+                Edit::AddLink { page, rect, action, style }
+            }
         };
         doc.apply(edit)?;
         Ok(())
@@ -1081,6 +1153,7 @@ fn start_links_from_urls(ws: Workspace, doc: Doc) -> CommandResult {
     ensure_editable(doc)?;
     let (bytes, password) =
         doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
+    let before = doc::WorkerCopy::of(doc.id)?;
     let slot: Arc<Mutex<Option<UrlList>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
@@ -1157,11 +1230,15 @@ fn start_links_from_urls(ws: Workspace, doc: Doc) -> CommandResult {
                 toast::info("No unlinked web addresses were found in the text");
                 return Ok(json!({ "created": [], "count": 0 }));
             }
+            // Page numbers and places are those of the document that was read.
+            if !doc::WorkerCopy::of(doc.id)?.same_content(&before) {
+                return Err("The document changed in the meantime: run Create links from URLs again".into());
+            }
             let count = found.len();
             let urls: Vec<String> = found.iter().map(|f| f.2.clone()).collect();
             let links = found.clone();
             doc.apply(Edit::AddLinks { links, style: LinkStyle::default() })?;
-            toast::success(format!("Created {count} link(s)"));
+            toast::success(format!("Created {count} link{}", if count == 1 { "" } else { "s" }));
             Ok(json!({
                 "created": urls,
                 "count": count,
@@ -1304,7 +1381,7 @@ pub fn register_commands(ws: Workspace) {
                     return Ok(json!({ "removed": 0 }));
                 }
                 doc.apply(Edit::RemoveLinks { pages })?;
-                toast::success(format!("Removed {before} link(s)"));
+                toast::success(format!("Removed {before} link{}", if before == 1 { "" } else { "s" }));
                 Ok(json!({ "removed": before, "links_remaining": links_json(doc).len() }))
             }),
     );
@@ -1357,11 +1434,11 @@ pub fn register_commands(ws: Workspace) {
 
 fn command_link(ws: Workspace, args: &Args) -> CommandResult {
     let doc = ws.doc().ok_or_else(|| "No document is open".to_string())?;
-    ensure_editable(doc)?;
     let action = args.opt::<String>("action")?.unwrap_or_default();
     if action == "list" {
         return Ok(json!({ "links": links_json(doc) }));
     }
+    ensure_editable(doc)?;
     let pages_info = doc.pages.get_untracked();
     let page = match args.opt::<Value>("page")? {
         Some(spec) => doc::resolve_page(&pages_info, doc.current.get_untracked(), &spec)?,
@@ -1776,6 +1853,12 @@ fn link_body(ui: Ui) -> impl IntoElement {
                 .flex()
                 .justify_end()
                 .gap_2()
+                .when(ui.link_index.get().is_some(), |d| {
+                    d.child(
+                        button("link-delete", "Delete Link", Variant::Danger)
+                            .on_click(move |_, _, _| delete_link_dialog(ui)),
+                    )
+                })
                 .child(
                     button("link-cancel", "Cancel", Variant::Ghost)
                         .on_click(move |_, _, _| ui.link_open.set(false)),

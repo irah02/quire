@@ -433,6 +433,9 @@ pub(crate) fn parse_color(value: &Value) -> Result<Rgb, String> {
         Value::String(text) => {
             let hex = text.trim().trim_start_matches('#');
             let digits = |s: &str| u8::from_str_radix(s, 16).ok().map(|v| f64::from(v) / 255.0);
+            if !hex.is_ascii() {
+                return Err(format!("invalid colour `{text}` (use #rrggbb)"));
+            }
             let rgb = match hex.len() {
                 3 => {
                     let d = |i: usize| digits(&hex[i..=i].repeat(2));
@@ -595,11 +598,32 @@ pub fn watch_active(ws: Workspace) {
         if ui.composer_open.get_untracked()
             && COMPOSER_DOC.with(|d| d.borrow().is_some_and(|doc| Some(doc.id) != active))
         {
+            // What was typed is kept, as when saving.
+            if let Some(doc) = COMPOSER_DOC.with(|d| *d.borrow())
+                && still_there(doc)
+                && let Err(error) = commit_open(doc)
+            {
+                toast::error(error);
+            }
             ui.composer_open.set(false);
             COMPOSER.with(|c| *c.borrow_mut() = None);
             COMPOSER_DOC.with(|d| *d.borrow_mut() = None);
         }
     });
+    crate::doc::close_with_document(
+        ws,
+        || UI.with(|slot| *slot.borrow())?.stamp_doc.get_untracked().map(|d| d.id),
+        || {
+            if let Some(ui) = UI.with(|slot| *slot.borrow()) {
+                ui.stamp_open.set(false);
+                ui.stamp_doc.set(None);
+            }
+        },
+    );
+}
+
+fn still_there(doc: Doc) -> bool {
+    crate::doc::with_document(doc.id, |_| ()).is_some()
 }
 
 /// The login name new comments are authored under.
@@ -796,6 +820,9 @@ pub fn annotation_at(
     content_x: f32,
     content_y: f32,
 ) -> Option<(usize, usize)> {
+    if crate::doc::with_document(doc.id, |d| d.comments_hidden()).unwrap_or(false) {
+        return None;
+    }
     let page = layout.page_at_point(content_x, content_y)?;
     let info = pages.get(page)?;
     let [vx, vy] = content_to_view(layout, page, info, content_x, content_y)?;
@@ -862,6 +889,11 @@ pub fn focus_annotation(doc: Doc, page: usize, index: usize) {
 /// text markup's quads.
 fn stroke_touches(points: &[[f32; 2]], a: &AnnotInfo, info: &PageInfo, reach: f32) -> bool {
     let rects: Vec<[f32; 4]> = a.quads.iter().map(|q| quad_view_rect(info, q)).collect();
+    stroke_near(points, &rects, reach)
+}
+
+/// Whether a stroke comes within `reach` of one of the boxes.
+fn stroke_near(points: &[[f32; 2]], rects: &[[f32; 4]], reach: f32) -> bool {
     let near = |p: &[f32; 2]| {
         rects.iter().any(|r| {
             p[0] >= r[0] - reach && p[0] <= r[2] + reach && p[1] >= r[1] - reach && p[1] <= r[3] + reach
@@ -1382,6 +1414,7 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
         AnnotTool::Attach => {
             let at = view_point_to_user(&info, first);
             let page = draft.page;
+            let look = doc.look.get_untracked();
             spawn_local(async move {
                 let Some(paths) =
                     crate::doc::ask_open(doc, ripplet::dialogs::OpenDialog::files().prompt("Attach File"))
@@ -1390,6 +1423,10 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
                     return;
                 };
                 let Some(path) = paths.first() else { return };
+                if doc.look.get_untracked() != look {
+                    toast::error("The document changed in the meantime: attach the file again");
+                    return;
+                }
                 if let Err(error) = attach_file(doc, page, at, path) {
                     toast::error(error);
                 }
@@ -1410,13 +1447,14 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
                     a.page == draft.page
                         && !a.locked
                         && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight")
+                        && stroke_near(&points, &[annotation_view_rect(a, &info)], radius as f32)
                 })
                 .map(|a| a.index)
                 .collect();
             // Text highlights, underlines and strike-outs the stroke crosses
             // go as a whole (they have no strokes to rub out).
             let reach = radius as f32;
-            let mut markups: Vec<usize> = annotations
+            let markups: Vec<usize> = annotations
                 .iter()
                 .filter(|a| {
                     a.page == draft.page
@@ -1429,14 +1467,17 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             if targets.is_empty() && markups.is_empty() {
                 return Ok(Some(json!({ "erased": 0 })));
             }
-            let mut edits: Vec<Edit> = targets
+            // From the highest down, as one that goes shifts those after it:
+            // a drawing rubbed out whole goes too.
+            let mut edits: Vec<(usize, Edit)> = targets
                 .iter()
-                .map(|&index| Edit::EraseInk { page: draft.page, index, path: path.clone(), radius })
+                .map(|&index| (index, Edit::EraseInk { page: draft.page, index, path: path.clone(), radius }))
+                .chain(
+                    markups.iter().map(|&index| (index, Edit::DeleteAnnotation { page: draft.page, index })),
+                )
                 .collect();
-            // Erasing ink never removes an annotation, so these indices hold;
-            // delete from the highest so the others don't shift.
-            markups.sort_unstable_by(|a, b| b.cmp(a));
-            edits.extend(markups.iter().map(|&index| Edit::DeleteAnnotation { page: draft.page, index }));
+            edits.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+            let edits: Vec<Edit> = edits.into_iter().map(|(_, edit)| edit).collect();
             let erased = targets.len() + markups.len();
             if edits.len() == 1 {
                 if let Some(edit) = edits.into_iter().next() {
@@ -3603,6 +3644,16 @@ thread_local! {
     static GESTURE: std::cell::Cell<Option<Gesture>> = const { std::cell::Cell::new(None) };
 }
 
+/// Marks that belong to words of the page.
+fn on_text(a: &AnnotInfo) -> bool {
+    matches!(a.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+}
+
+/// Forgets a running drag, changing nothing.
+pub fn cancel_gesture() {
+    GESTURE.set(None);
+}
+
 /// Subtypes the engine can resize (`Edit::ResizeAnnotation`).
 fn resizable(subtype: &str) -> bool {
     matches!(subtype, "Square" | "Circle" | "FreeText")
@@ -3636,6 +3687,7 @@ pub fn gesture_start(
     if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
         && let Some(a) = find(key)
         && !a.locked
+        && !on_text(a)
     {
         let rect = annotation_view_rect(a, info);
         if resizable(&a.subtype) {
@@ -3660,7 +3712,8 @@ pub fn gesture_start(
     if doc.current.get_untracked() != key.0 {
         doc.current.set(key.0);
     }
-    if a.locked {
+    // Text marks stay on their words: a drag there selects text.
+    if a.locked || on_text(a) {
         return false;
     }
     let rect = annotation_view_rect(a, info);
@@ -3697,6 +3750,7 @@ pub fn drag_cursor(
     if let Some(key) = doc.selected_annot.get_untracked().filter(|k| k.0 == page)
         && let Some(a) = find(key)
         && !a.locked
+        && !on_text(a)
     {
         let rect = annotation_view_rect(a, info);
         if resizable(&a.subtype) {
@@ -3714,7 +3768,7 @@ pub fn drag_cursor(
         return None;
     }
     let key = annotation_at(doc, layout, pages, content_x, content_y)?;
-    (!find(key)?.locked).then_some(CursorStyle::OpenHand)
+    find(key).filter(|a| !a.locked && !on_text(a)).map(|_| CursorStyle::OpenHand)
 }
 
 /// The resize arrows for a selection handle (0 = top-left, clockwise).
@@ -3734,9 +3788,25 @@ pub fn gesture_move(layout: &Layout, pages: &[PageInfo], content_x: f32, content
     let Some(mut g) = GESTURE.get() else { return };
     let Some(info) = pages.get(g.key.0) else { return };
     if let Some(pt) = content_to_view(layout, g.key.0, info, content_x, content_y) {
-        g.now = pt;
+        g.now = kept_on_page(&g, pt, info);
         GESTURE.set(Some(g));
     }
+}
+
+/// The point `to` moved so that what is dragged stays on its page.
+fn kept_on_page(g: &Gesture, to: [f32; 2], info: &PageInfo) -> [f32; 2] {
+    if g.handle.is_some() {
+        return [to[0].clamp(0., info.width), to[1].clamp(0., info.height)];
+    }
+    let keep = |from: f32, to: f32, low: f32, high: f32, size: f32| {
+        // One that is over the edge already may stay so, but not go farther.
+        let (least, most) = ((-low).min(0.), (size - high).max(0.));
+        from + (to - from).clamp(least, most)
+    };
+    [
+        keep(g.start[0], to[0], g.rect[0], g.rect[2], info.width),
+        keep(g.start[1], to[1], g.rect[1], g.rect[3], info.height),
+    ]
 }
 
 /// The view-space rect the gesture would give its annotation now.

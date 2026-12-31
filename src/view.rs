@@ -301,6 +301,12 @@ pub fn init(window: &Window, cx: &mut ripplet::gpui::App) {
         window.appearance(),
         ripplet::gpui::WindowAppearance::Light | ripplet::gpui::WindowAppearance::VibrantLight
     ));
+    window
+        .observe_window_appearance(move |window, _| {
+            use ripplet::gpui::WindowAppearance::{Light, VibrantLight};
+            system_light.set(matches!(window.appearance(), Light | VibrantLight));
+        })
+        .detach();
     let page_gaps = persisted("view_page_gaps", true);
     let rulers = persisted("view_rulers", false);
     let mode_now = theme_mode.get_untracked();

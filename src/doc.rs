@@ -135,6 +135,12 @@ impl PageInfo {
 pub struct Bookmark {
     pub title: String,
     pub page: Option<usize>,
+    /// Where on the page it goes.
+    pub view: pdfcraft_render::DestView,
+    /// What it does instead of going to a page, such as opening an address.
+    pub action: Option<pdfcraft_render::LinkTarget>,
+    /// Whether it starts with the ones under it shown.
+    pub open: bool,
     pub children: Vec<Bookmark>,
 }
 
@@ -531,10 +537,19 @@ impl Doc {
 
     /// Applies an edit through the engine, then syncs.
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
+        let moves = moves_pages(&edit);
+        if moves && !matches!(edit, Edit::RotatePages { .. }) {
+            // A paragraph being typed is found by its page's number.
+            crate::edit_text::commit_open(*self)?;
+        }
         crate::font_files::ready();
         let rewrites = crate::font_files::rewrites(&edit);
+        let before = self.look.get_untracked();
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();
+        if !moves {
+            crate::pages::looked_like(self.id, before, self.look.get_untracked());
+        }
         crate::scripts::report(*self);
         crate::font_files::after(*self, rewrites, result)
     }
@@ -563,6 +578,7 @@ impl Doc {
 
     /// Reverses the last edit.
     pub fn undo(&self) -> Result<(), String> {
+        crate::edit_text::commit_open(*self)?;
         let result = with_session(|s| s.undo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -571,6 +587,7 @@ impl Doc {
 
     /// Re-applies the last undone edit.
     pub fn redo(&self) -> Result<(), String> {
+        crate::edit_text::commit_open(*self)?;
         let result = with_session(|s| s.redo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
@@ -765,8 +782,28 @@ fn set_if_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, value: T) {
 fn bookmarks(items: &[pdfcraft_render::OutlineItem]) -> Vec<Bookmark> {
     items
         .iter()
-        .map(|i| Bookmark { title: i.title.clone(), page: i.page, children: bookmarks(&i.children) })
+        .map(|i| Bookmark {
+            title: i.title.clone(),
+            page: i.page,
+            view: i.view,
+            action: i.action.clone(),
+            open: i.open,
+            children: bookmarks(&i.children),
+        })
         .collect()
+}
+
+/// Whether an edit puts other pages at the pages' numbers, or takes content
+/// away that mustn't be seen again.
+fn moves_pages(edit: &Edit) -> bool {
+    match edit {
+        Edit::Batch { edits, .. } => edits.iter().any(moves_pages),
+        edit => {
+            let name = format!("{edit:?}");
+            let name = name.split([' ', '{', '(']).next().unwrap_or_default();
+            name.contains("Page") && !name.contains("Bookmark") || name.contains("Redact")
+        }
+    }
 }
 
 fn yes_no(b: bool) -> String {
@@ -898,6 +935,11 @@ impl WorkerCopy {
             })
         })
         .ok_or_else(|| "The document is no longer open".to_string())
+    }
+
+    /// Whether both are the same state of a document.
+    pub fn same_content(&self, other: &WorkerCopy) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes) && self.layers == other.layers
     }
 
     /// A file that isn't open.

@@ -797,7 +797,9 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
                 let state = view::state();
-                let on = !state.two_up_continuous.get_untracked();
+                // From another layout, it's what the name says.
+                let on =
+                    state.mode.get_untracked() != ViewMode::TwoUp || !state.two_up_continuous.get_untracked();
                 state.two_up_continuous.set(on);
                 view::set_mode(ViewMode::TwoUp);
                 if let Some(doc) = ws.doc() {
@@ -813,7 +815,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .enabled_when(move || doc_ok(ws))
             .run_with(move |_| {
                 let state = view::state();
-                let on = !state.two_up_cover.get_untracked();
+                let on = state.mode.get_untracked() != ViewMode::TwoUp || !state.two_up_cover.get_untracked();
                 state.two_up_cover.set(on);
                 view::set_mode(ViewMode::TwoUp);
                 if let Some(doc) = ws.doc() {
@@ -1377,11 +1379,41 @@ pub fn register(ws: Workspace, side: Sidebar) {
             }
         }
     };
+    for (id, title, about, key, forward) in [
+        (
+            "go.screen-down",
+            "Scroll Down a Screen",
+            "Scroll down a screen, or to the next page at the end of one",
+            "pagedown",
+            true,
+        ),
+        (
+            "go.screen-up",
+            "Scroll Up a Screen",
+            "Scroll up a screen, or to the previous page at the start of one",
+            "pageup",
+            false,
+        ),
+    ] {
+        command::register(
+            Command::new(id, title)
+                .category("Go")
+                .description(about)
+                .keys(key)
+                .yield_to_text_input()
+                .enabled_when(move || doc_ok(ws))
+                .run(move || {
+                    if let Some(doc) = ws.doc() {
+                        viewer::screen_step(doc, forward);
+                    }
+                }),
+        );
+    }
     command::register(
         Command::new("go.next-page", "Next Page")
             .category("Go")
             .description("Go to the next page or spread")
-            .keys("pagedown")
+            .keys("mod-pagedown")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
             .run(step(true)),
@@ -1390,7 +1422,6 @@ pub fn register(ws: Workspace, side: Sidebar) {
         Command::new("go.previous-page", "Previous Page")
             .category("Go")
             .description("Go to the previous page or spread")
-            .keys("pageup")
             .yield_to_text_input()
             .enabled_when(move || doc_ok(ws))
             .run(step(false)),

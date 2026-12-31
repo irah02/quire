@@ -224,6 +224,43 @@ pub fn want_at(
     });
 }
 
+thread_local! {
+    /// What each document looked like before its last edits, the latest first,
+    /// and what it looks like now: that stands in until the new one is drawn.
+    static BEFORE: RefCell<HashMap<u64, (usize, Vec<usize>)>> = RefCell::new(HashMap::new());
+}
+
+/// An edit that left every page in its place changed how `doc` looks.
+pub fn looked_like(doc: DocId, before: usize, now: usize) {
+    if before == now {
+        return;
+    }
+    BEFORE.with(|b| {
+        let mut all = b.borrow_mut();
+        let (last, looks) = all.entry(doc.0).or_insert((before, Vec::new()));
+        if *last != before {
+            looks.clear();
+        }
+        looks.retain(|look| *look != now);
+        looks.insert(0, before);
+        looks.truncate(8);
+        *last = now;
+    });
+}
+
+/// How far back `k` stands in for `probe`: 0 is the look of now.
+fn age(k: &Key, probe: &Key) -> Option<u64> {
+    if k.look == probe.look {
+        return Some(0);
+    }
+    BEFORE.with(|b| {
+        let all = b.borrow();
+        let (now, looks) = all.get(&probe.doc)?;
+        let at = looks.iter().position(|look| *look == k.look)?;
+        (*now == probe.look).then_some(at as u64 + 1)
+    })
+}
+
 /// The whole-page image to paint for `page`: the one at `key`'s size if it's
 /// ready, otherwise the same page at the nearest other size (larger
 /// preferred), if any. Marks what it returns as used this frame.
@@ -234,17 +271,14 @@ fn best(key: &Key) -> Option<Arc<RenderImage>> {
         c.borrow_mut().images.get_or_nearest(key, |k| {
             // The same page as it looks now, same orientation, whole page;
             // the closest size, larger first.
-            if k.doc != probe.doc
-                || k.page != probe.page
-                || k.look != probe.look
-                || k.rotation != probe.rotation
-                || k.tile.is_some()
+            if k.doc != probe.doc || k.page != probe.page || k.rotation != probe.rotation || k.tile.is_some()
             {
                 return None;
             }
+            let age = age(k, &probe)? << 40;
             let w = k.view_dims().0;
             let d = u64::from(w.abs_diff(target_w)) * 2;
-            Some(if w >= target_w { d } else { d + 1 })
+            Some(age + if w >= target_w { d } else { d + 1 })
         })
     })
 }
@@ -272,17 +306,14 @@ fn best_whole(key: &Key) -> Option<Arc<RenderImage>> {
     let probe = *key;
     CACHE.with(|c| {
         c.borrow_mut().images.get_or_nearest(&Key { tile: None, ..probe }, |k| {
-            if k.doc != probe.doc
-                || k.page != probe.page
-                || k.look != probe.look
-                || k.rotation != probe.rotation
-                || k.tile.is_some()
+            if k.doc != probe.doc || k.page != probe.page || k.rotation != probe.rotation || k.tile.is_some()
             {
                 return None;
             }
+            let age = age(k, &probe)? << 40;
             let w = k.view_dims().0;
             let d = u64::from(w.abs_diff(target_w)) * 2;
-            Some(if w >= target_w { d } else { d + 1 })
+            Some(age + if w >= target_w { d } else { d + 1 })
         })
     })
 }

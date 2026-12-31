@@ -429,15 +429,20 @@ fn thumbnails_panel(doc: Doc, side: Sidebar) -> Component {
 fn outline_panel(doc: Doc) -> Component {
     component(move || {
         let selected = signal(None::<Vec<usize>>);
-        let expanded = signal(HashSet::<Vec<usize>>::new());
+        let mut open = HashSet::new();
+        doc.outline.with_untracked(|items| open_paths(items, &mut Vec::new(), &mut open));
+        let expanded = signal(open);
         let search = signal(String::new());
         // Selecting a bookmark (with the mouse or the keyboard) follows its page.
         effect(move || {
             if let Some(path) = selected.get() {
-                let page = doc.outline.with_untracked(|items| page_at(items, &path));
-                if let Some(page) = page {
-                    untrack(|| viewer::show_page(doc, page));
-                }
+                untrack(|| {
+                    // An address opens with Enter or a double click, not while
+                    // going through the list.
+                    if let Some(crate::links::Leads::Page(page, top)) = leads_at(doc, &path) {
+                        viewer::show_place(doc, page, top);
+                    }
+                });
             }
         });
         // While searching, expand the ancestors of matching entries so
@@ -459,10 +464,39 @@ fn outline_panel(doc: Doc) -> Component {
         move |_, _| {
             let t = use_theme();
             let outline = doc.outline.get();
+            let chosen = selected.get().filter(|path| bookmark_at(&outline, path).is_some());
+            let tools = doc.read_only.get().is_none().then(|| {
+                let add = icon_button("outline-add", Icon::Plus, "New bookmark for this page", false)
+                    .on_click(move |_, _, _| crate::bookmarks::ask_title(doc, None));
+                let one = |id: &'static str, icon, label: &'static str| icon_button(id, icon, label, false);
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(add)
+                    .when_some(chosen, |d, path| {
+                        let gone = path.clone();
+                        d.child(
+                            one("outline-rename", Icon::Pencil, "Rename bookmark").on_click(
+                                move |_, _, _| crate::bookmarks::ask_title(doc, Some(path.clone())),
+                            ),
+                        )
+                        .child(
+                            one("outline-delete", Icon::Trash2, "Delete bookmark").on_click(
+                                move |_, _, _| {
+                                    command::trigger(
+                                        "bookmark.delete",
+                                        Args::new().with("path", gone.clone()),
+                                    );
+                                },
+                            ),
+                        )
+                    })
+                    .into_any_element()
+            });
             if outline.is_empty() {
                 return panel_frame(
                     OUTLINE,
-                    None,
+                    tools,
                     div()
                         .id("outline-empty")
                         .debug_selector(|| "outline-empty".into())
@@ -497,9 +531,10 @@ fn outline_panel(doc: Doc) -> Component {
                 expanded,
             )
             .on_activate(move |path: Vec<usize>| {
-                let page = doc.outline.with_untracked(|items| page_at(items, &path));
-                if let Some(page) = page {
-                    viewer::show_page(doc, page);
+                if let Some(leads) = leads_at(doc, &path)
+                    && let Err(why) = crate::links::follow(doc, &leads)
+                {
+                    toast::error(why);
                 }
             });
             let content: AnyElement = if no_matches {
@@ -534,7 +569,7 @@ fn outline_panel(doc: Doc) -> Component {
                     ),
                 )
                 .child(div().flex_1().min_h_0().p_1().child(content));
-            panel_frame(OUTLINE, None, body)
+            panel_frame(OUTLINE, tools, body)
         }
     })
     .key(("outline", doc.id.0 as usize))
@@ -608,10 +643,29 @@ fn bookmark_items_at(items: &[Bookmark], path: &mut Vec<usize>, out: &mut Vec<Tr
     }
 }
 
-fn page_at(items: &[Bookmark], path: &[usize]) -> Option<usize> {
+pub(crate) fn bookmark_at<'a>(items: &'a [Bookmark], path: &[usize]) -> Option<&'a Bookmark> {
     let (first, rest) = path.split_first()?;
     let bookmark = items.get(*first)?;
-    if rest.is_empty() { bookmark.page } else { page_at(&bookmark.children, rest) }
+    if rest.is_empty() { Some(bookmark) } else { bookmark_at(&bookmark.children, rest) }
+}
+
+/// Where the bookmark at `path` leads.
+fn leads_at(doc: Doc, path: &[usize]) -> Option<crate::links::Leads> {
+    doc.outline.with_untracked(|items| {
+        crate::links::bookmark_leads(bookmark_at(items, path)?, &doc.pages.get_untracked())
+    })
+}
+
+/// The bookmarks that start open, as the file says.
+fn open_paths(items: &[Bookmark], at: &mut Vec<usize>, out: &mut HashSet<Vec<usize>>) {
+    for (i, bookmark) in items.iter().enumerate() {
+        at.push(i);
+        if bookmark.open && !bookmark.children.is_empty() {
+            out.insert(at.clone());
+        }
+        open_paths(&bookmark.children, at, out);
+        at.pop();
+    }
 }
 
 // ===========================================================================

@@ -610,16 +610,9 @@ pub fn watch_active(ws: Workspace) {
             COMPOSER_DOC.with(|d| *d.borrow_mut() = None);
         }
     });
-    crate::doc::close_with_document(
-        ws,
-        || UI.with(|slot| *slot.borrow())?.stamp_doc.get_untracked().map(|d| d.id),
-        || {
-            if let Some(ui) = UI.with(|slot| *slot.borrow()) {
-                ui.stamp_open.set(false);
-                ui.stamp_doc.set(None);
-            }
-        },
-    );
+    if let Some(ui) = UI.with(|slot| *slot.borrow()) {
+        crate::doc::close_with_document(ws, ui.stamp_open, move || ui.stamp_doc.get().map(|d| d.id));
+    }
 }
 
 fn still_there(doc: Doc) -> bool {

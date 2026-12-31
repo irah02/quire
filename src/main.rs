@@ -199,7 +199,6 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         carry_dialog::init();
         carry_dialog::watch_active(ws);
         ocr::init(ws);
-        ocr_files::init(ws);
         font_files::init(ws);
         ocr::watch_active(ws);
         content::init();
@@ -368,14 +367,12 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(marks::dialogs())
                 .child(content::dialogs())
                 .child(search::dialogs(ws))
-                .child(aloud::dialog())
-                .child(jobs::dialog())
+                .child(jobs::dialogs())
                 .child(measure::dialog())
                 .child(compare::dialogs())
                 .child(carry_dialog::dialog())
                 .child(board::overlay())
                 .child(ocr::dialogs())
-                .child(ocr_files::dialog())
                 .child(font_files::dialog())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())

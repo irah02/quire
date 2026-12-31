@@ -1591,16 +1591,9 @@ fn apply_replace(
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = try_ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            for open in [ui.boxes_open, ui.number_open, ui.rotate_open, ui.props_open, ui.replace_open] {
-                open.set(false);
-            }
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.boxes_open, ui.number_open, ui.rotate_open, ui.props_open, ui.replace_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
     // However it is closed, the file to take pages from isn't kept.
     effect(move || {
         if !ui.replace_open.get() {

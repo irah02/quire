@@ -251,15 +251,9 @@ fn style_from_value(styles: &[StyleInfo], value: &Value) -> Result<TextStyle, St
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = try_ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            ui.open.set(false);
-            ui.title_open.set(false);
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.open, ui.title_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 /// Reads the styles off the UI thread, then either applies the chosen levels
@@ -434,11 +428,16 @@ fn styles_body(ui: Ui) -> impl IntoElement {
                     .text_color(t.muted)
                     .child(format!("Level {}", level + 1)),
             )
-            .child(div().flex_1().child(select(
-                SharedString::from(format!("bookmark-style-level-{level}")),
-                *signal,
-                options.clone(),
-            )))
+            .child(
+                div().flex_1().child(
+                    select(
+                        SharedString::from(format!("bookmark-style-level-{level}")),
+                        *signal,
+                        options.clone(),
+                    )
+                    .aria_label(format!("Level {}", level + 1)),
+                ),
+            )
     });
     div()
         .w(px(520.))

@@ -16,10 +16,11 @@ use pdfcraft_fonts::EmbeddedFace;
 use ripplet::command::{CommandResult, Param, ParamKind};
 use ripplet::gpui;
 use ripplet::prelude::*;
+use ripplet_update::Download;
 use serde_json::json;
 
 use crate::doc::{Doc, Workspace, with_document};
-use crate::jobs::{self, Outcome};
+use crate::jobs;
 use crate::view::use_theme;
 
 struct Font {
@@ -581,30 +582,12 @@ fn download(font: &'static Font, wanted: Option<Wanted>) -> CommandResult {
             return arrived(font, &folder, wanted);
         }
     }
-    crate::outside_the_app()?;
-    let to = folder.clone();
-    jobs::run(
-        format!("Downloading the font for {}", font.writes),
-        move |ctx| {
-            let all = files.iter().map(|f| f.size).sum::<u64>().max(1) as f32;
-            let mut before = 0.;
-            for f in &files {
-                let address = f.address();
-                let file = ripplet_update::Download::new(&address, f.size, f.sha256);
-                file.fetch(concat!("Quire/", env!("CARGO_PKG_VERSION")), &to.join(f.name()), |done| {
-                    ctx.progress((before + done * f.size as f32) / all);
-                    !ctx.cancelled()
-                })
-                .map_err(|e| if ctx.cancelled() { jobs::CANCELLED.to_string() } else { e })?;
-                before += f.size as f32;
-            }
-            Ok(Outcome { value: json!({}), open: None, toast: None })
-        },
-        move |result| {
-            result?;
-            arrived(font, &folder, wanted)
-        },
-    )
+    let wanted_files = files.iter().fold(jobs::files(), |all, f| {
+        all.file(Download::new(f.address(), f.size, f.sha256), folder.join(f.name()))
+    });
+    jobs::fetch(format!("Downloading the font for {}", font.writes), wanted_files, move || {
+        arrived(font, &folder, wanted)
+    })
 }
 
 fn arrived(font: &'static Font, folder: &Path, wanted: Option<Wanted>) -> CommandResult {

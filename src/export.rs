@@ -164,7 +164,7 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .items_center()
         .gap_3()
         .child(div().w(px(104.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
 }
 
 fn directory_row(ui: Ui) -> impl IntoElement {
@@ -332,7 +332,7 @@ fn all_images_body(ws: Workspace, ui: Ui) -> impl IntoElement {
         .gap_3()
         .child(field_row(
             "Minimum size",
-            select("export-min-side", ui.min_side, min_side_options()),
+            select("export-min-side", ui.min_side, min_side_options()).aria_label("Minimum size"),
         ))
         .child(field_row(
             "Pages",
@@ -371,16 +371,9 @@ fn all_images_body(ws: Workspace, ui: Ui) -> impl IntoElement {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            for open in [ui.image_open, ui.text_open, ui.all_open] {
-                open.set(false);
-            }
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.image_open, ui.text_open, ui.all_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 /// Opens the dialog for `kind` over `doc`.

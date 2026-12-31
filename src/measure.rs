@@ -157,14 +157,7 @@ pub fn init_with_workspace(ws: Workspace) {
     };
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
     WORKSPACE.with(|slot| *slot.borrow_mut() = Some(ws));
-    doc::close_with_document(
-        ws,
-        move || ui.scale_of.get_untracked().map(|(doc, _)| doc.id),
-        move || {
-            ui.scale_open.set(false);
-            ui.scale_of.set(None);
-        },
-    );
+    doc::close_with_document(ws, ui.scale_open, move || ui.scale_of.get().map(|(doc, _)| doc.id));
 }
 
 fn try_ui() -> Option<Ui> {

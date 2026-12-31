@@ -998,22 +998,11 @@ pub fn still_open(doc: Doc) -> bool {
     open
 }
 
-/// Runs `close` when the document a dialog is about (`of`) is no longer the
-/// one in front: a dialog left open would change another document, or one
-/// that is gone.
-pub fn close_with_document(
-    ws: Workspace,
-    of: impl Fn() -> Option<DocId> + 'static,
-    close: impl Fn() + 'static,
-) {
-    effect(move || {
-        let active = ws.active.get();
-        untrack(|| {
-            if of().is_some_and(|id| Some(id) != active) {
-                close();
-            }
-        });
-    });
+/// Closes a dialog when the document it is about (`of`) is no longer the one
+/// in front: left open, it would change another document, or one that is gone.
+/// Set what it is about before opening it.
+pub fn close_with_document(ws: Workspace, open: Signal<bool>, of: impl Fn() -> Option<DocId> + 'static) {
+    ripplet::close_when(open, move || of().is_some_and(|id| Some(id) != ws.active.get()));
 }
 
 /// An error when `id` was edited or closed since `bytes` were its working

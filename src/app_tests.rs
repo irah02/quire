@@ -868,7 +868,7 @@ fn a_job_that_fails_or_panics_says_so_and_frees_the_next(cx: &mut TestAppContext
         });
         settle(q.cx);
         let error = result.borrow_mut().take().expect("finished");
-        assert_eq!(error, if panics { "The task failed unexpectedly" } else { "No room" });
+        assert_eq!(error, if panics { "It stopped unexpectedly" } else { "No room" });
     }
 }
 
@@ -2278,6 +2278,39 @@ fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
         press(q.cx, "escape");
         assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
     }
+}
+
+/// Every command that opens a dialog, also ones added later.
+#[gpui::test]
+fn every_dialog_fits_a_small_window(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dialogs-fit");
+    q.open("field-guide.pdf");
+    let ids: Vec<String> = ripplet::command::commands()
+        .into_iter()
+        .filter(|c| c.label.ends_with('…') && c.enabled)
+        .map(|c| c.id.to_string())
+        .collect();
+    let (mut seen, mut problems) = (0, Vec::new());
+    for id in &ids {
+        // A picker of the system, or a reason why not, is no dialog of Quire.
+        let _ = q.choose(id, Args::new());
+        settle(q.cx);
+        if ripplet::testing::exists(q.cx, "modal") {
+            seen += 1;
+            let sizes = [(1120., 720.), (800., 600.), (480., 360.)];
+            let found = ripplet::testing::check_layout(q.cx, &sizes, &[]);
+            problems.extend(found.iter().map(|p| format!("{id} {p}")));
+        }
+        for _ in 0..3 {
+            if ripplet::testing::exists(q.cx, "modal") {
+                press(q.cx, "escape");
+            }
+        }
+        assert!(!ripplet::testing::exists(q.cx, "modal"), "{id} closes with Escape");
+    }
+    assert!(seen > 25, "only {seen} of {} opened a dialog", ids.len());
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(ripplet::testing::warnings(), Vec::<String>::new());
 }
 
 // ---- Dialogs and pickers that outlive their document ------------------------

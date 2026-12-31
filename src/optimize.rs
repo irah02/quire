@@ -371,15 +371,9 @@ fn try_ui() -> Option<Ui> {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = try_ui() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            ui.advanced_open.set(false);
-            ui.audit_open.set(false);
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.advanced_open, ui.audit_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 fn open_advanced(doc: Doc) {

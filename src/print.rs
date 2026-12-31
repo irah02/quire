@@ -137,14 +137,7 @@ pub fn init() {
 /// Closes the dialog when another document is in front, or none.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            ui.open.set(false);
-            ui.doc.set(None);
-        },
-    );
+    crate::doc::close_with_document(ws, ui.open, move || ui.doc.get().map(|d| d.id));
 }
 
 /// Opens the Print dialog for `doc`.
@@ -429,7 +422,7 @@ fn field_row(label: &'static str, control: impl IntoElement) -> impl IntoElement
         .items_center()
         .gap_3()
         .child(div().w(px(96.)).flex_none().text_size(t.scaled(12.)).text_color(t.muted).child(label))
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w_0().child(ripplet::labelled(label, control)))
 }
 
 /// The printers to choose from, or why there are none.
@@ -450,7 +443,7 @@ fn printer_choice(ui: Ui) -> AnyElement {
     };
     let mut choices = vec![(String::new(), default.into())];
     choices.extend(printers.iter().map(|p| (p.name.clone(), shown(p).into())));
-    select("print-printer", ui.printer, choices).into_any_element()
+    select("print-printer", ui.printer, choices).aria_label("Printer").into_any_element()
 }
 
 fn dialog_body(ws: Workspace, ui: Ui) -> impl IntoElement {

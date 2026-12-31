@@ -1209,14 +1209,9 @@ fn open_bates_files(ws: Workspace) {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let ui = ui();
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            close_all(ui);
-            ui.doc.set(None);
-        },
-    );
+    for open in [ui.hf_open, ui.wm_open, ui.bg_open, ui.bates_open, ui.bf_open] {
+        crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+    }
 }
 
 fn close_all(ui: Ui) {

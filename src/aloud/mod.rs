@@ -12,7 +12,7 @@ pub mod tests;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,11 +20,12 @@ use ripplet::command::{self, Command, CommandResult, Param};
 use ripplet::gpui::{Bounds, Hsla, Pixels, Window};
 use ripplet::prelude::*;
 use ripplet::toast;
-use ripplet::ui::{Variant, button, icon_button};
+use ripplet::ui::icon_button;
+use ripplet_update::{Download, Files, Need};
 use serde_json::{Value, json};
 
 use crate::doc::{Doc, Workspace};
-use crate::jobs::{self, Outcome};
+use crate::jobs;
 use crate::selection::{self, GlyphPos};
 use crate::view::use_theme;
 use script::Sentence;
@@ -118,7 +119,6 @@ struct Session {
 
 #[derive(Clone, Copy)]
 struct Ui {
-    ws: Workspace,
     /// The document being read.
     doc: Signal<Option<Doc>>,
     playing: Signal<bool>,
@@ -127,8 +127,6 @@ struct Ui {
     at: Signal<Option<Spot>>,
     speaker: Signal<String>,
     speed: Signal<f32>,
-    /// Asks whether to fetch the voice.
-    offer: Signal<bool>,
 }
 
 thread_local! {
@@ -136,8 +134,6 @@ thread_local! {
     static TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
-    /// Where to start once the voice is there.
-    static WANTED: RefCell<Option<(Doc, Option<GlyphPos>)>> = const { RefCell::new(None) };
 }
 
 fn ui() -> Ui {
@@ -155,14 +151,12 @@ pub fn init(ws: Workspace) {
         speed.set(1.);
     }
     let ui = Ui {
-        ws,
         doc: signal(None),
         playing: signal(false),
         waiting: signal(false),
         at: signal(None),
         speaker,
         speed,
-        offer: signal(false),
     };
     UI.with(|u| *u.borrow_mut() = Some(ui));
     SESSION.with(|s| *s.borrow_mut() = None);
@@ -644,93 +638,13 @@ pub fn bar(doc: Doc) -> AnyElement {
         .into_any_element()
 }
 
-fn megabytes(files: &[quire_voice::File]) -> u64 {
-    files.iter().map(|f| f.size).sum::<u64>().div_ceil(1_000_000)
-}
+const LABEL: &str = "Downloading the voice";
 
-/// Asks before the voice is fetched.
-pub fn dialog() -> AnyElement {
-    crate::view::dialog(ui().offer, "Read Aloud", offer).into_any_element()
-}
-
-fn offer() -> impl IntoElement {
-    let t = use_theme();
-    let open = ui().offer;
-    let size = folder().map(|f| megabytes(&quire_voice::missing(&f))).unwrap_or_default();
-    div()
-        .w(px(440.))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(div().text_size(t.scaled(13.)).child(format!(
-            "Quire reads to you with a natural voice. It has to be downloaded once, {size} MB, from Hugging \
-             Face and GitHub."
-        )))
-        .child(div().text_size(t.scaled(13.)).text_color(t.muted).child(
-            "After that it works offline: what you read never leaves this computer. English only, for now.",
-        ))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    button("aloud-offer-no", "Not Now", Variant::Ghost)
-                        .on_click(move |_, _, _| open.set(false)),
-                )
-                .child(button("aloud-offer-yes", "Download", Variant::Primary).on_click(move |_, _, _| {
-                    open.set(false);
-                    if let Err(e) = download() {
-                        toast::error(e);
-                    }
-                })),
-        )
-}
-
-/// Fetches what is missing, then reads what was to be read.
-fn download() -> CommandResult {
-    crate::outside_the_app()?;
+fn files() -> Result<Files, String> {
     let folder = folder()?;
-    let missing = quire_voice::missing(&folder);
-    let bytes = missing.iter().map(|f| f.size).sum::<u64>();
-    jobs::run(
-        "Downloading the voice",
-        move |ctx| {
-            fetch(&folder, &missing, |done| {
-                ctx.progress(done);
-                !ctx.cancelled()
-            })
-            .map_err(|e| if ctx.cancelled() { jobs::CANCELLED.to_string() } else { e })?;
-            Ok(Outcome { value: json!({ "downloaded": bytes }), open: None, toast: None })
-        },
-        |result| {
-            let wanted = WANTED.with(|w| w.borrow_mut().take());
-            let value = result?.value;
-            if let Some((doc, from)) = wanted
-                && ui().ws.doc().is_some_and(|d| d.id == doc.id)
-            {
-                start(doc, from)?;
-            }
-            Ok(value)
-        },
-    )
-}
-
-fn fetch(
-    folder: &Path,
-    files: &[quire_voice::File],
-    mut progress: impl FnMut(f32) -> bool,
-) -> Result<(), String> {
-    let all = files.iter().map(|f| f.size).sum::<u64>().max(1) as f32;
-    let mut before = 0;
-    for f in files {
-        let file = ripplet_update::Download::new(f.address, f.size, f.sha256);
-        file.fetch(concat!("Quire/", env!("CARGO_PKG_VERSION")), &folder.join(f.name), |done| {
-            progress((before as f32 + done * f.size as f32) / all)
-        })?;
-        before += f.size;
-    }
-    Ok(())
+    Ok(quire_voice::missing(&folder).iter().fold(jobs::files(), |files, f| {
+        files.file(Download::new(f.address, f.size, f.sha256), folder.join(f.name))
+    }))
 }
 
 fn active(ws: Workspace) -> Result<Doc, String> {
@@ -758,8 +672,21 @@ fn begin(ws: Workspace, from: Option<GlyphPos>) -> CommandResult {
     if command::from_automation() {
         return Err("The voice isn't here yet: run aloud.download first".to_string());
     }
-    WANTED.with(|w| *w.borrow_mut() = Some((doc, from)));
-    ui().offer.set(true);
+    let need = Need::new(
+        "aloud-offer",
+        "Read Aloud",
+        "Quire reads to you with a natural voice, which comes from Hugging Face and GitHub.",
+        files()?,
+    )
+    .label(LABEL)
+    .more("After that it works offline: what you read never leaves this computer. English only, for now.");
+    jobs::need(need, move || {
+        if ws.doc().is_some_and(|d| d.id == doc.id)
+            && let Err(e) = start(doc, from)
+        {
+            toast::error(e);
+        }
+    })?;
     Ok(json!({ "asking": true }))
 }
 
@@ -838,9 +765,9 @@ pub fn register_commands(ws: Workspace) {
                 toast::info("The voice is already here");
                 return Ok(json!({ "downloaded": 0 }));
             }
-            // Only the offer goes on to read what was asked for before it.
-            WANTED.with(|w| w.borrow_mut().take());
-            download()
+            let files = files()?;
+            let bytes = files.bytes();
+            jobs::fetch(LABEL, files, move || Ok(json!({ "downloaded": bytes })))
         }),
     );
     command::register(

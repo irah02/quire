@@ -203,17 +203,11 @@ pub fn leave_tool() {
 
 /// Clears the link draft when the active document changes.
 pub fn watch_active(ws: Workspace) {
-    crate::doc::close_with_document(
-        ws,
-        || try_ui().and_then(|ui| ui.doc.get_untracked()).map(|d| d.id),
-        || {
-            let Some(ui) = try_ui() else { return };
-            for open in [ui.text_open, ui.image_open, ui.link_open] {
-                open.set(false);
-            }
-            ui.doc.set(None);
-        },
-    );
+    if let Some(ui) = try_ui() {
+        for open in [ui.text_open, ui.image_open, ui.link_open] {
+            crate::doc::close_with_document(ws, open, move || ui.doc.get().map(|d| d.id));
+        }
+    }
     effect(move || {
         let active = ws.active.get();
         if let Some(ui) = try_ui() {

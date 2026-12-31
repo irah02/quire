@@ -40,14 +40,7 @@ pub fn init() {
 /// Closes the dialog when another document is in front, or none.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || ui.doc.get_untracked().map(|d| d.id),
-        move || {
-            ui.open.set(false);
-            ui.doc.set(None);
-        },
-    );
+    crate::doc::close_with_document(ws, ui.open, move || ui.doc.get().map(|d| d.id));
 }
 
 fn ensure_editable(doc: Doc) -> Result<(), String> {

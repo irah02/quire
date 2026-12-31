@@ -73,16 +73,9 @@ thread_local! {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
     let Some(ui) = UI.with(|slot| *slot.borrow()) else { return };
-    let close = |open: Signal<bool>, of: fn(Ui) -> Option<Doc>| {
-        crate::doc::close_with_document(
-            ws,
-            move || of(ui).filter(|_| open.get_untracked()).map(|d| d.id),
-            move || open.set(false),
-        );
-    };
-    close(ui.open, |ui| ui.doc.get_untracked());
-    close(ui.choose, |ui| ui.choosing.get_untracked().map(|c| c.0));
-    close(ui.ask.open, |ui| ui.ask.job.with_untracked(|j| j.as_ref().map(|j| j.0)));
+    crate::doc::close_with_document(ws, ui.open, move || ui.doc.get().map(|d| d.id));
+    crate::doc::close_with_document(ws, ui.choose, move || ui.choosing.get().map(|c| c.0.id));
+    crate::doc::close_with_document(ws, ui.ask.open, move || ui.ask.job.with(|j| j.as_ref().map(|j| j.0.id)));
 }
 
 pub fn init() {

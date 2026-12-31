@@ -265,14 +265,7 @@ fn site(address: &str) -> String {
 /// Stops asking about an address when its document is no longer in front.
 pub fn watch_active(ws: Workspace) {
     let Some(state) = STATE.get() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || state.asked.with_untracked(|a| a.as_ref().map(|a| a.0)),
-        move || {
-            state.asking.set(false);
-            state.asked.set(None);
-        },
-    );
+    crate::doc::close_with_document(ws, state.asking, move || state.asked.with(|a| a.as_ref().map(|a| a.0)));
 }
 
 /// A document can cover its pages with links nobody sees, so it doesn't get

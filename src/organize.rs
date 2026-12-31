@@ -503,14 +503,7 @@ fn move_dialog() -> Option<MoveDialog> {
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: crate::doc::Workspace) {
     let Some(dialog) = move_dialog() else { return };
-    crate::doc::close_with_document(
-        ws,
-        move || dialog.doc.get_untracked().map(|d| d.id),
-        move || {
-            dialog.open.set(false);
-            dialog.doc.set(None);
-        },
-    );
+    crate::doc::close_with_document(ws, dialog.open, move || dialog.doc.get().map(|d| d.id));
 }
 
 /// Asks for a destination page for `pages.move-to` when it is run from a

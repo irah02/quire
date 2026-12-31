@@ -2374,11 +2374,9 @@ fn calc_snapshot(doc: &pdfcraft_engine::Document, doc_id: DocId) -> CalcSnapshot
 
 /// Closes the dialogs here when another document is in front.
 pub fn watch_active(ws: Workspace) {
-    crate::doc::close_with_document(
-        ws,
-        || CALC_SNAPSHOT.with(|s| s.borrow().as_ref().map(|s| s.doc)),
-        close_calc,
-    );
+    crate::doc::close_with_document(ws, ui().calc_open, || {
+        CALC_SNAPSHOT.with(|s| s.borrow().as_ref().map(|s| s.doc))
+    });
 }
 
 fn open_calc_dialog(doc: Doc) {

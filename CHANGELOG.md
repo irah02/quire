@@ -38,6 +38,9 @@ seconds after launch, down from 0.38.
 - Every dialog fits a small window: long ones scroll, with a bar, and keep their buttons in view.
 - Read Aloud's bar fits a small window too; its close button was out of reach.
 - The box for a picture file in Watermark and Background is wide enough to read.
+- An empty note on the research board takes only itself back, not what was changed after it.
+- In Read Mode the hidden research board no longer takes the keys: Delete could remove a card nobody saw.
+- With a screen reader on, more than 24 pages in view no longer keep Quire reading them over and over.
 - Screen readers are told what every field, list and tab in the dialogs is called.
 - The words in Verify Text can be reached with Tab, and Next low scrolls to the word.
 - The research board can be reached with Tab, and nothing lands on it once it is closed.

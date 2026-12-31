@@ -84,8 +84,8 @@ fn place(doc: Doc) -> String {
     doc.pages.with_untracked(|pages| format!("Page {} of {}", page_label(pages, current), pages.len()))
 }
 
-/// What is on `page`, once it has been read; asks for it otherwise.
-fn parts(doc: Doc, page: usize) -> Option<Rc<Vec<Part>>> {
+/// What is on `page`, one of those `shown`, once it has been read; asks for it otherwise.
+fn parts(doc: Doc, page: usize, shown: &[usize]) -> Option<Rc<Vec<Part>>> {
     let arrived = ARRIVED.get()?;
     arrived.get();
     let look = doc.look.get();
@@ -98,7 +98,10 @@ fn parts(doc: Doc, page: usize) -> Option<Rc<Vec<Part>>> {
         let mut p = p.borrow_mut();
         p.retain(|(id, l, _), _| *id != doc.id || *l == look);
         if p.len() >= KEPT {
-            p.retain(|(id, _, other), _| *id == doc.id && other.abs_diff(page) < KEPT / 2);
+            // Never one in view: it would be read again at once, and push out another.
+            p.retain(|(id, _, other), _| {
+                *id == doc.id && (other.abs_diff(page) < KEPT / 2 || shown.contains(other))
+            });
         }
         p.insert(key, None);
     });
@@ -130,7 +133,8 @@ pub fn describe(
     if window.is_a11y_active() {
         let (origin, scale) = (viewer::origin(), window.scale_factor());
         let pages = doc.pages.get();
-        for page in viewer::pages_in_view(layout, scroll) {
+        let shown = viewer::pages_in_view(layout, scroll);
+        for &page in &shown {
             let (Some(info), Some(at)) = (pages.get(page), layout.rects.get(page)) else { continue };
             let rect = |area: [f32; 4]| {
                 let r = viewer::rotate_rect(area, info.width, info.height, layout.rotation);
@@ -150,7 +154,7 @@ pub fn describe(
                 nodes.len() - 1
             };
             says(0, Role::Label, format!("Page {} of {}", page_label(&pages, page), pages.len()), None);
-            let Some(parts) = parts(doc, page) else {
+            let Some(parts) = parts(doc, page, &shown) else {
                 says(1, Role::Label, "Reading the page…".into(), None);
                 continue;
             };

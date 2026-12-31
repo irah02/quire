@@ -595,6 +595,7 @@ fn keys(b: Board) {
     let on = move || {
         FOCUSED.get()
             && b.open.get_untracked()
+            && !view::is_read_mode()
             && b.editing.with_untracked(Option::is_none)
             && !b.menu.get_untracked()
             && !b.naming.get_untracked()
@@ -703,8 +704,9 @@ fn finish_note(b: Board) -> bool {
     let words = b.draft.get_untracked().trim().to_string();
     let fresh = b.fresh.get_untracked();
     if words.is_empty() {
-        if fresh {
-            // As if never added.
+        // As if never added, unless something else was done since: undoing
+        // would take that back instead.
+        if fresh && b.history.undo_label().is_some_and(|l| l == "Add note") {
             b.history.undo();
             b.selected.set(Vec::new());
         } else {

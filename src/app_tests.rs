@@ -1785,6 +1785,34 @@ fn notes_are_written_on_the_board(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_note_left_empty_takes_nothing_else_with_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-empty-note");
+    q.run("view.board", json!({}));
+    q.run("board.note", json!({ "text": "First" }));
+    let empty = q.cx.debug_bounds("board-view").unwrap().origin + gpui::point(px(90.), px(300.));
+    click_at(&mut q, empty, 2);
+    assert_eq!(card_texts(&mut q).len(), 2, "a note is being written");
+    // Something else changes while it is being written.
+    q.run("board.edit", json!({ "id": 1, "text": "Changed" }));
+    click_at(&mut q, empty + gpui::point(px(100.), px(-250.)), 1);
+    assert_eq!(card_texts(&mut q), ["Changed"]);
+}
+
+#[gpui::test]
+fn the_boards_keys_rest_in_read_mode(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-read-mode");
+    q.open("field-guide.pdf");
+    q.run("board.note", json!({ "text": "Stays" }));
+    let card = on_card(&mut q, "board-card-1");
+    click_at(&mut q, card, 1);
+    q.run("view.read-mode", json!({}));
+    settle(q.cx);
+    press(q.cx, "delete");
+    q.run("view.read-mode", json!({}));
+    assert_eq!(card_texts(&mut q), ["Stays"]);
+}
+
+#[gpui::test]
 fn an_area_of_a_page_goes_on_the_board(cx: &mut TestAppContext) {
     let mut q = start(cx, "board-area");
     let doc = q.open("field-guide.pdf");
@@ -2603,6 +2631,24 @@ fn a_screen_reader_is_told_what_is_on_the_page(cx: &mut TestAppContext) {
     // A scan says what to do about it.
     q.open("scan-sample.pdf");
     assert!(heard(&mut q).iter().any(|s| s.value.contains("Recognize Text")));
+}
+
+#[gpui::test]
+fn many_pages_in_view_are_each_read_once(cx: &mut TestAppContext) {
+    let mut q = start(cx, "screen-reader-many");
+    let doc = q.open("field-guide.pdf");
+    for _ in 0..3 {
+        q.run("pages.select-all", json!({}));
+        q.run("pages.duplicate", json!({}));
+    }
+    q.run("view.two-up-continuous", json!({}));
+    q.run("view.zoom", json!({ "percent": 10 }));
+    q.cx.simulate_resize(ripplet::gpui::size(px(1400.), px(1500.)));
+    settle(q.cx);
+    let layout = crate::viewer::layout(doc).unwrap();
+    let shown = crate::viewer::pages_in_view(&layout, doc.scroll.get_untracked()).len();
+    assert!(shown > 24, "{shown} of {} in view", doc.pages.with_untracked(|p| p.len()));
+    heard(&mut q);
 }
 
 #[gpui::test]

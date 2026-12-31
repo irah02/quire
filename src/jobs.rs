@@ -164,8 +164,7 @@ pub fn init() {
                 handle.result().unwrap_or_else(|| Err("The task returned no result".to_string()))
             }
             TaskStatus::Cancelled => Err(CANCELLED.to_string()),
-            TaskStatus::Failed => Err("The task failed unexpectedly".to_string()),
-            TaskStatus::Running => Err("The task is still running".to_string()),
+            _ => Err("The task failed unexpectedly".to_string()),
         };
         drop(handle);
         if result.as_ref().err().is_some_and(|e| e == CANCELLED) {

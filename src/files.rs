@@ -35,7 +35,7 @@ thread_local! {
 }
 
 /// Creates the file operation signals. Call once in the app's root component.
-pub fn init() {
+pub fn init(ws: Workspace) {
     CLOSED_TICK.with(|t| t.set(Some(signal(0u64))));
     SPLIT_DIALOG.with(|d| {
         *d.borrow_mut() = Some(SplitDialog {
@@ -50,6 +50,10 @@ pub fn init() {
         *d.borrow_mut() =
             Some(RevertDialog { open: signal(false), doc: signal(None), error: signal(String::new()) });
     });
+    if let (Some(split), Some(revert)) = (split_dialog(), revert_dialog()) {
+        crate::doc::close_with_document(ws, split.open, move || split.doc.get().map(|d| d.id));
+        crate::doc::close_with_document(ws, revert.open, move || revert.doc.get().map(|d| d.id));
+    }
 }
 
 // ===========================================================================

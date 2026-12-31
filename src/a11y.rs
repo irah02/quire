@@ -283,7 +283,12 @@ pub fn forget(doc: DocId) {
     });
     if let Some(ui) = try_ui() {
         if ui.doc.get_untracked().is_some_and(|d| d.id == doc) {
-            untrack(|| ui.doc.set(None));
+            untrack(|| {
+                for open in [ui.opt_open, ui.read_open, ui.alt_open] {
+                    open.set(false);
+                }
+                ui.doc.set(None);
+            });
         }
         if ui.report.get_untracked().is_some_and(|r| r.doc == doc) {
             untrack(|| ui.report.set_always(None));

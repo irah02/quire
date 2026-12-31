@@ -693,6 +693,11 @@ impl Doc {
         drop(root);
     }
 
+    /// Whether it wasn't closed: only then may its signals be read.
+    pub fn is_open(&self) -> bool {
+        ROOTS.with(|r| r.borrow().contains_key(&self.id))
+    }
+
     /// Number of pages.
     pub fn page_count(&self) -> usize {
         self.pages.with(|p| p.len())

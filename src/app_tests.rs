@@ -1236,6 +1236,230 @@ fn every_command_on_a_restricted_document(cx: &mut TestAppContext) {
     choose_everything(cx, Some("restricted.pdf"));
 }
 
+/// Commands, keys, clicks, drags, window sizes, and documents that open and close, in a
+/// random order, with a screen reader listening. Nothing may panic, and a dialog has to
+/// stay inside the window.
+fn at_random(cx: &mut TestAppContext, seed: u64, steps: usize) {
+    const SAMPLES: [&str; 8] = [
+        "field-guide.pdf",
+        "form.pdf",
+        "commented.pdf",
+        "mixed-sizes.pdf",
+        "layers.pdf",
+        "attachments.pdf",
+        "restricted.pdf",
+        "scan-sample.pdf",
+    ];
+    const KEYS: [&str; 30] = [
+        "escape",
+        "enter",
+        "tab",
+        "shift-tab",
+        "space",
+        "down",
+        "up",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pagedown",
+        "delete",
+        "backspace",
+        "ctrl-z",
+        "ctrl-shift-z",
+        "ctrl-a",
+        "ctrl-c",
+        "ctrl-v",
+        "ctrl-x",
+        "ctrl-f",
+        "ctrl-w",
+        "ctrl-tab",
+        "ctrl-shift-p",
+        "f3",
+        "n",
+        "1",
+        "a",
+        "alt-left",
+        "ctrl-0",
+    ];
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut roll = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % below
+    };
+    let _voice = crate::aloud::tests::StandIn::install();
+    let mut q = start(cx, &format!("random-{seed}"));
+    q.open(SAMPLES[roll(SAMPLES.len())]);
+    let ids: Vec<String> =
+        command::commands().iter().map(|c| c.id.to_string()).filter(|id| id != "file.quit").collect();
+    let left = gpui::MouseButton::Left;
+    let none = gpui::Modifiers::default();
+    for step in 0..steps {
+        let size = q.cx.update(|window, _| window.viewport_size());
+        let mut spot = || {
+            gpui::point(size.width * (roll(1000) as f32 / 1000.), size.height * (roll(1000) as f32 / 1000.))
+        };
+        let (from, to) = (spot(), spot());
+        match roll(20) {
+            0..=8 => {
+                let id = &ids[roll(ids.len())];
+                println!("{seed}.{step} {id}");
+                let _ = q.choose(id, Args::new());
+            }
+            9..=12 => {
+                let key = KEYS[roll(KEYS.len())];
+                println!("{seed}.{step} key {key}");
+                press(q.cx, key);
+            }
+            13..=14 => {
+                let times = 1 + roll(3);
+                println!("{seed}.{step} click {from:?} {times}");
+                click_at(&mut q, from, times);
+            }
+            15 => {
+                println!("{seed}.{step} right click {from:?}");
+                q.cx.simulate_mouse_down(from, gpui::MouseButton::Right, none);
+                q.cx.simulate_mouse_up(from, gpui::MouseButton::Right, none);
+            }
+            16 => {
+                println!("{seed}.{step} drag {from:?} {to:?}");
+                q.cx.simulate_mouse_down(from, left, none);
+                q.cx.simulate_mouse_move(from + (to - from) * 0.5, left, none);
+                q.cx.simulate_mouse_move(to, left, none);
+                q.cx.simulate_mouse_up(to, left, none);
+            }
+            17 => {
+                let (w, h) = [(1400., 900.), (1000., 700.), (800., 560.), (480., 360.)][roll(4)];
+                println!("{seed}.{step} size {w} {h}");
+                q.cx.simulate_resize(ripplet::gpui::size(px(w), px(h)));
+            }
+            18 => {
+                let sample = SAMPLES[roll(SAMPLES.len())];
+                println!("{seed}.{step} open {sample}");
+                q.open(sample);
+            }
+            _ => {
+                println!("{seed}.{step} type");
+                ripplet::testing::type_text(q.cx, ["12", "Word", "0", "é漢", "-3.5"][roll(5)]);
+            }
+        }
+        settle(q.cx);
+        // Makes the window tell it everything, in which two of one name panic.
+        ripplet::testing::screen_reader(q.cx);
+        let size = q.cx.update(|window, _| window.viewport_size());
+        if let Some(card) = q.cx.debug_bounds("modal") {
+            assert!(
+                card.top() >= px(0.) && card.bottom() <= size.height && card.right() <= size.width + px(1.),
+                "{card:?} in {size:?}"
+            );
+        }
+    }
+    assert_eq!(ripplet::testing::warnings(), Vec::<String>::new());
+}
+
+/// `QUIRE_RANDOM=7,400` runs seed 7 for 400 steps.
+#[gpui::test]
+fn anything_in_any_order(cx: &mut TestAppContext) {
+    let asked = std::env::var("QUIRE_RANDOM").ok();
+    let (seed, steps) = asked.as_deref().and_then(|a| a.split_once(',')).unwrap_or(("1", "150"));
+    at_random(cx, seed.parse().unwrap(), steps.parse().unwrap());
+}
+
+/// Every dialog, with its document closed under it. Those that stay are about no document.
+/// One of four parts of the commands, to run beside each other.
+fn no_dialog_outlives_its_document(cx: &mut TestAppContext, part: usize) {
+    const STAY: [&str; 27] = [
+        "aloud.toggle",
+        "actions.distribution",
+        "actions.optimize_scans",
+        "actions.wizard",
+        "app.preferences",
+        "board.new",
+        "create.blank",
+        "doc.compare",
+        "edit.advanced_search",
+        "edit.replace",
+        "file.close",
+        "file.close-all",
+        "file.close-others",
+        "fonts.download",
+        "help.about",
+        "help.shortcuts",
+        "help.whats-new",
+        "ocr.correct",
+        "ocr.enhance",
+        "ocr.recognize",
+        "redact.properties",
+        "sign.fill.initials",
+        "sign.fill.initials.change",
+        "sign.fill.signature",
+        "sign.fill.signature.change",
+        "sign.trusted",
+        "view.all-tools",
+    ];
+    let mut q = start(cx, &format!("dialogs-outlive-{part}"));
+    q.open("form.pdf");
+    let ids: Vec<String> =
+        command::commands().iter().map(|c| c.id.to_string()).filter(|i| i != "file.quit").collect();
+    let (mut seen, mut doc, mut wrong) = (0, None::<Doc>, Vec::new());
+    for id in ids.into_iter().skip(part).step_by(4) {
+        // A new one only after the last was closed: opening takes the time.
+        if doc.is_none_or(|d| !d.is_open() || q.ws.active.get_untracked() != Some(d.id)) {
+            for old in q.ws.docs.get_untracked() {
+                q.ws.close(old.id);
+            }
+            q.open("form.pdf");
+            doc = Some(q.open("commented.pdf"));
+            // Something to revert and to save.
+            q.run("pages.rotate-right", json!({}));
+        }
+        let doc = doc.unwrap();
+        doc.selected.set([1].into());
+        println!("{id}");
+        let _ = q.choose(&id, Args::new());
+        if ripplet::testing::exists(q.cx, "modal") && q.ws.doc().is_some_and(|d| d.id == doc.id) {
+            seen += 1;
+            q.ws.close(doc.id);
+            q.cx.update(|window, _| window.refresh());
+            settle(q.cx);
+            let stays = ripplet::testing::exists(q.cx, "modal");
+            if stays && !STAY.contains(&id.as_str()) {
+                wrong.push(id.clone());
+            }
+            press(q.cx, "enter");
+        }
+        for _ in 0..3 {
+            if ripplet::testing::exists(q.cx, "modal") {
+                press(q.cx, "escape");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "stay open: {wrong:?}");
+    assert!(seen > 8, "only {seen} dialogs");
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_a(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 0);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_b(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 1);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_c(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 2);
+}
+
+#[gpui::test]
+fn dialogs_close_with_theirs_d(cx: &mut TestAppContext) {
+    no_dialog_outlives_its_document(cx, 3);
+}
+
 // ---- Links ----------------------------------------------------------------
 
 /// Where a point of a page (from its top left, in points) is in the window.

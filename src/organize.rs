@@ -540,6 +540,12 @@ pub fn dialog() -> AnyElement {
     crate::view::dialog(dialog.open, "Move Pages", move || move_dialog_body(dialog)).into_any_element()
 }
 
+/// Whether the grid of `doc` takes the keys. Its commands are still there, and
+/// asked by the menus, for a moment after the document was closed.
+fn organizing(doc: Doc) -> bool {
+    doc.is_open() && doc.organize.get_untracked()
+}
+
 fn move_dialog_body(dialog: MoveDialog) -> impl IntoElement {
     let t = use_theme();
     div()
@@ -731,7 +737,7 @@ pub fn view(doc: Doc) -> Component {
                 .description("Select every page")
                 .keys("mod-a")
                 .yield_to_text_input()
-                .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
+                .enabled_when(move || organizing(doc) && doc.page_count() > 0)
                 .run_with(move |_| select_all(doc)),
         );
 
@@ -751,7 +757,7 @@ pub fn view(doc: Doc) -> Component {
                     })
                     .keys(keys)
                     .yield_to_text_input()
-                    .enabled_when(move || doc.organize.get_untracked() && doc.page_count() > 0)
+                    .enabled_when(move || organizing(doc) && doc.page_count() > 0)
                     .run_with(move |_| match run {
                         0 => copy_pages(doc, false),
                         1 => copy_pages(doc, true),
@@ -769,7 +775,7 @@ pub fn view(doc: Doc) -> Component {
                 navigate(doc, dx, dy, state);
             }
         };
-        let enabled = move || doc.organize.get_untracked();
+        let enabled = move || organizing(doc);
         shortcut_when("left", enabled, nav(-1, 0));
         shortcut_when("right", enabled, nav(1, 0));
         shortcut_when("up", enabled, nav(0, -1));

@@ -178,7 +178,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         {
             eprintln!("{error}");
         }
-        view::init(window, cx);
+        view::init(ws, window, cx);
         if two_paged {
             view::apply_two_paged();
         }
@@ -190,7 +190,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         organize::watch_active(ws);
         pageops::init();
         pageops::watch_active(ws);
-        files::init();
+        files::init(ws);
         jobs::init();
         marks::init(ws);
         marks::watch_active(ws);

@@ -275,7 +275,7 @@ thread_local! {
 
 /// Creates the persisted view state and records the window for full screen.
 /// Call once in the app's root component setup.
-pub fn init(window: &mut Window, cx: &mut ripplet::gpui::App) {
+pub fn init(ws: crate::doc::Workspace, window: &mut Window, cx: &mut ripplet::gpui::App) {
     let mode = persisted_with(
         "view_mode",
         ViewMode::Continuous,
@@ -384,6 +384,9 @@ pub fn init(window: &mut Window, cx: &mut ripplet::gpui::App) {
             doc: signal(None),
         });
     });
+    if let Some(go) = GO_DIALOG.with(|d| *d.borrow()) {
+        doc::close_with_document(ws, go.open, move || go.doc.get().map(|d| d.id));
+    }
     PREFS_DIALOG.with(|d| *d.borrow_mut() = Some(PrefsDialog { open: signal(false) }));
     let win = (window.window_handle(), cx.to_async());
     WINDOW.with(|w| *w.borrow_mut() = Some(win));

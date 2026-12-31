@@ -493,7 +493,7 @@ fn run_from_ui(ui: Ui, action: Action) {
         None => return,
     };
     untrack(|| ui.open.set(false));
-    spawn_ui(async move {
+    spawn_local(async move {
         let Some(input) = dialogs::open(OpenDialog::directories().prompt("Choose Folder of PDFs")).await
         else {
             return;

@@ -233,7 +233,7 @@ pub fn run(
     let label = label.into();
     let stage = Arc::new(AtomicU8::new(OPEN));
     let seen = stage.clone();
-    let handle = cancellable_task(move |ctx: TaskCtx| {
+    let handle = task(move |ctx: TaskCtx| {
         let job_ctx = JobCtx::task(ctx, seen);
         let result = work(&job_ctx);
         if job_ctx.cancelled() || result.as_ref().err().is_some_and(|error| error == CANCELLED) {

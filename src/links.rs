@@ -174,7 +174,7 @@ pub fn pointer_moved(doc: Doc, layout: &Layout, at: Option<(f32, f32)>) {
         state.shown.set(false);
         TIMER.with(|t| t.borrow_mut().take());
     } else if !state.shown.get_untracked() {
-        let rest = spawn_ui(async move {
+        let rest = spawn_local(async move {
             ripplet::sleep(REST).await;
             if state.shown.is_alive() {
                 state.shown.set(true);

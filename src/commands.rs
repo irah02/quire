@@ -102,7 +102,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         Err(OpenFailure::Other(e)) => return Err(e),
                     }
                 }
-                spawn_ui(async move {
+                spawn_local(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Open")).await {
                         open_paths(ws, paths);
                     }
@@ -170,7 +170,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
                     return files::combine(ws, &paths);
                 }
-                spawn_ui(async move {
+                spawn_local(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Combine")).await
                         && let Err(e) = files::combine(ws, &paths)
                     {
@@ -202,7 +202,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         if command::from_automation() {
                             return Err(crate::overwrite::refusal(doc));
                         }
-                        spawn_ui(async move {
+                        spawn_local(async move {
                             if let Saved::Failed(e) = crate::overwrite::ask_and_save(doc).await {
                                 toast::error(e);
                             }
@@ -237,7 +237,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         .or_else(files::home_dir)
                         .unwrap_or_else(|| PathBuf::from("."));
                     let name = doc.name.get_untracked();
-                    spawn_ui(async move {
+                    spawn_local(async move {
                         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await {
                             match doc.save(Some(&path)) {
                                 Ok(p) => toast::success(format!("Saved {}", p.display())),
@@ -482,7 +482,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     if let Some(path) = path {
                         return organize::insert_from_file(doc, std::path::Path::new(&path));
                     }
-                    spawn_ui(async move {
+                    spawn_local(async move {
                         if let Some(paths) =
                             crate::doc::ask_open(doc, OpenDialog::files().prompt("Insert")).await
                             && let Some(path) = paths.into_iter().next()

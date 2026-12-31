@@ -7421,7 +7421,7 @@ dependencies = [
 [[package]]
 name = "ripplet"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#d60c72e31eb818bd08229ba8fe6749c92516eb1a"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#08e7ee8b76b7c084c51f912923ffd11cc4045031"
 dependencies = [
  "ashpd 0.13.13",
  "futures",
@@ -7442,7 +7442,7 @@ dependencies = [
 [[package]]
 name = "ripplet-macros"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#d60c72e31eb818bd08229ba8fe6749c92516eb1a"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#08e7ee8b76b7c084c51f912923ffd11cc4045031"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7452,12 +7452,12 @@ dependencies = [
 [[package]]
 name = "ripplet-reactive"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#d60c72e31eb818bd08229ba8fe6749c92516eb1a"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#08e7ee8b76b7c084c51f912923ffd11cc4045031"
 
 [[package]]
 name = "ripplet-update"
 version = "3.0.0"
-source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#d60c72e31eb818bd08229ba8fe6749c92516eb1a"
+source = "git+https://github.com/irah02/ripplet?branch=ripplet-3.0#08e7ee8b76b7c084c51f912923ffd11cc4045031"
 dependencies = [
  "ed25519-dalek",
  "ripplet",

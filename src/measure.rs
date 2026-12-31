@@ -267,7 +267,7 @@ fn ensure_snaps(doc: Doc, page: usize) -> bool {
     SNAPS.with(|s| s.borrow_mut().insert(key, SnapState::Loading));
     let Some(tick) = try_ui().map(|u| u.tick) else { return false };
     let source = doc::working_source(doc.id);
-    spawn_ui(async move {
+    spawn_local(async move {
         let result = spawn_background(async move {
             let Some((bytes, password)) = source else {
                 return Err("the document is no longer open".to_string());
@@ -1363,7 +1363,7 @@ fn export_command(ws: Workspace, args: &Args) -> CommandResult {
             .unwrap_or("measurements")
             .to_string();
         let name = format!("{stem}-measurements.csv");
-        spawn_ui(async move {
+        spawn_local(async move {
             if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
                 && let Err(error) = start_export(ws, doc, path)
             {

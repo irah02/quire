@@ -1669,7 +1669,7 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
         let pages = pages_from_args(doc, args, false).map(|p| pages_json(&p))?;
         return Err(format!("Pass path to replace pages {pages:?} from automation"));
     }
-    spawn_ui(async move {
+    spawn_local(async move {
         if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Pages")).await
             && let Some(path) = paths.into_iter().next()
         {

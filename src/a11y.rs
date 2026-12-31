@@ -557,7 +557,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                     value["report_bytes"] = json!(html.len());
                     value["html"] = json!(html);
                 } else {
-                    spawn_ui(async move {
+                    spawn_local(async move {
                         let dir = doc
                             .and_then(|d| d.path.get_untracked())
                             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
@@ -2140,7 +2140,7 @@ fn report_from_cached(doc: Doc, report: &Report, path: Option<PathBuf>) -> Comma
         value["html"] = json!(html);
         return Ok(value);
     }
-    spawn_ui(async move {
+    spawn_local(async move {
         let dir = doc
             .path
             .get_untracked()

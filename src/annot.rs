@@ -1382,7 +1382,7 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
         AnnotTool::Attach => {
             let at = view_point_to_user(&info, first);
             let page = draft.page;
-            spawn_ui(async move {
+            spawn_local(async move {
                 let Some(paths) =
                     crate::doc::ask_open(doc, ripplet::dialogs::OpenDialog::files().prompt("Attach File"))
                         .await
@@ -2286,7 +2286,7 @@ fn command_export(ws: Workspace, args: &Args) -> CommandResult {
         .rsplit_once('.')
         .map_or_else(|| doc.name.get_untracked(), |(stem, _)| stem.to_string());
     let name = format!("{stem}.{format_name}");
-    spawn_ui(async move {
+    spawn_local(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(error) = start_comment_export(ws, doc, Some(path), format, format_name)
         {
@@ -2352,7 +2352,7 @@ fn command_import(ws: Workspace, args: &Args) -> CommandResult {
     if command::from_automation() {
         return Err("Pass path or paths to import comments from automation".to_string());
     }
-    spawn_ui(async move {
+    spawn_local(async move {
         if let Some(paths) = crate::doc::ask_open(
             doc,
             ripplet::dialogs::OpenDialog::files().multiple().prompt("Import Comments"),

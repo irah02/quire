@@ -500,7 +500,7 @@ pub fn bar(ws: Workspace) -> Component {
             let menus = opens.clone();
             ripplet::menu_bar_keys(move || menus.clone());
         }
-        let any_open = derived(move || opens.iter().filter(|o| o.get()).count() > 0);
+        let any_open = memo(move |_| opens.iter().filter(|o| o.get()).count() > 0);
         watch(
             move || any_open.get(),
             move |&open, _| {
@@ -508,7 +508,7 @@ pub fn bar(ws: Workspace) -> Component {
                     unfolded.set(true);
                     return;
                 }
-                spawn_ui(async move {
+                spawn_local(async move {
                     sleep(FOLD).await;
                     if unfolded.is_alive() && !any_open.get_untracked() {
                         unfolded.set(false);

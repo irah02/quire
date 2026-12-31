@@ -2491,7 +2491,7 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                         .child(format!("Files ({})", files.len())),
                 )
                 .child(button("bf-browse", "Add files…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_ui(async move {
+                    spawn_local(async move {
                         if let Some(paths) = ripplet::dialogs::open(
                             ripplet::dialogs::OpenDialog::files().multiple().prompt("Add"),
                         )

@@ -330,7 +330,7 @@ fn end_frame(window: &mut Window) {
             && !SETTLE_TIMER.with(|t| t.replace(true))
         {
             // Look again once the zoom has settled.
-            spawn_ui(async move {
+            spawn_local(async move {
                 ripplet::sleep(left + Duration::from_millis(5)).await;
                 SETTLE_TIMER.with(|t| t.set(false));
                 if let Some(tick) = TICK.with(|t| t.get()) {
@@ -356,7 +356,7 @@ fn end_frame(window: &mut Window) {
         pending
     });
     if start_polling && !POLLING.with(|p| p.replace(true)) {
-        spawn_ui(poll()).detach();
+        spawn_local(poll()).detach();
     }
 }
 

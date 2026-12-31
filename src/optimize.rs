@@ -509,14 +509,10 @@ fn advanced_body(ui: Ui, ws: Workspace) -> impl IntoElement {
             .child(div().flex_1().child(ripplet::labelled(label, control)))
     };
     let input = |signal: Signal<String>| text_input(signal).text_size(t.scaled(13.)).into_any_element();
-    div()
-        .id("optimize-advanced-body")
-        .w(px(560.))
-        .max_h(px(560.))
+    let fields = div()
         .flex()
         .flex_col()
         .gap_2()
-        .overflow_y_scroll()
         .child(
             div()
                 .text_size(t.scaled(12.))
@@ -595,7 +591,13 @@ fn advanced_body(ui: Ui, ws: Workspace) -> impl IntoElement {
                 hidden.label(),
             )
             .into_any_element()
-        }))
+        }));
+    div()
+        .w(px(560.))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(crate::view::scrolling("optimize-fields", 500., 200., fields))
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -604,8 +606,14 @@ fn advanced_body(ui: Ui, ws: Workspace) -> impl IntoElement {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(button("opt-cancel", "Cancel", Variant::Ghost).on_click(move |_, _, _| ui.advanced_open.set(false)))
-                .child(button("opt-run", "Optimize", Variant::Primary).on_click(move |_, _, _| confirm_advanced(ui, ws))),
+                .child(
+                    button("opt-cancel", "Cancel", Variant::Ghost)
+                        .on_click(move |_, _, _| ui.advanced_open.set(false)),
+                )
+                .child(
+                    button("opt-run", "Optimize", Variant::Primary)
+                        .on_click(move |_, _, _| confirm_advanced(ui, ws)),
+                ),
         )
 }
 

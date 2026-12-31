@@ -1681,7 +1681,7 @@ fn props_body(ui: Ui) -> AnyElement {
         PropsTab::Validate => props_validate(ui).into_any_element(),
         PropsTab::Calculate => props_calculate(ui).into_any_element(),
     };
-    body = body.child(div().id("field-props-scroll").max_h(px(460.)).overflow_y_scroll().child(panel));
+    body = body.child(crate::view::scrolling("field-props-scroll", 460., 250., panel));
     if !error.is_empty() {
         body = body.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error));
     }

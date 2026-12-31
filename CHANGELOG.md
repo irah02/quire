@@ -35,7 +35,9 @@ seconds after launch, down from 0.38.
 
 - Closing a dialog while its colour field or a number field was in use, in Watermark and Background for instance,
   crashed Quire.
-- Every dialog fits a small window: what has no room is reached by scrolling.
+- Every dialog fits a small window: long ones scroll, with a bar, and keep their buttons in view.
+- Read Aloud's bar fits a small window too; its close button was out of reach.
+- The box for a picture file in Watermark and Background is wide enough to read.
 - Screen readers are told what every field, list and tab in the dialogs is called.
 - The words in Verify Text can be reached with Tab, and Next low scrolls to the word.
 - The research board can be reached with Tab, and nothing lands on it once it is closed.

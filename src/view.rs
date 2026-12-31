@@ -7,8 +7,9 @@
 //! module only holds the choices every part of the UI reads.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use ripplet::gpui::{AnyWindowHandle, AsyncApp, Hsla, Window};
+use ripplet::gpui::{AnyWindowHandle, AsyncApp, Hsla, ScrollHandle, Stateful, Window};
 use ripplet::prelude::*;
 use ripplet::ui::{Theme, Variant, button};
 use ripplet::widgets::{parse_hex, to_hex};
@@ -861,6 +862,39 @@ pub fn dialogs() -> AnyElement {
         .child(crate::view::dialog(go.open, "Go to Page", move || go_body(go)))
         .child(crate::view::dialog(prefs_open, "Preferences", preferences_body))
         .into_any_element()
+}
+
+/// A long part of a dialog that scrolls by itself, with a bar: `most` pixels high, or as much as
+/// the window has room for besides the `rest` of the dialog, its margins, title and buttons.
+pub fn scrolling(id: &'static str, most: f32, rest: f32, content: impl IntoElement) -> Stateful<Div> {
+    thread_local! {
+        static HANDLES: RefCell<HashMap<&'static str, ScrollHandle>> = RefCell::default();
+    }
+    let scroll = HANDLES.with_borrow_mut(|h| h.entry(id).or_default().clone());
+    let height = px(most.min(window_size().1 - rest).max(120.));
+    div()
+        .id(SharedString::from(format!("{id}-box")))
+        .relative()
+        .min_w_0()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .max_h(height)
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                // Room for the ring around what has the focus, and for the bar.
+                .pl(px(3.))
+                .pr(px(12.))
+                .py(px(3.))
+                .child(content),
+        )
+        .child(scrollbar(id, &scroll))
+        // Opened again, it starts at the top.
+        .child(component(move || {
+            on_cleanup(move || HANDLES.with_borrow_mut(|h| drop(h.remove(id))));
+            |_, _| div()
+        }))
 }
 
 /// Restores the persisted two-up choices (used by `--two-paged` before the

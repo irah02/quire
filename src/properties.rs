@@ -437,23 +437,17 @@ fn dialog_body(dialog: PropertiesDialog) -> impl IntoElement {
                 (Tab::Security, Tab::Security.label()),
             ],
         ))
-        .child(
-            div()
-                .id("properties-body")
-                .flex()
-                .flex_col()
-                .gap_2()
-                .min_h(px(200.))
-                .max_h(px(430.))
-                .overflow_y_scroll()
-                .pr_1()
-                .child(match tab {
-                    Tab::Description => description_body(dialog).into_any_element(),
-                    Tab::Fonts => fonts_body(dialog).into_any_element(),
-                    Tab::Advanced => advanced_body(dialog).into_any_element(),
-                    Tab::Security => security_body(dialog).into_any_element(),
-                }),
-        )
+        .child(crate::view::scrolling(
+            "properties-body",
+            430.,
+            240.,
+            div().flex().flex_col().gap_2().min_h(px(200.)).child(match tab {
+                Tab::Description => description_body(dialog).into_any_element(),
+                Tab::Fonts => fonts_body(dialog).into_any_element(),
+                Tab::Advanced => advanced_body(dialog).into_any_element(),
+                Tab::Security => security_body(dialog).into_any_element(),
+            }),
+        ))
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })

@@ -598,14 +598,7 @@ fn list_body(ui: Ui) -> impl IntoElement {
                 .child("Choose an action to run over a folder of PDF files. Built-in actions are read-only; custom actions are saved in this app's settings."),
         )
         .child(
-            div()
-                .id("actions-list")
-                .max_h(px(400.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(rows),
+            crate::view::scrolling("actions-list", 400., 290., div().flex().flex_col().gap_2().children(rows)),
         )
         .child(
             div()

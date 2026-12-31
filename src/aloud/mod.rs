@@ -585,6 +585,8 @@ pub fn bar(doc: Doc) -> AnyElement {
         .absolute()
         .top(px(10.))
         .left(px(16.))
+        .right(px(16.))
+        .flex()
         .child(
             div()
                 .id("aloud-bar")
@@ -592,7 +594,10 @@ pub fn bar(doc: Doc) -> AnyElement {
                 .role(ripplet::gpui::Role::Toolbar)
                 .aria_label("Read Aloud")
                 .occlude()
+                // In a small window, two lines.
+                .max_w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
                 .p(px(6.))

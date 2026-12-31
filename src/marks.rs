@@ -1849,7 +1849,8 @@ fn preview_panel(kind: PreviewKind) -> AnyElement {
         .child(
             div()
                 .w(px(PREVIEW_WIDTH))
-                .h(px(250.))
+                // As high as the fields beside it have room, with the line below.
+                .h(px((window_size().1 - 290.).clamp(100., 250.)))
                 .rounded_md()
                 .border_1()
                 .border_color(t.border)
@@ -2158,7 +2159,11 @@ fn hf_body(ui: Ui) -> impl IntoElement {
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
         ))
-        .child(label_row("", checkbox("hf-shrink", ui.hf_shrink, "Shrink page content to make room")))
+        .child(label_row("", checkbox("hf-shrink", ui.hf_shrink, "Shrink page content to make room")));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2175,13 +2180,18 @@ fn hf_body(ui: Ui) -> impl IntoElement {
                 )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-hf-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-hf-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::HeaderFooter)),
         )
-        .child(preview_panel(PreviewKind::HeaderFooter))
+        .child(footer)
 }
 
 fn wm_body(ui: Ui) -> impl IntoElement {
@@ -2205,9 +2215,10 @@ fn wm_body(ui: Ui) -> impl IntoElement {
             "Picture file",
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
-                    div().flex_1().child(
+                    div().w_full().child(
                         text_input(ui.wm_file)
                             .key("wm-file")
                             .text_size(t.scaled(12.))
@@ -2271,7 +2282,11 @@ fn wm_body(ui: Ui) -> impl IntoElement {
                 .key("wm-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2286,13 +2301,18 @@ fn wm_body(ui: Ui) -> impl IntoElement {
                 )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-wm-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-wm-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Watermark)),
         )
-        .child(preview_panel(PreviewKind::Watermark))
+        .child(footer)
 }
 
 fn bg_body(ui: Ui) -> impl IntoElement {
@@ -2314,9 +2334,10 @@ fn bg_body(ui: Ui) -> impl IntoElement {
             "Picture file",
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .child(
-                    div().flex_1().child(
+                    div().w_full().child(
                         text_input(ui.bg_file)
                             .key("bg-file")
                             .text_size(t.scaled(12.))
@@ -2349,7 +2370,11 @@ fn bg_body(ui: Ui) -> impl IntoElement {
                 .key("bg-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2366,13 +2391,18 @@ fn bg_body(ui: Ui) -> impl IntoElement {
                 )),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-bg-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bg-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Background)),
         )
-        .child(preview_panel(PreviewKind::Background))
+        .child(footer)
 }
 
 fn bates_body(ui: Ui) -> impl IntoElement {
@@ -2408,7 +2438,11 @@ fn bates_body(ui: Ui) -> impl IntoElement {
                 .key("bates-range")
                 .text_size(t.scaled(12.))
                 .placeholder("all, 1-3, 5, even, odd"),
-        ))
+        ));
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2425,19 +2459,18 @@ fn bates_body(ui: Ui) -> impl IntoElement {
                 })),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
             div()
-                .id("marks-bates-scroll")
-                .flex_1()
-                .min_w_0()
-                .max_h(px(540.))
-                .overflow_y_scroll()
-                .child(fields),
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bates-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::Bates)),
         )
-        .child(preview_panel(PreviewKind::Bates))
+        .child(footer)
 }
 
 fn bf_body(ui: Ui) -> impl IntoElement {
@@ -2564,7 +2597,11 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                 .text_size(t.scaled(11.))
                 .text_color(t.muted)
                 .child("Numbered copies are written; the original files are not changed."),
-        )
+        );
+    let footer = div()
+        .flex()
+        .flex_col()
+        .gap_3()
         .when(!error.is_empty(), |d| {
             d.child(div().text_size(t.scaled(12.)).text_color(t.danger).child(error))
         })
@@ -2580,13 +2617,18 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                 ),
         );
     div()
-        .w(px(520.))
         .flex()
+        .flex_col()
         .gap_3()
         .child(
-            div().id("marks-bf-scroll").flex_1().min_w_0().max_h(px(540.)).overflow_y_scroll().child(fields),
+            div()
+                .w(px(520.))
+                .flex()
+                .gap_3()
+                .child(crate::view::scrolling("marks-bf-scroll", 540., 200., fields).flex_1())
+                .child(preview_panel(PreviewKind::BatesFiles)),
         )
-        .child(preview_panel(PreviewKind::BatesFiles))
+        .child(footer)
 }
 
 #[cfg(test)]

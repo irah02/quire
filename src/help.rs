@@ -171,6 +171,7 @@ fn shortcuts_body(ui: Ui) -> impl IntoElement {
     };
     div()
         .w(px(700.))
+        .max_w_full()
         .flex()
         .flex_col()
         .gap_2()
@@ -182,7 +183,7 @@ fn shortcuts_body(ui: Ui) -> impl IntoElement {
                 .placeholder("Search commands, categories or shortcuts"),
         )
         .child(div().text_size(t.scaled(11.)).text_color(t.muted).child(count_text))
-        .child(div().id("shortcuts-list").max_h(px(520.)).overflow_y_scroll().pr_1().children(rows))
+        .child(crate::view::scrolling("shortcuts-list", 520., 270., div().children(rows)))
         .child(
             div().flex().justify_end().child(
                 button("shortcuts-close", "Close", Variant::Primary)

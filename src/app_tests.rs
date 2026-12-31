@@ -2269,15 +2269,38 @@ fn dialogs_keep_their_buttons_inside(cx: &mut TestAppContext) {
     for (id, button) in [
         ("doc.compare", "compare-picker-go"),
         ("ocr.recognize", "ocr-recognize-go"),
-        ("app.preferences", "prefs-accent-more"),
+        ("edit.header_footer", "hf-apply"),
+        ("edit.watermark", "wm-apply"),
+        ("edit.background", "bg-apply"),
+        ("edit.bates", "bates-apply"),
+        ("optimize.advanced", "opt-run"),
+        ("help.shortcuts", "shortcuts-close"),
     ] {
         q.choose(id, Args::new()).unwrap();
-        let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
-        let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
-        assert!(button.right() + px(12.) <= card.right(), "{id}: {button:?} in {card:?}");
+        for (w, h) in [(1120., 720.), (800., 600.), (720., 480.)] {
+            q.cx.simulate_resize(ripplet::gpui::size(px(w), px(h)));
+            settle(q.cx);
+            let card = q.cx.debug_bounds("modal").unwrap_or_else(|| panic!("{id} shows no dialog"));
+            let button = q.cx.debug_bounds(button).unwrap_or_else(|| panic!("{id} has no {button}"));
+            assert!(
+                button.right() + px(12.) <= card.right() && button.bottom() + px(12.) <= card.bottom(),
+                "{id} at {w}×{h}: {button:?} in {card:?}"
+            );
+        }
         press(q.cx, "escape");
         assert!(q.cx.debug_bounds("modal").is_none(), "{id}");
     }
+}
+
+#[gpui::test]
+fn the_reading_bar_fits_a_small_window(cx: &mut TestAppContext) {
+    let _voice = crate::aloud::tests::StandIn::install();
+    let mut q = start(cx, "aloud-small");
+    q.open("field-guide.pdf");
+    q.run("aloud.toggle", json!({}));
+    let sizes = [(1120., 720.), (800., 600.), (560., 480.)];
+    let problems = ripplet::testing::check_layout(q.cx, &sizes, &["aloud-bar", "aloud-play", "aloud-stop"]);
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 /// Every command that opens a dialog, also ones added later.

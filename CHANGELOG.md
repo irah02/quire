@@ -97,6 +97,10 @@ seconds after launch, down from 0.38.
 - An action whose script fails says so for that file, and writes none.
 - The JavaScript console zooms, goes to a field and opens an address when a script asks, and names what it doesn't do.
 - Opening an attachment says when no program opens that kind of file.
+- A comment you are still typing counts as unsaved: closing asks, and the backup has it. It was lost without a word.
+- The eraser works on a page with a locked drawing. It refused the whole stroke.
+- Clicking a picture with an unsteady hand no longer moves it.
+- A drawn signature starts where you click. The empty space left of it on the pad came along.
 - A comb field asks how many characters it takes. It was set to 10 without a word.
 - F10 opens the menu bar, and Left and Right go from menu to menu.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and

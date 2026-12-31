@@ -81,10 +81,10 @@ enum GestureKind {
     /// drag moves the paragraph.
     Text { block: usize, start_view: [f32; 2], start_user: [f64; 2], original: [f64; 4], moved: bool },
     /// A press inside an image moves it.
-    ImageMove { start_user: [f64; 2], original: [f64; 4] },
+    ImageMove { start_user: [f64; 2], original: [f64; 4], moved: bool },
     /// A press on a selected image's corner resizes it, keeping the opposite
     /// corner fixed; the two booleans say which user-space side moves.
-    ImageResize { x_high: bool, y_high: bool, original: [f64; 4] },
+    ImageResize { x_high: bool, y_high: bool, start_user: [f64; 2], original: [f64; 4], moved: bool },
 }
 
 /// A drag in progress. Its preview is in PDF user space and updated in a
@@ -1505,7 +1505,13 @@ pub fn pointer_down(
                         doc: doc.id,
                         page,
                         index: Some(sel.index),
-                        kind: GestureKind::ImageResize { x_high, y_high, original: image.rect },
+                        kind: GestureKind::ImageResize {
+                            x_high,
+                            y_high,
+                            start_user: info.view_to_user_f64(f64::from(view_pt[0]), f64::from(view_pt[1])),
+                            original: image.rect,
+                            moved: false,
+                        },
                         preview: image.rect,
                     }));
                 });
@@ -1558,7 +1564,7 @@ pub fn pointer_down(
                 doc: doc.id,
                 page,
                 index: Some(index),
-                kind: GestureKind::ImageMove { start_user, original: image.rect },
+                kind: GestureKind::ImageMove { start_user, original: image.rect, moved: false },
                 preview: image.rect,
             }));
         });
@@ -1583,6 +1589,10 @@ pub fn pointer_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content: (f32
     };
     let user_pt = info.view_to_user_f64(f64::from(view_pt[0]), f64::from(view_pt[1]));
     let zoom = layout.zoom.max(f32::MIN_POSITIVE);
+    // A hand that shakes while it clicks doesn't move the picture.
+    let far = |from: [f64; 2]| {
+        (user_pt[0] - from[0]).hypot(user_pt[1] - from[1]) * f64::from(zoom) > f64::from(DRAG_PX)
+    };
     match &mut gesture.kind {
         GestureKind::Text { start_view, start_user, original, moved, .. } => {
             let travel = (view_pt[0] - start_view[0]).hypot(view_pt[1] - start_view[1]) * zoom;
@@ -1594,11 +1604,19 @@ pub fn pointer_move(doc: Doc, layout: &Layout, pages: &[PageInfo], content: (f32
                 gesture.preview = [original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy];
             }
         }
-        GestureKind::ImageMove { start_user, original } => {
+        GestureKind::ImageMove { start_user, original, moved } => {
+            *moved |= far(*start_user);
+            if !*moved {
+                return;
+            }
             let (dx, dy) = (user_pt[0] - start_user[0], user_pt[1] - start_user[1]);
             gesture.preview = [original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy];
         }
-        GestureKind::ImageResize { x_high, y_high, original } => {
+        GestureKind::ImageResize { x_high, y_high, start_user, original, moved } => {
+            *moved |= far(*start_user);
+            if !*moved {
+                return;
+            }
             let mut r = *original;
             if *x_high {
                 r[2] = user_pt[0].max(r[0] + MIN_IMAGE_SIDE);

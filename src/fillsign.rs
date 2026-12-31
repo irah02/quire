@@ -485,6 +485,8 @@ fn drawn_signature_edit(
     let (min_y, max_y) =
         points.iter().skip(1).fold((first[1], first[1]), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
     let center_y = (min_y + max_y) / 2.0;
+    // Not with the pad's empty margin: it goes where the click was.
+    let left = points.iter().map(|p| p[0]).fold(first[0], f64::min);
     let [a, b, c, d] = rotation_matrix(rotation);
     let out: Vec<Vec<[f64; 2]>> = strokes
         .iter()
@@ -494,7 +496,7 @@ fn drawn_signature_edit(
                 .iter()
                 .map(|point| {
                     let [x, y] = pdf_stroke_point(*point);
-                    let dx = x * width;
+                    let dx = (x - left) * width;
                     let dy = (y - center_y) * width;
                     [at[0] + a * dx + c * dy, at[1] + b * dx + d * dy]
                 })
@@ -739,7 +741,9 @@ pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
         doc.selected_annot.set(Some(a.key()));
     }
     close_text_edit(&ui);
-    if let Some(c) = shaped_text::first_undrawable(&draft) {
+    if !crate::font_files::is_open()
+        && let Some(c) = shaped_text::first_undrawable(&draft)
+    {
         toast::info(format!("PDF's standard fonts have no \"{c}\", so it shows as ? on the page"));
     }
     match annot::added_result(doc, page, &before)? {

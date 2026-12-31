@@ -437,6 +437,11 @@ pub fn lacking(error: String) -> String {
     format!("Quire has no font for {} yet", font.writes)
 }
 
+/// Whether Quire is offering a font, or showing them.
+pub fn is_open() -> bool {
+    UI.get().is_some_and(|ui| ui.open.get_untracked())
+}
+
 pub fn dialog() -> AnyElement {
     let Some(ui) = UI.get() else { return div().into_any_element() };
     crate::view::dialog(ui.open, "Fonts", body).into_any_element()

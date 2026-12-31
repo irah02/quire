@@ -1083,11 +1083,12 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
     craft_atomic::atomic_write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))
 }
 
-/// Applies what is still being typed into `doc` (an open paragraph or form
-/// field), so saving, closing or printing doesn't miss it.
+/// Applies what is still being typed into `doc` (an open paragraph, comment or
+/// form field), so saving, closing or printing doesn't miss it.
 pub fn commit_open_edits(doc: Doc) -> Result<(), String> {
     crate::edit_text::commit_open(doc)?;
     crate::fillsign::commit_text(doc)?;
+    crate::annot::commit_open(doc)?;
     crate::forms::commit_open(doc)
 }
 
@@ -1095,6 +1096,7 @@ pub fn commit_open_edits(doc: Doc) -> Result<(), String> {
 pub fn draft_edit(doc: Doc) -> Option<Edit> {
     crate::edit_text::draft_edit(doc)
         .or_else(|| crate::fillsign::draft_edit(doc))
+        .or_else(|| crate::annot::draft_edit(doc))
         .or_else(|| crate::forms::draft_edit(doc))
 }
 
@@ -1102,6 +1104,7 @@ pub fn draft_edit(doc: Doc) -> Option<Edit> {
 pub fn has_open_edits(doc: Doc) -> bool {
     crate::edit_text::has_open_edit(doc)
         || crate::fillsign::has_open_text(doc)
+        || crate::annot::has_open_text(doc)
         || crate::forms::has_open_edit(doc)
 }
 

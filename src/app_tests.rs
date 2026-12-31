@@ -1073,15 +1073,14 @@ fn text_that_cannot_be_placed_stays_open(cx: &mut TestAppContext) {
     assert_eq!(tool(), Tool::Hand);
     assert_eq!(doc.annotations.get_untracked().len(), before + 1);
 
-    // Letters PDF's standard fonts lack are kept, but show as ?: it says so.
+    // Letters PDF's standard fonts lack are kept, but show as ? until their font is there.
     q.choose("sign.fill.text", Args::new()).unwrap();
     q.cx.update(|_, _| crate::fillsign::page_clicked(doc, 0, &info, [80., 200.])).unwrap();
     settle(q.cx);
     ripplet::testing::type_text(q.cx, "Hi 你好");
     q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
     assert!(doc.annotations.get_untracked().iter().any(|a| a.contents.as_deref() == Some("Hi 你好")));
-    let said = untrack(ripplet::prelude::toast::current);
-    assert!(said.iter().any(|t| t.message.contains('你')), "it warns");
+    assert!(crate::font_files::is_open(), "it offers the font");
 }
 
 #[gpui::test]
@@ -2985,6 +2984,39 @@ fn a_signature_field_is_signed_by_pressing_it(cx: &mut TestAppContext) {
     q.run("form.add.signature", json!({ "page": 2, "rect": [100, 200, 300, 260], "name": "here" }));
     press_field(&mut q, doc, "here").unwrap();
     assert!(ripplet::testing::exists(q.cx, "sign-confirm"));
+}
+
+/// The pad's empty margin doesn't push a drawn signature away from the click.
+#[gpui::test]
+fn a_drawn_signature_starts_where_it_is_put(cx: &mut TestAppContext) {
+    let mut q = start(cx, "drawn-signature");
+    let doc = q.open("field-guide.pdf");
+    let strokes = json!([[[0.5, 0.4], [0.6, 0.6], [0.7, 0.4]]]);
+    q.run("sign.fill.signature", json!({ "page": 1, "at": [100, 300], "strokes": strokes }));
+    let rect = doc.annotations.get_untracked().last().unwrap().rect;
+    assert!((rect[0] - 100.).abs() < 4. && (rect[2] - 130.).abs() < 4., "{rect:?}");
+}
+
+/// A comment still being typed is unsaved work like any other.
+#[gpui::test]
+fn a_comment_being_typed_is_not_lost(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-comment");
+    let doc = q.open("field-guide.pdf");
+    let note = json!({ "type": "note", "page": 1, "at": [100, 100], "text": "First" });
+    q.run("annot.add", note);
+    q.run("file.save", json!({}));
+    let index = doc.annotations.get_untracked().iter().find(|a| a.subtype == "Text").unwrap().index;
+    crate::annot::open_edit(doc, 0, index).unwrap();
+    settle(q.cx);
+    assert!(!crate::doc::has_open_edits(doc), "nothing typed yet");
+    q.cx.simulate_input(" and second");
+    settle(q.cx);
+    assert!(crate::doc::has_open_edits(doc) && crate::doc::draft_edit(doc).is_some());
+    crate::safety::request_quit(q.ws).unwrap();
+    settle(q.cx);
+    assert!(crate::safety::prompt_open(), "asks first");
+    let said = doc.annotations.get_untracked()[index].contents.clone().unwrap();
+    assert!(said.contains("First") && said.contains("and second"), "{said}");
 }
 
 /// Files given at launch are read before the window is there.

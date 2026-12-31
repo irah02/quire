@@ -1010,38 +1010,9 @@ fn confirm_composer() {
         close_composer();
         return;
     };
-    let text = ui.composer_text.get_untracked();
     let before: HashSet<(usize, usize)> = doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
     let is_new = matches!(composer, Composer::Add { .. } | Composer::Reply { .. });
-    let result = match &composer {
-        Composer::Add { page, shape, style } => doc.apply(Edit::AddAnnotation(NewAnnotation {
-            page: *page,
-            shape: shape.clone(),
-            style: (**style).clone(),
-            contents: text.trim_end_matches(['\n', '\r']).to_string(),
-            author: author(),
-        })),
-        Composer::Edit { page, index } => {
-            doc.apply(Edit::SetAnnotationContents { page: *page, index: *index, text })
-        }
-        Composer::Reply { page, index } => {
-            doc.apply(Edit::ReplyToAnnotation { page: *page, index: *index, text, author: author() })
-        }
-        Composer::Replace { page, quads } => {
-            let strike =
-                Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
-            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
-            doc.apply(Edit::ReplaceText {
-                page: *page,
-                quads: quads.clone(),
-                text,
-                author: author(),
-                strike,
-                caret,
-            })
-        }
-    };
-    match result {
+    match doc.apply(composer_edit(&composer, ui.composer_text.get_untracked())) {
         Ok(()) => {
             if is_new {
                 let after = doc.annotations.get_untracked();
@@ -1058,6 +1029,63 @@ fn confirm_composer() {
             ui.composer_error.set(e);
         }
     }
+}
+
+/// The edit that OK in the comment box makes.
+fn composer_edit(composer: &Composer, text: String) -> Edit {
+    match composer {
+        Composer::Add { page, shape, style } => Edit::AddAnnotation(NewAnnotation {
+            page: *page,
+            shape: shape.clone(),
+            style: (**style).clone(),
+            contents: text.trim_end_matches(['\n', '\r']).to_string(),
+            author: author(),
+        }),
+        Composer::Edit { page, index } => Edit::SetAnnotationContents { page: *page, index: *index, text },
+        Composer::Reply { page, index } => {
+            Edit::ReplyToAnnotation { page: *page, index: *index, text, author: author() }
+        }
+        Composer::Replace { page, quads } => {
+            let strike =
+                Style::default_for(&Shape::TextMarkup { kind: Markup::StrikeOut, quads: Vec::new() });
+            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
+            Edit::ReplaceText { page: *page, quads: quads.clone(), text, author: author(), strike, caret }
+        }
+    }
+}
+
+/// Whether the comment box is open for `doc` with something typed (tracked).
+pub fn has_open_text(doc: Doc) -> bool {
+    let Some(ui) = UI.with(|slot| *slot.borrow()) else { return false };
+    if !ui.composer_open.get() || COMPOSER_DOC.with(|d| d.borrow().is_none_or(|d| d.id != doc.id)) {
+        return false;
+    }
+    let text = ui.composer_text.get();
+    COMPOSER.with(|c| match c.borrow().as_ref() {
+        Some(Composer::Edit { page, index }) => doc.annotations.with(|all| {
+            all.iter()
+                .any(|a| a.key() == (*page, *index) && a.contents.as_deref().unwrap_or_default() != text)
+        }),
+        Some(_) => !text.trim().is_empty(),
+        None => false,
+    })
+}
+
+/// What OK in the comment box would do to `doc`, for a backup.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    let ui = UI.with(|slot| *slot.borrow()).filter(|_| untrack(|| has_open_text(doc)))?;
+    COMPOSER.with(|c| c.borrow().as_ref().map(|c| composer_edit(c, ui.composer_text.get_untracked())))
+}
+
+/// Presses OK in the comment box if something is typed there, so that saving
+/// or quitting doesn't miss it. If it can't be written, the box stays open.
+pub fn commit_open(doc: Doc) -> Result<(), String> {
+    if !untrack(|| has_open_text(doc)) {
+        return Ok(());
+    }
+    confirm_composer();
+    let ui = ui();
+    if ui.composer_open.get_untracked() { Err(ui.composer_error.get_untracked()) } else { Ok(()) }
 }
 
 /// The app-wide comment composer modal, shown while it is open.
@@ -1378,7 +1406,11 @@ pub fn draft_finish(doc: Doc) -> Result<Option<Value>, String> {
             let annotations = doc.annotations.get_untracked();
             let targets: Vec<usize> = annotations
                 .iter()
-                .filter(|a| a.page == draft.page && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight"))
+                .filter(|a| {
+                    a.page == draft.page
+                        && !a.locked
+                        && matches!(a.subtype.as_str(), "Ink" | "FreehandHighlight")
+                })
                 .map(|a| a.index)
                 .collect();
             // Text highlights, underlines and strike-outs the stroke crosses

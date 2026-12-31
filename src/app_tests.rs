@@ -2913,3 +2913,115 @@ fn large_files_open_in_the_background(cx: &mut TestAppContext) {
     settle(q.cx);
     assert_eq!(ws.docs.with_untracked(|d| d.len()), 1, "a file that isn't a PDF opens nothing");
 }
+
+// ---- Fonts for other scripts ----------------------------------------------
+
+/// The engine keeps a font for all tests, and others here count on there being
+/// none: this one runs by itself, in a Quire of its own.
+#[test]
+fn a_font_is_fetched_when_its_script_is_written() {
+    let own = std::env::current_exe().unwrap();
+    let only = "app_tests::fonts_in_a_quire_of_their_own";
+    let out = std::process::Command::new(own).args([only, "--exact", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[gpui::test]
+#[ignore = "run by a_font_is_fetched_when_its_script_is_written"]
+fn fonts_in_a_quire_of_their_own(cx: &mut TestAppContext) {
+    let mut q = start(cx, "fonts");
+    let asked = |q: &mut Quire| ripplet::testing::exists(q.cx, "fonts-offer-yes");
+    let marks = |doc: Doc| {
+        crate::doc::with_document(doc.id, |d| {
+            d.edit_notices.iter().map(|n| n.to_string()).collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+
+    // An agent is told what to do, and nothing is asked on the screen.
+    let doc = q.open("compare-old.pdf");
+    let error = q.try_run("edit.text", json!({ "text": "你好", "at": [72, 60], "page": 1 })).unwrap_err();
+    assert!(error.contains("fonts.download") && error.contains("Jpan"), "{error}");
+    assert!(!asked(&mut q));
+
+    // A form keeps what is typed, shows ? and has it drawn once the font is there.
+    q.run("form.add.text", json!({ "page": 1, "rect": [72, 600, 372, 630], "name": "name" }));
+    let mut args = Args::new();
+    args = args.with("name", "name").with("value", "日本語です。(1) 価格");
+    q.choose("form.set", args.clone()).unwrap();
+    assert!(asked(&mut q));
+    click(q.cx, "fonts-offer-no");
+    assert!(!asked(&mut q));
+    q.choose("form.set", args.with("value", "日本語")).unwrap();
+    assert!(!asked(&mut q), "asked once is enough while the text is kept");
+    let error = q
+        .choose("edit.text", Args::new().with("text", "日本語").with("page", 1).with("at", json!([72, 60])))
+        .unwrap_err();
+    assert!(error.contains("Chinese, Japanese and Korean"), "{error}");
+    assert!(asked(&mut q), "this can't be written without it");
+    click(q.cx, "fonts-offer-yes");
+    settle(q.cx);
+    assert!(!asked(&mut q));
+
+    // Everything writes it now.
+    for (script, text) in [
+        ("Japanese", "こんにちは 漢字"),
+        ("Korean", "안녕하세요 세계"),
+        ("Arabic", "مرحبا بالعالم"),
+        ("Hebrew", "שלום עולם (1) abc"),
+        ("Tamil", "வணக்கம் உலகம்"),
+        ("Thai", "สวัสดี"),
+    ] {
+        q.run("fonts.download", json!({ "script": script }));
+        q.run("form.set", json!({ "name": "name", "value": text }));
+        assert_eq!(marks(doc), [] as [&str; 0], "{script}, in a form");
+        q.run(
+            "annot.add",
+            json!({ "type": "freetext", "page": 1, "rect": [72, 650, 372, 690], "text": text }),
+        );
+        assert_eq!(marks(doc), [] as [&str; 0], "{script}, in a comment");
+        q.run("edit.text", json!({ "text": text, "at": [72, 60], "page": 1 }));
+        let on_page =
+            q.run("text.get", json!({ "page": 1 }))["text"].as_str().unwrap_or_default().to_string();
+        let first = text.split(' ').next().unwrap();
+        assert!(on_page.contains(first), "{script}, added: {on_page}");
+        assert!(!on_page.contains('?'), "{script}: {on_page}");
+    }
+
+    // Changing a paragraph: some scripts can be, and the others say what can.
+    q.run("edit.edit-block", json!({ "page": 1, "block": 1, "text": "안녕하세요" }));
+    let error = q.try_run("edit.edit-block", json!({ "page": 1, "block": 1, "text": "مرحبا" })).unwrap_err();
+    assert!(error.contains("Add Text"), "{error}");
+}
+
+/// Text already in a form or a comment is drawn again when its font arrives.
+#[test]
+fn what_showed_question_marks_is_drawn_again() {
+    let own = std::env::current_exe().unwrap();
+    let only = "app_tests::fonts_that_arrive_later";
+    let out = std::process::Command::new(own).args([only, "--exact", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[gpui::test]
+#[ignore = "run by what_showed_question_marks_is_drawn_again"]
+fn fonts_that_arrive_later(cx: &mut TestAppContext) {
+    let mut q = start(cx, "fonts-later");
+    let doc = q.open("compare-old.pdf");
+    q.run("form.add.text", json!({ "page": 1, "rect": [72, 600, 372, 630], "name": "name" }));
+    q.run("form.set", json!({ "name": "name", "value": "שלום" }));
+    let comment =
+        Args::new().with("type", "freetext").with("page", 1).with("rect", json!([72, 650, 372, 690]));
+    q.choose("annot.add", comment.with("text", "עולם")).unwrap();
+    click(q.cx, "fonts-offer-yes");
+    settle(q.cx);
+    let undrawn = |doc: Doc| {
+        let bytes = crate::doc::with_session(|s| s.save_full_bytes(doc.id)).unwrap();
+        bytes.windows(9).filter(|w| *w == b"PCUndrawn").count()
+    };
+    assert_eq!(undrawn(doc), 0);
+    q.run("edit.undo", json!({}));
+    assert_eq!(doc.forms.get_untracked()[0].value, ["שלום"], "undo takes back the drawing, not the text");
+}

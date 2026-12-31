@@ -29,10 +29,13 @@ impl Faces {
     }
 }
 
-/// Uses `faces` for text that the built-in ones can't write, from now on. They are kept until the
-/// program ends.
+/// Uses `faces` too for text that the built-in ones can't write, from now on. They are kept until
+/// the program ends, and each keeps its place in the list.
 pub fn install_faces(faces: Vec<EmbeddedFace>) {
-    *CRAFT_FONTS.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Vec::leak(faces);
+    let mut all = CRAFT_FONTS.0.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut longer = all.to_vec();
+    longer.extend(faces);
+    *all = Vec::leak(longer);
 }
 
 /// The `Jpan` craft-fonts faces in the order the interface prefers them: BIZ UDPGothic (a UI

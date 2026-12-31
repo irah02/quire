@@ -245,6 +245,7 @@ pub fn layout() -> Vec<(&'static str, Vec<Entry>)> {
                         Cmd("edit.text"),
                         Cmd("edit.image"),
                         Cmd("edit.link"),
+                        Cmd("fonts.download"),
                         Sep,
                         Cmd("edit.watermark"),
                         Cmd("edit.header_footer"),

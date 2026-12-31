@@ -36,6 +36,7 @@ mod export;
 mod files;
 mod fillsign;
 mod find;
+mod font_files;
 mod forms;
 mod forms_author;
 mod help;
@@ -192,6 +193,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         carry_dialog::init();
         ocr::init(ws);
         ocr_files::init(ws);
+        font_files::init(ws);
         ocr::watch_active(ws);
         content::init();
         reading::init(ws);
@@ -363,6 +365,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
                 .child(board::overlay())
                 .child(ocr::dialogs())
                 .child(ocr_files::dialog())
+                .child(font_files::dialog())
                 .child(a11y::dialogs())
                 .child(prepress::dialogs())
                 .child(standards::dialog())

@@ -519,6 +519,17 @@ fn draft_text(field: &FormFieldInfo) -> String {
     value
 }
 
+/// The edit that writes what a text field or list holds once more, to have it
+/// drawn again.
+pub fn same_value(field: &FormFieldInfo) -> Option<Edit> {
+    let value = match field.kind {
+        FormKind::Text => FieldValue::Text(field.value.first()?.clone()),
+        FormKind::Combo | FormKind::List => FieldValue::Choice(field.value.clone()),
+        _ => return None,
+    };
+    Some(Edit::SetFieldValue { name: field.name.clone(), value })
+}
+
 /// The widgets Tab and Shift+Tab visit, in the document's tab order.
 fn tab_order(fields: &[FormFieldInfo]) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize)> = Vec::new();

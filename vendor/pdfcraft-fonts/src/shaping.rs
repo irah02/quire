@@ -56,13 +56,13 @@ fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)>
         ShapedScript::Thai => &THAI,
         ShapedScript::Latin => &LATIN,
     };
-    cache
-        .get_or_init(|| {
-            let font = FontRef::new(script.font()?.bytes).ok()?;
-            let data = ShaperData::new(&font);
-            Some((font, data))
-        })
-        .as_ref()
+    // Only a face that is there is remembered: the others can still be added.
+    if let Some(known) = cache.get() {
+        return known.as_ref();
+    }
+    let font = FontRef::new(script.font()?.bytes).ok()?;
+    let data = ShaperData::new(&font);
+    cache.get_or_init(|| Some((font, data))).as_ref()
 }
 
 /// Whether the Arabic document face has a glyph for `c` (false without the face).
@@ -89,12 +89,25 @@ pub fn shape_hebrew(text: &str, rtl: bool) -> Result<Vec<ShapedCluster>, GlyphEr
 }
 
 pub fn thai_has(c: char) -> bool {
+    if !crate::added_faces::thai(c) {
+        return crate::added_has(c);
+    }
     face(ShapedScript::Thai).is_some_and(|(font, _)| font.charmap().map(c).is_some())
 }
 
 /// Shape Thai with grapheme clusters so Sara Am decomposition and stacked marks keep their
 /// original Unicode text exactly once, including when wrapped or copied from the saved PDF.
+///
+/// Quire's change: text of the other scripts that an added face draws comes here too, so that
+/// everything that writes Thai writes them as well ([`crate::added_faces`]).
 pub fn shape_thai(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
+    if text.chars().all(crate::added_faces::thai) {
+        return shape_script(text, false, ShapedScript::Thai);
+    }
+    crate::added_faces::shape(text)
+}
+
+pub(crate) fn shape_only_thai(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
     shape_script(text, false, ShapedScript::Thai)
 }
 
@@ -131,9 +144,7 @@ fn latin_run(text: &str) -> LatinRun {
 }
 
 fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedCluster>, GlyphError> {
-    let (font, data) = face(kind).ok_or(GlyphError::NoFont)?;
-    let shaper = data.shaper(font).build();
-    let scale = 1.0 / f64::from(shaper.units_per_em().max(1));
+    let face = face(kind).ok_or(GlyphError::NoFont)?;
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
@@ -152,6 +163,18 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
         ShapedScript::Arabic => BufferClusterLevel::Characters,
         ShapedScript::Hebrew | ShapedScript::Thai | ShapedScript::Latin => BufferClusterLevel::MonotoneGraphemes,
     });
+    shape_buffer(text, buffer, kind, face)
+}
+
+/// The clusters of `text`, which `buffer` holds with how it is to be shaped.
+pub(crate) fn shape_buffer(
+    text: &str,
+    buffer: UnicodeBuffer,
+    kind: ShapedScript,
+    (font, data): &(FontRef<'static>, ShaperData),
+) -> Result<Vec<ShapedCluster>, GlyphError> {
+    let shaper = data.shaper(font).build();
+    let scale = 1.0 / f64::from(shaper.units_per_em().max(1));
     let shaped = shaper.shape(buffer, ShapeOptions::new());
     // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
     let mut starts: Vec<usize> = shaped.glyph_infos().iter().map(|g| g.cluster as usize).collect();
@@ -190,6 +213,9 @@ pub fn arabic_glyph(id: u32) -> Result<GlyphOutline, GlyphError> {
 
 /// A bounded outline from the same face that produced the shaped glyph id.
 pub fn shaped_glyph(script: ShapedScript, id: u32) -> Result<GlyphOutline, GlyphError> {
+    if let Some((face, id)) = crate::added_faces::glyph_of(id) {
+        return glyph(&face?.0, id);
+    }
     let (font, _) = face(script).ok_or(GlyphError::NoFont)?;
     glyph(font, id)
 }

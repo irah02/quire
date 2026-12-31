@@ -542,10 +542,12 @@ impl Doc {
 
     /// Applies an edit through the engine, then syncs.
     pub fn apply(&self, edit: Edit) -> Result<(), String> {
+        crate::font_files::ready();
+        let rewrites = crate::font_files::rewrites(&edit);
         let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();
         crate::scripts::report(*self);
-        result
+        crate::font_files::after(*self, rewrites, result)
     }
 
     /// Enters the owner (permissions) password of a restricted document,

@@ -15,33 +15,45 @@ use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, li
 /// 240 distinct clusters it needs.
 pub const GLYPHS_PER_FONT: usize = 240;
 
-/// The Thai block (U+0E00–U+0E7F): letters, vowels, tone marks, digits and signs.
+/// The Thai block (U+0E00–U+0E7F): letters, vowels, tone marks, digits and signs. Quire's change:
+/// and every character that only an added face draws, which is written the same way.
 pub fn is_thai(c: char) -> bool {
-    matches!(u32::from(c), 0x0E00..=0x0E7F)
+    crate::added_faces::thai(c) || crate::added_has(c)
 }
 
 /// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
 /// face splits over it: a line never breaks before one, so a mark stays on its letter.
 pub fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
+    // Thai; Hebrew and Arabic; Devanagari; joiners; then what may not start a line of Chinese or
+    // Japanese: closing brackets, commas and full stops, small kana and repeating marks.
+    matches!(
+        u32::from(c),
+        0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E
+            | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 | 0x064B..=0x065F | 0x0670
+            | 0x0900..=0x0903 | 0x093A..=0x093C | 0x093E..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963
+            | 0x200C..=0x200D
+            | 0x3001..=0x3002 | 0x3005 | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015 | 0x3017 | 0x3099..=0x309E
+            | 0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308E
+            | 0x30A1 | 0x30A3 | 0x30A5 | 0x30A7 | 0x30A9 | 0x30C3 | 0x30E3 | 0x30E5 | 0x30E7 | 0x30EE | 0x30FB..=0x30FE
+            | 0xFF01 | 0xFF09 | 0xFF0C | 0xFF0E | 0xFF1A | 0xFF1B | 0xFF1F | 0xFF3D | 0xFF5D
+    )
 }
 
 /// Why Thai text can't be drawn, for a message an agent or user can act on.
 pub fn thai_message(e: GlyphError, text: &str) -> String {
     match e {
-        GlyphError::NoFont => "Thai text needs a Thai font, and this build has none; rebuild with CRAFT_FONTS_DIR pointing to a craft-fonts \
-                               checkout with a Thai face"
-            .into(),
-        GlyphError::Missing => format!("the Thai font can't show \"{text}\""),
-        GlyphError::TooComplex => "the Thai glyphs are too complex; use shorter text".into(),
+        GlyphError::NoFont => "Thai text needs a font that isn't here yet".into(),
+        GlyphError::Missing => format!("the fonts here can't show \"{text}\""),
+        GlyphError::TooComplex => "the characters are too complex; use shorter text".into(),
     }
 }
 
 /// Whether a generated appearance draws `c` from the bundled Inter face rather than the standard
 /// font: a Latin, Greek or Cyrillic character WinAnsiEncoding lacks (`Γ`, `ř`, `ж`) that the face
-/// has. Line breaks and Thai never are.
+/// has. Line breaks and Thai never are. Quire's change: what an added face draws is, so that comb
+/// fields and lists, which don't write Thai, show it too.
 pub fn latin_fallback(c: char) -> bool {
-    !matches!(c, '\n' | '\r') && !is_thai(c) && !crate::win_ansi_encodable(c) && latin_has(c)
+    !matches!(c, '\n' | '\r') && !crate::win_ansi_encodable(c) && (crate::added_has(c) || !is_thai(c) && latin_has(c))
 }
 
 /// Why the bundled Inter face can't draw `text`, for a message an agent or user can act on.
@@ -63,8 +75,11 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
         Latin,
         Standard,
     }
+    if line.chars().any(crate::is_right_to_left) {
+        return right_to_left_pieces(line, |c| (thai && is_thai(c)) || (latin && latin_fallback(c)));
+    }
     let kind = |c: char| {
-        if thai && is_thai(c) {
+        if (thai && is_thai(c)) || (latin && crate::added_has(c)) {
             Run::Thai
         } else if latin && latin_fallback(c) {
             Run::Latin
@@ -136,6 +151,9 @@ pub enum Piece {
 /// the standard font. Thai runs left to right, so the pieces are in typing order.
 /// [`GlyphError::NoFont`] when there's Thai and this build has no Thai face.
 pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
+    if line.chars().any(crate::is_right_to_left) {
+        return right_to_left_pieces(line, is_thai);
+    }
     let mut runs: Vec<(bool, String)> = Vec::new();
     for c in line.chars() {
         match runs.last_mut() {
@@ -144,6 +162,57 @@ pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
         }
     }
     runs.into_iter().map(|(thai, s)| if thai { shape_thai(&s).map(Piece::Shaped) } else { Ok(Piece::Latin(s)) }).collect()
+}
+
+/// A line with Hebrew or Arabic in it, in the order it is drawn (the Unicode bidirectional
+/// algorithm): the runs of characters that are `shaped`, and the rest left to the standard font.
+fn right_to_left_pieces(line: &str, shaped: impl Fn(char) -> bool) -> Result<Vec<Piece>, GlyphError> {
+    let info = unicode_bidi::ParagraphBidiInfo::new(line, None);
+    let (levels, runs) = info.visual_runs(0..line.len());
+    let mut pieces = Vec::new();
+    for run in runs {
+        let rtl = levels.get(run.start).is_some_and(unicode_bidi::Level::is_rtl);
+        let Some(text) = line.get(run) else { continue };
+        // What draws a character: the standard font, the bundled face or an added one.
+        let by = |c: char| (shaped(c), is_thai(c));
+        let mut parts: Vec<((bool, bool), String)> = Vec::new();
+        // Direction marks steer the order and are not drawn.
+        for c in text.chars().filter(|c| !matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')) {
+            match parts.last_mut() {
+                Some((known, s)) if *known == by(c) => s.push(c),
+                _ => parts.push((by(c), c.to_string())),
+            }
+        }
+        if rtl {
+            parts.reverse();
+        }
+        for ((shaped, added), s) in parts {
+            pieces.push(if shaped {
+                Piece::Shaped(if added { shape_thai(&s)? } else { shape_latin(&s)? })
+            } else if rtl {
+                Piece::Latin(s.chars().rev().map(mirrored).collect())
+            } else {
+                Piece::Latin(s)
+            });
+        }
+    }
+    Ok(pieces)
+}
+
+fn mirrored(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        other => other,
+    }
 }
 
 /// The width of `text` at `size`: its Thai shaped, the rest measured by `latin`. Text the Thai
@@ -190,6 +259,8 @@ thread_local! {
     /// face can't shape. Layout measures the same letters again and again (each letter of a word to find its widest
     /// glyph or where a long word breaks), and shaping one costs far more than a Latin letter's width (#10396).
     static THAI_ADVANCES: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<[f64]>>>> = std::cell::RefCell::new(HashMap::new());
+    /// How many faces there were for what is remembered: another one can draw what these couldn't.
+    static REMEMBERED_WITH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The per-em advances of the shaped clusters of Thai run `run`, in order; `None` when the Thai face can't shape it.
@@ -202,7 +273,11 @@ fn thai_advances(run: &str) -> Option<std::rc::Rc<[f64]>> {
     if run.len() > MAX_REMEMBERED_RUN {
         return shape(run);
     }
+    let faces = crate::CRAFT_FONTS.len();
     THAI_ADVANCES.with(|cache| {
+        if REMEMBERED_WITH.replace(faces) != faces {
+            cache.borrow_mut().clear();
+        }
         if let Some(known) = cache.borrow().get(run) {
             return known.clone();
         }

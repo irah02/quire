@@ -135,7 +135,6 @@ fn settings_from_args(args: &Args) -> Result<Settings, String> {
         };
     }
     for (key, slot) in [
-        ("image_downsample", &mut settings.color.downsample),
         ("discard_thumbnails", &mut settings.discard_thumbnails),
         ("discard_alternate_images", &mut settings.discard_alternate_images),
         ("discard_tags", &mut settings.discard_tags),
@@ -154,6 +153,10 @@ fn settings_from_args(args: &Args) -> Result<Settings, String> {
     }
     if let Some(value) = args.opt::<bool>("mono_downsample")? {
         settings.mono.downsample = value;
+    }
+    if let Some(value) = args.opt::<bool>("image_downsample")? {
+        settings.color.downsample = value;
+        settings.gray.downsample = value;
     }
     if let Some(value) = args.opt::<bool>("gray_downsample")? {
         settings.gray.downsample = value;

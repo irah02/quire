@@ -467,11 +467,12 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
             let rows: Vec<AnyElement> = view
                 .issues
                 .iter()
-                .map(|issue| {
+                .enumerate()
+                .map(|(i, issue)| {
                     let page = issue.page.map(|p| format!(" · page {}", p + 1)).unwrap_or_default();
                     let fix = if issue.fixable { "" } else { " · not fixable here" };
                     div()
-                        .id(("pdfa-issue", issue.clause.len()))
+                        .id(("pdfa-issue", i))
                         .flex()
                         .flex_col()
                         .gap_0p5()

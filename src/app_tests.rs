@@ -3747,3 +3747,19 @@ fn an_error_about_a_file_is_not_about_a_font(cx: &mut TestAppContext) {
         assert!(crate::font_files::lacking(drawn).starts_with("Quire has no font for Chinese"));
     });
 }
+
+/// The name in the research board's header is the way to its other boards.
+#[gpui::test]
+fn a_boards_name_opens_the_menu_of_boards(cx: &mut TestAppContext) {
+    let mut q = start(cx, "board-menu");
+    q.choose("view.board", Args::new()).unwrap();
+    let said = |cx: &mut VisualTestContext| {
+        let all = ripplet::testing::screen_reader(cx);
+        all.iter().any(|s| s.name.contains("Rename"))
+    };
+    assert!(!said(q.cx));
+    click(q.cx, "board-name");
+    assert!(said(q.cx), "the menu is open");
+    click(q.cx, "board-name");
+    assert!(!said(q.cx), "and closes again");
+}

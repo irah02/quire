@@ -64,6 +64,8 @@ seconds after launch, down from 0.38.
   missing font.
 - Correcting a removed word while verifying recognized text counts it as verified again, and an exported PDF is no longer
   reported as failed when the document changed meanwhile.
+- Clicking a research board's name opens the menu to change, add, rename and delete boards. It did nothing.
+- `optimize.advanced` with `image_downsample` false leaves grey pictures alone too.
 - Long messages wrap instead of running out of the window.
 - Files opened for comparing, checking or converting never run their scripts.
 - Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click

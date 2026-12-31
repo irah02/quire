@@ -245,7 +245,7 @@ fn schedule_search(doc: Doc) {
         });
         SEARCH.with(|s| s.borrow_mut().matches_key = None);
     }
-    spawn_local(async move {
+    spawn_ui(async move {
         sleep(DEBOUNCE).await;
         if SEARCH.with(|s| s.borrow().generation) == generation {
             begin_search(doc, generation);
@@ -287,7 +287,7 @@ fn begin_search(doc: Doc, generation: u64) {
     let Some((bytes, config)) = crate::text::doc_source(doc.id) else {
         return;
     };
-    spawn_local(async move {
+    spawn_ui(async move {
         // Parse off the UI thread, then search a batch of pages at a time and
         // drop their text so only the matches stay in memory.
         let mut renderer = spawn_background(async move { PageRenderer::new(bytes, config) }).await;

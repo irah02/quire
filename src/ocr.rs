@@ -967,7 +967,7 @@ fn confirm_recognize(ws: Workspace, ui: Ui) {
         .to_string();
     let name = format!("{stem}_ocr.pdf");
     ui.recognize_open.set(false);
-    spawn_local(async move {
+    spawn_ui(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_recognition(ws, doc, pages, settings, None, Some(path))
         {
@@ -1318,7 +1318,7 @@ fn batch_command(ws: Workspace, args: &Args) -> CommandResult {
     let has_paths = args.opt::<Value>("paths")?.is_some();
     let has_folder = args.opt::<String>("folder")?.is_some();
     if (!has_paths || !has_folder) && !command::from_automation() {
-        spawn_local(async move {
+        spawn_ui(async move {
             let Some(paths) =
                 ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().multiple().prompt("Recognize"))
                     .await
@@ -2368,7 +2368,7 @@ fn verify_apply_editable(ws: Workspace, ui: Ui) {
         .to_string();
     let name = format!("{stem}_ocr.pdf");
     close_verify(ui);
-    spawn_local(async move {
+    spawn_ui(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_pages(ws, doc, pages, path)
         {
@@ -2987,7 +2987,7 @@ fn recognize_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
                             .unwrap_or_else(|| PathBuf::from("."));
                         let out = ui.rec_out;
-                        spawn_local(async move {
+                        spawn_ui(async move {
                             if let Some(path) = ripplet::dialogs::save(dir, Some("editable_ocr.pdf")).await {
                                 out.set(path.display().to_string());
                             }
@@ -3167,7 +3167,7 @@ fn verify_view(ui: Ui) -> Component {
                 next
             };
             let serial_worker = serial.clone();
-            spawn_local(async move {
+            spawn_ui(async move {
                 let bytes = source.bytes.clone();
                 let password = source.password.clone();
                 let rendered = spawn_background(async move {

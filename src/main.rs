@@ -104,7 +104,7 @@ fn main() {
     let files: Arc<Vec<PathBuf>> =
         Arc::new(pdf_args(args.into_iter()).into_iter().map(PathBuf::from).collect());
     let early = files.clone();
-    App::new("Quire")
+    RippletApp::new("Quire")
         .app_id("dev.ripplet.Quire")
         .size(1320., 900.)
         .theme(look::theme(false, look::default_accent()))

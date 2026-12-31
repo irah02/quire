@@ -1003,7 +1003,7 @@ pub fn register_commands(ws: Workspace) {
                 if command::from_automation() {
                     return Err("pass path to create a PDF from a file from automation".to_string());
                 }
-                spawn_local(async move {
+                spawn_ui(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Create")).await
                         && let Some(path) = paths.first()
                         && let Err(error) = open_or_create_file(ws, path.clone())
@@ -1034,7 +1034,7 @@ pub fn register_commands(ws: Workspace) {
                 if command::from_automation() {
                     return Err("pass paths to create a PDF from images from automation".to_string());
                 }
-                spawn_local(async move {
+                spawn_ui(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Create")).await
                         && !paths.is_empty()
                     {
@@ -1061,7 +1061,7 @@ pub fn register_commands(ws: Workspace) {
                 if command::from_automation() {
                     return Err("pass paths to combine files from automation".to_string());
                 }
-                spawn_local(async move {
+                spawn_ui(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Create")).await
                         && !paths.is_empty()
                         && let Err(error) = start_create_multiple(ws, paths)
@@ -1091,7 +1091,7 @@ pub fn register_commands(ws: Workspace) {
                     }
                     _ => {}
                 }
-                spawn_local(async move {
+                spawn_ui(async move {
                     let paths = match paths {
                         Some(paths) if !paths.is_empty() => paths,
                         _ => match dialogs::open(OpenDialog::files().multiple().prompt("Create")).await {
@@ -1131,7 +1131,7 @@ pub fn register_commands(ws: Workspace) {
                 if command::from_automation() {
                     return Err("pass text to create a PDF from the clipboard from automation".to_string());
                 }
-                spawn_local(async move {
+                spawn_ui(async move {
                     view::read_clipboard_then(move |item| {
                         if let Err(error) = create_from_clipboard_item(ws, item) {
                             toast::error(error);

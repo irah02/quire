@@ -116,7 +116,7 @@ pub fn init(ws: Workspace) {
             }
         });
     });
-    let task = spawn_local(async move {
+    let task = spawn_ui(async move {
         loop {
             ripplet::sleep(EVERY).await;
             note_all(ws);

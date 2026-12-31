@@ -1070,7 +1070,7 @@ fn prepare_beneath(doc: Doc, editing: Editing, scale: f32) {
     }
     // The picture at the old zoom stands in until the new one is there.
     let image = had.and_then(|b| b.image);
-    spawn_local(async move {
+    spawn_ui(async move {
         let wanted = |b: &Beneath| b.serial == serial && b.scale == scale.to_bits();
         if ui.editing.get_untracked() != Some(editing)
             || ui.serial.get_untracked() != serial
@@ -1972,7 +1972,7 @@ fn replace_image_file(doc: Doc, page: usize, index: usize, path: &Path) -> Resul
 
 fn prompt_replace_image(doc: Doc, page: usize, index: usize) {
     let look = doc.look.get_untracked();
-    spawn_local(async move {
+    spawn_ui(async move {
         if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Image")).await
             && let Some(path) = paths.first()
         {

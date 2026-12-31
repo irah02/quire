@@ -131,7 +131,7 @@ pub fn hush() {
     if SLIDING.replace(true) {
         return;
     }
-    spawn_local(async move {
+    spawn_ui(async move {
         loop {
             let left = LEFT.get();
             let target = if left > 0 && !s.hovered.get_untracked() { 0. } else { 1. };

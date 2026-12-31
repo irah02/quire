@@ -440,7 +440,7 @@ pub fn toggle_hand_tool() -> Tool {
 pub fn write_to_clipboard(text: String) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((_, app)) = win else { return };
-    spawn_local(async move {
+    spawn_ui(async move {
         app.update(|cx| {
             cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_string(text));
         });
@@ -452,7 +452,7 @@ pub fn write_to_clipboard(text: String) {
 pub fn write_image_to_clipboard(png: Vec<u8>) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((_, app)) = win else { return };
-    spawn_local(async move {
+    spawn_ui(async move {
         app.update(|cx| {
             let image = ripplet::gpui::Image::from_bytes(ripplet::gpui::ImageFormat::Png, png);
             cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_image(&image));
@@ -469,7 +469,7 @@ pub fn read_clipboard_then(f: impl FnOnce(Option<ripplet::gpui::ClipboardItem>) 
         f(None);
         return;
     };
-    spawn_local(async move {
+    spawn_ui(async move {
         let item = app.update(|cx| cx.read_from_clipboard());
         f(item);
     })
@@ -569,7 +569,7 @@ pub fn set_full_screen(on: bool) {
 fn apply_full_screen(on: bool) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((handle, mut app)) = win else { return };
-    spawn_local(async move {
+    spawn_ui(async move {
         let _ = handle.update(&mut app, |_, window, _| {
             if window.is_fullscreen() != on {
                 window.toggle_fullscreen();

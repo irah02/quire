@@ -59,13 +59,13 @@ impl Documents for Workspace {
         };
         if doc.path.get().is_some() {
             if doc.changed_on_disk() {
-                return spawn_local(crate::overwrite::ask_and_save(doc));
+                return spawn_ui(crate::overwrite::ask_and_save(doc));
             }
             return Task::ready(write(None));
         }
         let home = crate::files::home_dir();
         let name = doc.name.get();
-        spawn_local(async move {
+        spawn_ui(async move {
             match dialogs::save(home.unwrap_or_else(|| ".".into()), Some(&name)).await {
                 Some(path) => write(Some(&path)),
                 None => Saved::Cancelled,

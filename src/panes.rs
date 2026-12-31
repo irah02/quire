@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use ripplet::prelude::*;
-use ripplet::{SharedSpace, share_space};
+use ripplet::{PaneSpace, fit_panes};
 
 use crate::board;
 use crate::doc::Workspace;
@@ -20,7 +20,7 @@ pub const SIDE: (f32, f32) = (160., 480.);
 pub const BOARD: (f32, f32) = (300., 1200.);
 
 thread_local! {
-    static SPACE: RefCell<Option<SharedSpace>> = const { RefCell::new(None) };
+    static SPACE: RefCell<Option<PaneSpace>> = const { RefCell::new(None) };
 }
 
 /// Keeps the widths in step. Call once in the app's setup, after the board's.
@@ -31,13 +31,13 @@ pub fn init(ws: Workspace, side: Sidebar) {
         width => width - FIXED - PAGE,
     };
     let mut panes = vec![
-        SharedPane::new(side.width, SIDE.0, SIDE.1)
+        FitPane::new(side.width, SIDE.0, SIDE.1)
             .open_when(move || ws.doc().is_some() && side.panel.get().is_some()),
     ];
     if let Some(width) = board::width() {
-        panes.push(SharedPane::new(width, BOARD.0, BOARD.1).open_when(board::is_beside));
+        panes.push(FitPane::new(width, BOARD.0, BOARD.1).open_when(board::is_beside));
     }
-    SPACE.set(Some(share_space(room, panes)));
+    SPACE.set(Some(fit_panes(room, panes)));
 }
 
 fn most(pane: usize) -> Option<f32> {

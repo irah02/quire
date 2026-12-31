@@ -56,7 +56,7 @@ pub fn init(recent: Vec<String>) {
     let covers = signal(HashMap::new());
     COVERS.set(Some(covers));
     let Some(dir) = folder() else { return };
-    spawn_local(async move {
+    spawn_ui(async move {
         let found = spawn_background(async move {
             recent.iter().for_each(|path| rename_old(&dir, path));
             sweep(&dir, &recent);
@@ -158,7 +158,7 @@ pub fn remember(doc: Doc, path: &Path) {
     // At once: it may show what was just redacted, and Quire may be closed
     // before there is a new one.
     forget();
-    spawn_local(async move {
+    spawn_ui(async move {
         sleep(Duration::from_millis(if cfg!(test) { 0 } else { 1200 })).await;
         // A copy saved elsewhere isn't on the home screen.
         if !crate::home::is_recent(&path) {

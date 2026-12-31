@@ -1039,7 +1039,7 @@ fn compare_view(ui: Ui) -> Component {
                 next
             };
             let serial_worker = serial.clone();
-            spawn_local(async move {
+            spawn_ui(async move {
                 let rendered = spawn_background(async move {
                     render_preview_images(&result, page, side, selected, show_text, show_visual)
                 })
@@ -1397,7 +1397,7 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                     ),
                 )
                 .child(button("compare-pick-old", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    spawn_ui(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::files().prompt("Choose Older PDF")).await
                             && let Some(path) = paths.first()
@@ -1424,7 +1424,7 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                     ),
                 )
                 .child(button("compare-pick-new", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    spawn_ui(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::files().prompt("Choose Newer PDF")).await
                             && let Some(path) = paths.first()

@@ -271,7 +271,7 @@ pub fn pin_folder_command(ws: Workspace, args: &Args) -> CommandResult {
     if command::from_automation() {
         return Err("Pass path to pin a folder from automation".to_string());
     }
-    spawn_local(async move {
+    spawn_ui(async move {
         if let Some(paths) = dialogs::open(OpenDialog::directories().prompt("Pin Folder")).await
             && let Some(path) = paths.first()
             && let Err(error) = pin_folder(path.clone())
@@ -405,7 +405,7 @@ pub fn screen(ws: Workspace) -> Component {
         effect(move || {
             let files: Vec<String> = state().recent.get().into_iter().map(|e| e.path).collect();
             let folders = state().pinned.get();
-            spawn_local(async move {
+            spawn_ui(async move {
                 let missing = spawn_background(async move {
                     let files = files.into_iter().filter(|p| !Path::new(p).is_file());
                     files.chain(folders.into_iter().filter(|p| !Path::new(p).is_dir())).collect()

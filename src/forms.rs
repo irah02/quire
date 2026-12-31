@@ -1022,7 +1022,7 @@ fn choose_picture(doc: Doc, name: String) {
         toast::error(reason);
         return;
     }
-    spawn_local(async move {
+    spawn_ui(async move {
         let options = ripplet::dialogs::OpenDialog::files().prompt("Choose Picture");
         let Some(path) = crate::doc::ask_open(doc, options).await.and_then(|p| p.into_iter().next()) else {
             return;

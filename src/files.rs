@@ -803,7 +803,7 @@ fn split_dialog_body(ws: Workspace, dialog: SplitDialog) -> impl IntoElement {
                             ),
                         )
                         .child(button("split-browse", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                            spawn_local(async move {
+                            spawn_ui(async move {
                                 if let Some(paths) =
                                     dialogs::open(OpenDialog::directories().prompt("Choose Folder")).await
                                     && let Some(path) = paths.first()

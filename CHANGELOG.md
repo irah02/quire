@@ -60,6 +60,10 @@ seconds after launch, down from 0.38.
   on, pages that look different are listed, and an open document is compared as it is on the screen.
 - Advanced Search says which files it couldn't read and where it stopped, and works without an open document.
 - Comparing files and cleaning up a scan fit into small windows. Their close button could be outside.
+- An error about a file whose name has Japanese or Arabic letters, for example, is shown. It was replaced by one about a
+  missing font.
+- Correcting a removed word while verifying recognized text counts it as verified again, and an exported PDF is no longer
+  reported as failed when the document changed meanwhile.
 - Long messages wrap instead of running out of the window.
 - Files opened for comparing, checking or converting never run their scripts.
 - Polygons, clouds and connected lines are made by clicking their corners, so their sides are straight. A double click

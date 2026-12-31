@@ -2097,7 +2097,7 @@ fn verify_edit_word(ui: Ui) {
             Arc::make_mut(set).remove(&key);
         });
         let delta = if is_verified {
-            (1, 0, 0)
+            (1, 0, 1)
         } else if suspect {
             (1, 1, 0)
         } else {
@@ -2292,8 +2292,6 @@ fn start_editable_pages(ws: Workspace, doc: Doc, pages: Vec<OcrPage>, out: PathB
     let Some((bytes, password)) = doc::working_source(doc.id) else {
         return Err("The document is no longer open".to_string());
     };
-    let guard =
-        with_session(|s| s.ocr_guard(doc.id)).ok_or_else(|| "The document is no longer open".to_string())?;
     let name = doc.name.get_untracked();
     let slot: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
     let slot_work = slot.clone();
@@ -2331,9 +2329,6 @@ fn start_editable_pages(ws: Workspace, doc: Doc, pages: Vec<OcrPage>, out: PathB
         move |result| {
             let _ = jobs::finish(ws, result)?;
             let _ = slot_finish.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(why) = with_session(|s| s.stale_reason(&guard)) {
-                return Err(why);
-            }
             if !command::from_automation() {
                 toast::success(format!("Wrote {out_display}"));
             }

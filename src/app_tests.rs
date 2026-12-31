@@ -3733,3 +3733,17 @@ fn a_comparison_fits_its_window(cx: &mut TestAppContext) {
         settle(q.cx);
     }
 }
+
+/// Only what the engine says it can't draw asks for a font: a file's name may hold such letters too.
+#[gpui::test]
+fn an_error_about_a_file_is_not_about_a_font(cx: &mut TestAppContext) {
+    let q = start(cx, "font-errors");
+    q.cx.update(|_, _| {
+        let about_a_file = "Couldn't read /tmp/日本語.txt: No such file or directory".to_string();
+        assert_eq!(crate::font_files::lacking(about_a_file.clone()), about_a_file);
+        assert!(!crate::font_files::is_open());
+        let drawn =
+            "neither Helvetica nor the bundled Inter face can draw \"語\" (U+8A9E) in the text".to_string();
+        assert!(crate::font_files::lacking(drawn).starts_with("Quire has no font for Chinese"));
+    });
+}

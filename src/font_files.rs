@@ -413,7 +413,7 @@ pub fn after(doc: Doc, rewrites: bool, result: Result<(), String>) -> Result<(),
         return Ok(());
     };
     // What the engine says has the character in it.
-    let written = error.chars().find_map(|c| FONTS.iter().find(|f| f.has(c)));
+    let written = not_drawn(&error).chars().find_map(|c| FONTS.iter().find(|f| f.has(c)));
     if let Some(font) = written.filter(|f| rewrites && !f.in_paragraphs) {
         return Err(format!(
             "Quire can't put {} text into a paragraph that is already there. Use Add Text for it",
@@ -423,10 +423,28 @@ pub fn after(doc: Doc, rewrites: bool, result: Result<(), String>) -> Result<(),
     Err(lacking(error))
 }
 
+/// The characters `error` says no font can draw. The engine gives their codes. Any other error may
+/// have such characters in a file's name.
+fn not_drawn(error: &str) -> String {
+    let codes: String = error
+        .split("U+")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits = rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len());
+            char::from_u32(u32::from_str_radix(&rest[..digits], 16).ok()?)
+        })
+        .collect();
+    if codes.is_empty() && ["draw", "glyph"].iter().any(|w| error.contains(w)) {
+        error.to_string()
+    } else {
+        codes
+    }
+}
+
 /// What to say when `error` names a character whose font can be fetched,
 /// after offering that; `error` itself otherwise.
 pub fn lacking(error: String) -> String {
-    let Some(font) = needed(&error) else { return error };
+    let Some(font) = needed(&not_drawn(&error)) else { return error };
     if command::from_automation() {
         return format!(
             "Quire has no font for {} yet: run fonts.download with \"script\": \"{}\" first",
@@ -545,7 +563,8 @@ fn list() -> impl IntoElement {
 /// Fetches `font`, then has it drawn where it was missing.
 fn download(font: &'static Font) -> CommandResult {
     let folder = folder()?;
-    let files: Vec<_> = [&FONTS[0], font].into_iter().filter(|f| !f.there(&folder)).collect();
+    let mut files: Vec<_> = [&FONTS[0], font].into_iter().filter(|f| !f.there(&folder)).collect();
+    files.dedup_by_key(|f| f.family);
     #[cfg(test)]
     {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test_fonts");

@@ -2162,8 +2162,10 @@ fn props_dialog_diff(origin: &PropsOrigin) -> Result<Option<FieldProps>, String>
             flag(ff::PASSWORD, ui.props_password.get_untracked());
             let comb = ui.props_comb.get_untracked();
             flag(ff::COMB, comb);
-            if comb && max_len.is_none() && field.flags & ff::COMB == 0 {
-                props.max_len = Some(Some(10));
+            if comb && max_len.is_none() {
+                return Err(
+                    "A comb needs a limit of characters: it says how many boxes there are".to_string()
+                );
             }
             let default = ui.props_default.get_untracked();
             let orig_default = field.default.first().cloned().unwrap_or_default();

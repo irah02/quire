@@ -381,6 +381,16 @@ pub fn has_open_edit(doc: Doc) -> bool {
     })
 }
 
+/// What applying the open editor would do to `doc`, for a backup.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    let ui = try_ui()?;
+    let editing = ui.editing.get_untracked().filter(|_| untrack(|| has_open_edit(doc)))?;
+    let style = ORIGIN.with(|o| o.borrow().as_ref().map(|o| style_from_signals(ui, o)))?;
+    let text = ui.draft.get_untracked();
+    let style = kept_on_page(doc, editing.page, editing.block, &text, style);
+    Some(Edit::EditTextBlock { page: editing.page, block: editing.block, text, style })
+}
+
 /// Applies the open editor when it belongs to `doc`, returning whether an
 /// edit was made (a no-change editor is closed without an edit). Called before
 /// saving so a draft is not left out of the file.

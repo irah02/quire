@@ -86,6 +86,39 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| !home.as_os_str().is_empty())
 }
 
+/// `path` in full, without links, as people write it: Windows puts `\\?\`
+/// before such paths.
+pub fn real_path(path: &Path) -> PathBuf {
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if cfg!(windows) { real.to_str().map(|p| PathBuf::from(plain_path(p))).unwrap_or(real) } else { real }
+}
+
+/// A Windows path without the `\\?\` before it.
+pub fn plain_path(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
+}
+
+/// The folder someone typed: `~` is the home folder, and it must be a whole
+/// path, as nobody can tell where any other would end up.
+pub fn typed_folder(text: &str) -> Result<PathBuf, String> {
+    let text = text.trim();
+    let path = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = home_dir().ok_or("Quire can't tell where your home folder is")?;
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(text),
+    };
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err("Type the whole path of the folder, or choose it".to_string())
+    }
+}
+
 /// Makes `dir` if it is missing, and readable only by this user: Quire keeps
 /// signatures, recovered documents and pictures of pages there.
 pub fn create_private_dir(dir: &Path) -> Result<(), String> {
@@ -258,7 +291,7 @@ pub fn open_address(address: &str) -> Result<(), String> {
     } else {
         ("xdg-open", &[])
     };
-    std::process::Command::new(program)
+    ripplet::program(program)
         .args(args)
         .arg(address)
         .stdin(std::process::Stdio::null())
@@ -283,30 +316,13 @@ pub fn reveal(path: &Path) -> Result<Value, String> {
         return Err(format!("The folder {} does not exist", folder.display()));
     }
     crate::outside_the_app()?;
-    #[cfg(target_os = "linux")]
-    let mut command = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(&folder);
-        c
+    let program = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "explorer",
+        _ => "xdg-open",
     };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut c = std::process::Command::new("open");
-        c.arg(&folder);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut c = std::process::Command::new("explorer");
-        c.arg(&folder);
-        c
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let mut command = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(&folder);
-        c
-    };
+    let mut command = ripplet::program(program);
+    command.arg(&folder);
     command.spawn().map_err(|e| format!("Couldn't open {}: {e}", folder.display()))?;
     Ok(json!({ "folder": folder.display().to_string() }))
 }
@@ -476,6 +492,40 @@ pub fn free_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Err(format!("No free file name for {name} in {}", dir.display()))
 }
 
+/// Writes the parts of a split into `dir`. Asks `go_on` before each and at the
+/// end, with how many are done; after a no, the ones written are removed again.
+fn write_parts(
+    dir: &Path,
+    stem: &str,
+    parts: Vec<(usize, usize, std::sync::Arc<Vec<u8>>)>,
+    go_on: impl Fn(usize) -> bool,
+) -> Result<Vec<Value>, String> {
+    let mut written: Vec<PathBuf> = Vec::with_capacity(parts.len());
+    let mut files = Vec::with_capacity(parts.len());
+    let stop = |written: &[PathBuf]| {
+        for file in written {
+            let _ = std::fs::remove_file(file);
+        }
+        Err(CANCELLED.to_string())
+    };
+    for (i, (first, last, bytes)) in parts.into_iter().enumerate() {
+        if !go_on(i) {
+            return stop(&written);
+        }
+        let path = free_path(dir, &format!("{stem}-part-{:02}.pdf", i + 1))?;
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        write_atomically(&path, &bytes)?;
+        files.push(json!({
+            "file": file,
+            "path": path.display().to_string(),
+            "first_page": first,
+            "last_page": last,
+        }));
+        written.push(path);
+    }
+    if go_on(written.len()) { Ok(files) } else { stop(&written) }
+}
+
 /// Splits `doc` by `by` and writes the parts into `dir`.
 pub fn split_to_dir(ws: Workspace, doc: Doc, by: SplitBy, dir: &Path) -> Result<Value, String> {
     let stem = file_stem(&doc.name.get_untracked());
@@ -493,26 +543,13 @@ pub fn split_to_dir(ws: Workspace, doc: Doc, by: SplitBy, dir: &Path) -> Result<
             if parts.is_empty() {
                 return Err("The document has no pages to split".to_string());
             }
-            // Last chance to cancel: from here on, files are written.
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
             ctx.progress(0.8);
             std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
             let total = parts.len();
-            let mut files = Vec::with_capacity(total);
-            for (i, (first, last, bytes)) in parts.into_iter().enumerate() {
-                let path = free_path(&dir, &format!("{stem}-part-{:02}.pdf", i + 1))?;
-                let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                write_atomically(&path, &bytes)?;
-                files.push(json!({
-                    "file": file,
-                    "path": path.display().to_string(),
-                    "first_page": first,
-                    "last_page": last,
-                }));
-                ctx.progress(0.8 + 0.2 * (i + 1) as f32 / total as f32);
-            }
+            let files = write_parts(&dir, &stem, parts, |done| {
+                ctx.progress(0.8 + 0.2 * done as f32 / total as f32);
+                if done == total { ctx.commit().is_ok() } else { !ctx.cancelled() }
+            })?;
             let noun = if total == 1 { "file" } else { "files" };
             Ok(Outcome::toast(
                 format!("Wrote {total} {noun} to {}", dir.display()),
@@ -557,7 +594,7 @@ fn confirm_split(ws: Workspace, dialog: SplitDialog) {
             }
         },
     };
-    match split_to_dir(ws, doc, by, Path::new(&dir)) {
+    match typed_folder(&dir).and_then(|dir| split_to_dir(ws, doc, by, &dir)) {
         Ok(_) => dialog.open.set(false),
         Err(e) => {
             toast::error(e);
@@ -860,6 +897,38 @@ mod tests {
         std::fs::remove_file(&bad).unwrap();
         assert!(reopen_closed(ws).is_err());
         assert!(!can_reopen_closed() || CLOSED.with(|c| c.borrow().last() != Some(&bad)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn typed_folders_are_whole_paths() {
+        let home = home_dir().unwrap();
+        assert_eq!(typed_folder(" ~/parts ").unwrap(), home.join("parts"));
+        assert_eq!(typed_folder("~").unwrap(), home);
+        assert_eq!(typed_folder(home.to_str().unwrap()).unwrap(), home);
+        assert!(typed_folder("parts").is_err());
+        assert!(typed_folder("~parts").is_err());
+    }
+
+    #[test]
+    fn windows_paths_are_written_as_people_do() {
+        assert_eq!(plain_path(r"\\?\C:\Users\a"), r"C:\Users\a");
+        assert_eq!(plain_path(r"\\?\UNC\server\share"), r"\\server\share");
+        assert_eq!(plain_path("/home/a"), "/home/a");
+    }
+
+    #[test]
+    fn a_cancelled_split_leaves_no_files() {
+        let dir = private_temp_dir("test-split").unwrap();
+        let parts = || (0..4).map(|i| (i, i, std::sync::Arc::new(b"%PDF".to_vec()))).collect::<Vec<_>>();
+        assert_eq!(write_parts(&dir, "a", parts(), |done| done < 2).unwrap_err(), CANCELLED);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(write_parts(&dir, "a", parts(), |_| true).unwrap().len(), 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

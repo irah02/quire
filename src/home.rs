@@ -125,12 +125,12 @@ pub fn has_recent() -> bool {
 /// Records that `path` was opened, moving it to the top of the list.
 pub fn record_opened(path: &Path, pages: usize, size: u64) {
     let Some(state) = try_state() else { return };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = crate::files::real_path(path);
     let display = path.display().to_string();
     let name = path.file_name().map_or_else(|| display.clone(), |n| n.to_string_lossy().into_owned());
     let entry = RecentEntry { name, path: display, opened: now_secs(), pages, size };
     state.recent.update(|list| {
-        list.retain(|e| e.path != entry.path);
+        list.retain(|e| crate::files::plain_path(&e.path) != entry.path);
         list.insert(0, entry);
         list.truncate(MAX_RECENT);
     });
@@ -224,7 +224,7 @@ fn pinned_untracked() -> Vec<String> {
 
 /// Adds a folder to the home screen's pinned folders.
 pub fn pin_folder(path: PathBuf) -> CommandResult {
-    let canonical = path.canonicalize().unwrap_or(path);
+    let canonical = crate::files::real_path(&path);
     if !canonical.is_dir() {
         return Err(format!("{} is not a folder", canonical.display()));
     }
@@ -748,7 +748,7 @@ fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
         tip = format!("{tip} · {}", file_size(entry.size as usize));
     }
     let (selector, remove_selector) = (format!("recent-{index}"), format!("recent-remove-{index}"));
-    let (name, click_name) = (entry.name.clone(), entry.name.clone());
+    let name = entry.name.clone();
     let group = SharedString::from(format!("recent-card-{index}"));
     let page = match covers::of(&entry.path) {
         Some(cover) => {
@@ -786,11 +786,8 @@ fn recent_card(entry: RecentEntry, index: usize) -> impl IntoElement {
         .when(missing, |d| d.opacity(0.55))
         .tooltip(tooltip(tip))
         .on_click(move |_, _, _| {
-            if missing {
-                toast::error(format!("Couldn't open {click_name}: the file is missing"));
-            } else {
-                command::trigger("file.recent", Args::new().with("index", index as i64));
-            }
+            // It says so itself if the file is still missing.
+            command::trigger("file.recent", Args::new().with("index", index as i64));
         })
         .child(
             div()
@@ -1105,7 +1102,7 @@ fn catalogue(ws: Workspace, _row_width: Option<f32>, max_height: Option<f32>) ->
         body = body.child(empty_state(
             Icon::Search,
             "No tools match your search",
-            "Every command is in the command palette: Ctrl+Shift+P.",
+            format!("Every command is in the command palette: {}.", command::format_keys("mod-shift-p")),
         ));
     }
     body = body.child(

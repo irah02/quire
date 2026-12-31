@@ -685,19 +685,8 @@ pub fn has_open_text(doc: Doc) -> bool {
     })
 }
 
-/// Commits the open text box into a typewriter annotation. An empty box is
-/// simply closed. On an engine refusal the draft stays open for retry.
-pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
-    let Some(ui) = try_ui() else { return Ok(None) };
-    if !ui.text_open.get_untracked() || !text_box_is_in(doc) {
-        return Ok(None);
-    }
-    ensure_editable(doc)?;
-    let draft = ui.text_draft.get_untracked();
-    if draft.trim().is_empty() {
-        close_text_edit(&ui);
-        return Ok(None);
-    }
+/// The edit that puts `draft` where the open text box is.
+fn box_edit(ui: Ui, doc: Doc, draft: &str) -> Result<Edit, String> {
     let page = ui.text_page.get_untracked();
     let info = doc
         .pages
@@ -714,7 +703,30 @@ pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
         border_color: None,
         border_shape: BorderShape::Rectangle,
     };
-    let edit = typewriter_edit(page, &info, at, &draft, look, &annot::author())?;
+    typewriter_edit(page, &info, at, draft, look, &annot::author())
+}
+
+/// What applying the open text box would do to `doc`, for a backup.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    let ui = try_ui().filter(|_| untrack(|| has_open_text(doc)))?;
+    box_edit(ui, doc, &ui.text_draft.get_untracked()).ok()
+}
+
+/// Commits the open text box into a typewriter annotation. An empty box is
+/// simply closed. On an engine refusal the draft stays open for retry.
+pub fn commit_text(doc: Doc) -> Result<Option<Value>, String> {
+    let Some(ui) = try_ui() else { return Ok(None) };
+    if !ui.text_open.get_untracked() || !text_box_is_in(doc) {
+        return Ok(None);
+    }
+    ensure_editable(doc)?;
+    let draft = ui.text_draft.get_untracked();
+    if draft.trim().is_empty() {
+        close_text_edit(&ui);
+        return Ok(None);
+    }
+    let page = ui.text_page.get_untracked();
+    let edit = box_edit(ui, doc, &draft)?;
     let before: HashSet<(usize, usize)> = doc.annotations.get_untracked().iter().map(|a| a.key()).collect();
     doc.apply(edit)?;
     if let Some(a) = doc

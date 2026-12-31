@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use pdfcraft_engine::print as engine_print;
-use pdfcraft_engine::print::{Content, Layout, Orientation, Settings, SizeMode, Subset, spool};
+use pdfcraft_engine::print::{Content, Layout, Orientation, Settings, SizeMode, spool};
 use pdfcraft_engine::spooler::spooler_copy;
 use ripplet::command::ParamKind;
 use ripplet::prelude::*;
@@ -295,10 +295,7 @@ fn print_document(ws: Workspace, doc: Doc, request: Request) -> Result<Value, St
     if count == 0 {
         return Err("The document has no pages".to_string());
     }
-    let labels: Vec<String> = pages_info.iter().map(|p| p.label.clone()).collect();
-    let range = Some(range.trim()).filter(|r| !r.is_empty());
-    let pages =
-        engine_print::select_pages(count, range, &labels, Subset::All, false).map_err(|e| e.to_string())?;
+    let pages = doc::parse_page_list(&pages_info, &range)?;
     let sizes: Vec<(f64, f64)> =
         pages_info.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
     let mut job = spool::Job {
@@ -352,7 +349,7 @@ fn print_document(ws: Workspace, doc: Doc, request: Request) -> Result<Value, St
             let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
             let bytes = spooler_copy(bytes, &mut job, flatten);
             // Last chance to cancel: after this it is with the printer.
-            go_on()?;
+            ctx.commit()?;
             if let Some(path) = path {
                 doc::write_atomically(&path, &bytes)?;
                 return Ok(Outcome::toast(

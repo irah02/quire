@@ -1028,7 +1028,11 @@ fn open_hf(doc: Doc, update: bool) {
             .or_else(|| (!marks_list.is_empty()).then_some(0));
         let chosen = index.and_then(|i| marks_list.get(i).map(|m| (i, m)));
         match chosen {
-            Some((index, mark)) => (mark.settings.clone(), Some(index), pages_text(&mark.pages)),
+            Some((index, mark)) => (
+                mark.settings.clone(),
+                Some(index),
+                doc::page_range_text(&doc.pages.get_untracked(), &mark.pages),
+            ),
             None => (HeaderFooter::default(), None, String::new()),
         }
     } else {
@@ -1174,30 +1178,6 @@ fn format_num(v: f64) -> String {
     } else {
         format!("{:.*}", 2, v).trim_end_matches('0').trim_end_matches('.').to_string()
     }
-}
-
-fn pages_text(pages: &[usize]) -> String {
-    if pages.is_empty() {
-        return String::new();
-    }
-    let mut parts = Vec::new();
-    let mut start = pages[0];
-    let mut prev = pages[0];
-    for &p in pages.iter().skip(1) {
-        if p == prev + 1 {
-            prev = p;
-        } else {
-            parts.push(if start == prev {
-                format!("{}", start + 1)
-            } else {
-                format!("{}-{}", start + 1, prev + 1)
-            });
-            start = p;
-            prev = p;
-        }
-    }
-    parts.push(if start == prev { format!("{}", start + 1) } else { format!("{}-{}", start + 1, prev + 1) });
-    parts.join(", ")
 }
 
 fn parse_field_f64(text: &str, what: &str) -> Result<f64, String> {

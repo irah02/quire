@@ -254,6 +254,7 @@ fn start_optimize(
             }
             let (summary, mut value) = optimize_value(before_bytes, bytes.len(), &settings, &report);
             if let Some(path) = &path {
+                ctx.commit()?;
                 doc::write_atomically(path, &bytes)?;
                 ctx.progress(1.0);
                 if let Some(map) = value.as_object_mut() {

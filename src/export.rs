@@ -480,17 +480,7 @@ fn parse_range(doc: &Doc, range: &str) -> Result<Vec<usize>, String> {
     if count == 0 {
         return Err("The document has no pages".to_string());
     }
-    let labels: Vec<String> = info.iter().map(|page| page.label.clone()).collect();
-    let trimmed = range.trim();
-    let range = (!trimmed.is_empty()).then_some(trimmed);
-    let pages = pdfcraft_engine::print::select_pages(
-        count,
-        range,
-        &labels,
-        pdfcraft_engine::print::Subset::All,
-        false,
-    )
-    .map_err(|e| e.to_string())?;
+    let pages = crate::doc::parse_page_list(&info, range)?;
     if pages.is_empty() {
         return Err("Choose at least one page".to_string());
     }

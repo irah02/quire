@@ -631,6 +631,7 @@ fn run_recognition(ctx: &jobs::JobCtx, input: RecognitionInput) -> Result<OcrWor
         ctx.progress(0.97);
         let mut written = None;
         if let Some(out) = input.out {
+            ctx.commit()?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -2314,6 +2315,7 @@ fn start_editable_pages(ws: Workspace, doc: Doc, pages: Vec<OcrPage>, out: PathB
             if ctx.cancelled() {
                 return Err(CANCELLED.to_string());
             }
+            ctx.commit()?;
             ctx.progress(0.8);
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()

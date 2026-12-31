@@ -76,6 +76,24 @@ such as a scan, they say how to make it readable. Tabs, messages and the command
 - Turning a page while a paragraph is being edited no longer throws away what was typed.
 - After redacting, Quire says when some text couldn't be read and so wasn't searched for elsewhere.
 - Quire goes on working while it opens a large file.
+- What you are still typing is part of the minute's backup too, and backing up a large file no longer holds up the
+  window.
+- Cancelling Split removes the parts it had written. `~` in its folder means your home folder.
+- A file you make, and a copy made with Save As, are among the recent files. One that was missing can be opened as soon
+  as its drive is back, and on Windows the list no longer writes `\\?\` before folders.
+- Cancel stops a job only while nothing has been written or sent yet. It could say "Cancelled" about a document that
+  was printed, or a file that was signed.
+- A dropdown that allows it takes text of your own. Pressing a signature field signs it.
+- "1-3" means the same pages in Print, Export and every dialog: the ones numbered so in the page box. `(3)` is always
+  the third page.
+- Set Page Boxes shows the numbers of the box you choose. It showed those of the crop box for all of them.
+- Find text and redact also finds what a page's crop hides.
+- Create PDF from a text file or the clipboard writes every language that Add Text does.
+- An action whose script fails says so for that file, and writes none.
+- The JavaScript console zooms, goes to a field and opens an address when a script asks, and names what it doesn't do.
+- Opening an attachment says when no program opens that kind of file.
+- A comb field asks how many characters it takes. It was set to 10 without a word.
+- F10 opens the menu bar, and Left and Right go from menu to menu.
 - Closing Quire with the window manager, such as with a keyboard shortcut, crashed it at the very end, and
   a note being written on the research board was lost.
 

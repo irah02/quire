@@ -163,20 +163,34 @@ fn request_label(request: &Request) -> String {
     }
 }
 
-/// Acts on the requests a script made and returns their names.
-fn handle_requests(doc: Doc, outcome: &Outcome) -> Vec<String> {
+/// Acts on the requests a script made and returns their names, and those
+/// Quire doesn't act on.
+fn handle_requests(doc: Doc, outcome: &Outcome) -> (Vec<String>, Vec<String>) {
     let mut notes = Vec::new();
+    let mut ignored = Vec::new();
+    let person = !command::from_automation();
     for request in &outcome.requests {
         notes.push(request_label(request));
         match request {
             Request::GoToPage(page) if *page < doc.page_count() => viewer::show_page(doc, *page),
-            Request::Print if !command::from_automation() => {
-                command::trigger("file.print", Args::new());
+            Request::Print if person => command::trigger("file.print", Args::new()),
+            Request::SaveAs if person => command::trigger("file.save-as", Args::new()),
+            Request::Zoom(percent) if percent.is_finite() && *percent > 0. => {
+                viewer::zoom_to(doc, (*percent / 100.) as f32, None);
             }
-            _ => {}
+            Request::Highlight(on) => crate::view::state().highlight_fields.set(*on),
+            Request::Focus(name) | Request::FocusField { name, .. } => crate::forms::focus_named(doc, name),
+            // Asks first, as a link does.
+            Request::LaunchUrl(address) if person => {
+                if let Err(e) = crate::links::follow_address(doc, address) {
+                    ignored.push(e);
+                }
+            }
+            Request::Beep => {}
+            _ => ignored.push(format!("Quire doesn't do this: {}", request_label(request))),
         }
     }
-    notes
+    (notes, ignored)
 }
 
 /// Runs `script` in the document's retained sandboxed runtime and returns its
@@ -203,7 +217,8 @@ fn execute(doc: Doc, script: &str, target: Option<&str>) -> Result<Value, String
             alert.title.as_ref().filter(|s| !s.is_empty()).map(|t| format!("{t}: ")).unwrap_or_default();
         lines.push(format!("{title}{}", alert.text));
     }
-    let requests = handle_requests(doc, &outcome);
+    let (requests, ignored) = handle_requests(doc, &outcome);
+    lines.extend(ignored);
     if let Some(ui) = try_ui() {
         append_log(ui, Some(doc.id), lines);
     }

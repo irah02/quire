@@ -407,18 +407,7 @@ impl Doc {
     pub fn sync(&self) {
         with_session(|s| s.refresh_fonts(self.id));
         let Some(state) = with_document(self.id, |d| {
-            let pages: Vec<PageInfo> = d
-                .info
-                .pages
-                .iter()
-                .map(|p| PageInfo {
-                    width: p.width,
-                    height: p.height,
-                    label: p.label.clone(),
-                    crop: p.crop,
-                    rotation: p.rotation,
-                })
-                .collect();
+            let pages = page_infos(d);
             let description = DescriptionInfo::read(d);
             let fonts = FontEntry::read(d);
             let advanced = AdvancedInfo::read(d);
@@ -638,6 +627,10 @@ impl Doc {
         }
         self.sync();
         crate::recovery::forget(self.id);
+        if !same_file {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            crate::home::record_opened(&path, self.page_count(), size);
+        }
         crate::covers::remember(*self, &path);
         Ok(path)
     }
@@ -801,6 +794,18 @@ pub fn page_label(pages: &[PageInfo], index: usize) -> String {
         .unwrap_or_default()
 }
 
+/// The pages of `d` as the window knows them.
+pub fn page_infos(d: &pdfcraft_engine::Document) -> Vec<PageInfo> {
+    let pages = d.info.pages.iter().map(|p| PageInfo {
+        width: p.width,
+        height: p.height,
+        label: p.label.clone(),
+        crop: p.crop,
+        rotation: p.rotation,
+    });
+    pages.collect()
+}
+
 /// Resolves a page specification, a number from 1 or a page label (with a
 /// physical page number as fallback), to a 0-based page index.
 pub fn resolve_page(pages: &[PageInfo], current: usize, spec: &serde_json::Value) -> Result<usize, String> {
@@ -934,7 +939,7 @@ pub async fn ask_save(doc: Doc, folder: impl AsRef<Path>, name: &str) -> Option<
     still_open(doc).then_some(path)
 }
 
-fn still_open(doc: Doc) -> bool {
+pub fn still_open(doc: Doc) -> bool {
     let open = with_document(doc.id, |_| ()).is_some();
     if !open {
         ripplet::toast::error("The document was closed in the meantime");
@@ -970,9 +975,20 @@ pub fn ensure_unchanged(id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), String> {
     }
 }
 
-/// Parses a page range string: `all`, `even`, `odd`, comma-separated numbers,
-/// labels and inclusive ranges (`1-3, 5`), returning sorted, unique 0-based pages.
+/// Parses a page range string: `all`, `even`, `odd`, comma-separated page
+/// labels, numbers and inclusive ranges (`1-3, 5`), returning sorted, unique
+/// 0-based pages. As in the page box, a label comes before a number, and
+/// `(3)` is always the third page.
 pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
+    let mut out = parse_page_list(pages, text)?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// [`parse_page_range_text`], but in the order written, and as often: `3, 1`
+/// prints the third page first.
+pub fn parse_page_list(pages: &[PageInfo], text: &str) -> Result<Vec<usize>, String> {
     let n = pages.len();
     if n == 0 {
         return Err("The document has no pages".to_string());
@@ -987,48 +1003,44 @@ pub fn parse_page_range_text(pages: &[PageInfo], text: &str) -> Result<Vec<usize
     if trimmed.eq_ignore_ascii_case("odd") {
         return Ok((0..n).filter(|&i| (i + 1) % 2 == 1).collect());
     }
-    let resolve_end = |raw: &str| -> Result<usize, String> {
-        let raw = raw.trim();
-        if raw.eq_ignore_ascii_case("first") {
-            return Ok(1);
-        }
-        if raw.eq_ignore_ascii_case("last") {
-            return Ok(n);
-        }
-        if let Ok(number) = raw.parse::<usize>() {
-            if (1..=n).contains(&number) {
-                return Ok(number);
-            }
-            return Err(format!("The document has pages 1 to {n}"));
-        }
-        let value = serde_json::Value::String(raw.to_string());
-        Ok(resolve_page(pages, 0, &value)? + 1)
+    let labels: Vec<String> = (0..n).map(|i| page_label(pages, i)).collect();
+    let end = |raw: &str| match raw.trim() {
+        t if t.eq_ignore_ascii_case("first") => "(1)".to_string(),
+        t if t.eq_ignore_ascii_case("last") => format!("({n})"),
+        t => t.to_string(),
     };
-    let mut out = Vec::new();
-    for token in trimmed.split([',', ';']) {
-        let token = token.trim();
-        if token.is_empty() {
-            continue;
-        }
-        if let Some((from, to)) = token.split_once('-') {
-            if from.trim().is_empty() || to.trim().is_empty() {
-                return Err(format!("Invalid page range `{token}`"));
-            }
-            let (from, to) = (resolve_end(from)?, resolve_end(to)?);
-            let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-            for page in lo..=hi {
-                out.push(page - 1);
-            }
-        } else {
-            out.push(resolve_end(token)? - 1);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
+    let tokens = trimmed.split([',', ';']).map(|token| match token.split_once('-') {
+        Some((from, to)) if !labels.iter().any(|l| l == token.trim()) => format!("{}-{}", end(from), end(to)),
+        _ => end(token),
+    });
+    let range = tokens.collect::<Vec<_>>().join(",");
+    let subset = pdfcraft_engine::print::Subset::All;
+    let out = pdfcraft_engine::print::select_pages(n, Some(&range), &labels, subset, false)
+        .map_err(|e| e.to_string())?;
     if out.is_empty() {
         return Err("Select at least one page".to_string());
     }
     Ok(out)
+}
+
+/// `chosen` as text for a page range field, which [`parse_page_range_text`]
+/// reads as the same pages.
+pub fn page_range_text(pages: &[PageInfo], chosen: &[usize]) -> String {
+    let name = |i: usize| {
+        let label = page_label(pages, i);
+        let first = (0..pages.len()).find(|&p| page_label(pages, p) == label);
+        let plain = !label.contains(['-', ',', ';', '(', ')']) && label.trim() == label;
+        let word = ["all", "even", "odd", "first", "last"].iter().any(|w| label.eq_ignore_ascii_case(w));
+        if first == Some(i) && plain && !word { label } else { format!("({})", i + 1) }
+    };
+    let mut sorted = chosen.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a + 1 == *b).map(|run| match run {
+        [one] => name(*one),
+        _ => format!("{}-{}", name(run[0]), name(run[run.len() - 1])),
+    });
+    runs.collect::<Vec<_>>().join(", ")
 }
 
 /// Parses a page selection from automation JSON: a number, a page label string,
@@ -1077,6 +1089,13 @@ pub fn commit_open_edits(doc: Doc) -> Result<(), String> {
     crate::edit_text::commit_open(doc)?;
     crate::fillsign::commit_text(doc)?;
     crate::forms::commit_open(doc)
+}
+
+/// What [`commit_open_edits`] would do to `doc`, without doing it.
+pub fn draft_edit(doc: Doc) -> Option<Edit> {
+    crate::edit_text::draft_edit(doc)
+        .or_else(|| crate::fillsign::draft_edit(doc))
+        .or_else(|| crate::forms::draft_edit(doc))
 }
 
 /// Whether something typed into `doc` hasn't been applied yet (tracked).

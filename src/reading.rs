@@ -125,7 +125,7 @@ pub fn init(ws: Workspace) {
 }
 
 fn key(path: &Path) -> String {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).display().to_string()
+    crate::files::real_path(path).display().to_string()
 }
 
 /// Notes where every open document is being read.

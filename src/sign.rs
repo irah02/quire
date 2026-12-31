@@ -498,6 +498,19 @@ fn unsigned_field_at(doc: Doc, page: usize, info: &PageInfo, view_pt: [f32; 2]) 
         .map(|entry| entry.field.clone())
 }
 
+/// Opens the signing dialog for the signature field `name` on `page`, or the
+/// Signatures panel if it is signed.
+pub fn press_field(doc: Doc, name: &str, page: Option<usize>) -> Result<(), String> {
+    let signed = doc.signatures.with_untracked(|s| s.iter().any(|s| s.field == name && s.signed));
+    if signed {
+        ripplet::command::trigger("sign.panel", Args::new());
+        return Ok(());
+    }
+    let page = page.unwrap_or_else(|| doc.current.get_untracked());
+    let target = Target { doc: doc.id, page, rect: None, field: Some(name.to_string()), certify: None };
+    open_dialog(doc, target, Prefill::default())
+}
+
 /// Finishes a drag: opens the signing dialog for the drawn rectangle, or for
 /// an unsigned signature field that was clicked.
 pub fn draft_finish(doc: Doc) -> Result<(), String> {
@@ -989,9 +1002,7 @@ fn start_signing_job(doc: Doc, request: SignRequest, dialog: Option<Ui>) -> Comm
                 return Err(CANCELLED.to_string());
             }
             let signed = session.sign(opened, &digital_id, opts).map_err(|e| e.to_string())?;
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            ctx.commit()?;
             ctx.progress(0.75);
             doc::write_atomically(&request.output, &signed)?;
             *work_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(WorkerSigned {

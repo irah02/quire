@@ -420,15 +420,21 @@ pub fn after(doc: Doc, rewrites: bool, result: Result<(), String>) -> Result<(),
             font.writes
         ));
     }
-    let Some(font) = needed(&error) else { return Err(error) };
-    if automated {
-        return Err(format!(
+    Err(lacking(error))
+}
+
+/// What to say when `error` names a character whose font can be fetched,
+/// after offering that; `error` itself otherwise.
+pub fn lacking(error: String) -> String {
+    let Some(font) = needed(&error) else { return error };
+    if command::from_automation() {
+        return format!(
             "Quire has no font for {} yet: run fonts.download with \"script\": \"{}\" first",
             font.writes, font.scripts[0]
-        ));
+        );
     }
     ask(Wanted { font, shows_marks: None });
-    Err(format!("Quire has no font for {} yet", font.writes))
+    format!("Quire has no font for {} yet", font.writes)
 }
 
 pub fn dialog() -> AnyElement {

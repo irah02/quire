@@ -276,6 +276,11 @@ fn save_editor() {
     });
 }
 
+/// The error of a script an action ran, from the engine's log of it.
+fn script_error(log: &[String]) -> Option<&str> {
+    log.iter().find_map(|line| line.strip_prefix("Run a JavaScript: "))
+}
+
 fn cancel_editor() {
     let ui = ui();
     untrack(|| {
@@ -404,6 +409,12 @@ fn start_action(ws: Workspace, action: Action, files: Vec<PathBuf>, output: Path
                     progress_ctx.progress(base + within * span * 0.95);
                 });
                 match run {
+                    // The engine only notes it, and would hand on a file without what the script does.
+                    Ok(result) if script_error(&result.log).is_some() => {
+                        failed += 1;
+                        let error = script_error(&result.log).unwrap_or_default();
+                        errors.push(format!("{name}: the script failed: {error}"));
+                    }
                     Ok(result) => {
                         if ctx.cancelled() {
                             return Err(CANCELLED.to_string());
@@ -933,6 +944,17 @@ mod tests {
         assert_eq!(back.name, action.name);
         assert_eq!(back.steps, action.steps);
         assert!(!back.builtin);
+    }
+
+    #[test]
+    fn a_script_that_fails_is_noticed() {
+        let guide = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/samples/field-guide.pdf")).unwrap();
+        for (script, fails) in [("var a = 1;", false), ("nothing.here();", true)] {
+            let steps = vec![Step::RunJavaScript(script.into())];
+            let action = Action { name: "a".into(), description: String::new(), steps, builtin: false };
+            let done = actions::run_on(&action, "a.pdf", Arc::new(guide.clone()), true, |_, _| {}).unwrap();
+            assert_eq!(script_error(&done.log).is_some(), fails, "{:?}", done.log);
+        }
     }
 
     #[test]

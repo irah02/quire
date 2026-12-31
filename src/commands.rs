@@ -374,6 +374,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
             .category("File")
             .description("Quit Quire, asking to save unsaved documents")
             .keys("mod-q")
+            .in_every_window()
             .run_with(move |_| safety::request_quit(ws)),
     );
 
@@ -484,8 +485,8 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     spawn_local(async move {
                         if let Some(paths) =
                             crate::doc::ask_open(doc, OpenDialog::files().prompt("Insert")).await
-                            && let Some(path) = paths.first()
-                            && let Err(e) = organize::insert_from_file(doc, path)
+                            && let Some(path) = paths.into_iter().next()
+                            && let Err(e) = organize::insert_read(doc, path).await
                         {
                             toast::error(e);
                         }

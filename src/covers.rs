@@ -110,7 +110,7 @@ fn read(dir: &Path, path: &str) -> Option<Cover> {
 /// a password. Waits first, so the page itself is on the screen before this.
 pub fn remember(doc: Doc, path: &Path) {
     let (Some(covers), Some(dir)) = (COVERS.get(), folder()) else { return };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).display().to_string();
+    let path = crate::files::real_path(path).display().to_string();
     let asked = doc::working_source(doc.id).is_none_or(|(_, password)| password.is_some());
     let forget = {
         let (dir, path) = (dir.clone(), path.clone());

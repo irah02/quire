@@ -232,25 +232,43 @@ fn could_run(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| RUNNABLE.iter().any(|r| ext.eq_ignore_ascii_case(r)))
 }
 
-/// Hands `path` to the desktop's default handler.
+/// Hands `path` to the desktop's default handler. An error when nothing
+/// opens files like it, where the system says so.
 fn open_in_default(path: &Path) -> Result<(), String> {
     crate::outside_the_app()?;
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(target_os = "windows")]
-    let program = "explorer";
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let program = "xdg-open";
-    std::process::Command::new(program)
+    let program = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "explorer",
+        _ => "xdg-open",
+    };
+    let mut child = ripplet::program(program)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    if cfg!(windows) {
+        // Explorer ends with an error even when it worked.
+        return Ok(());
+    }
+    opened(&mut child)
+}
+
+/// Waits a moment for a program that hands a file on. One that still runs
+/// then shows the file itself.
+fn opened(child: &mut std::process::Child) -> Result<(), String> {
+    for _ in 0..30 {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err("No program on this computer opens this kind of file. Use Save As".to_string());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 /// The bytes and password needed to decode an attachment off the UI thread.
@@ -322,9 +340,7 @@ pub fn start_save(ws: Workspace, doc: Doc, index: usize, path: PathBuf) -> Resul
             }
             ctx.progress(0.15);
             let data = pdfcraft_render::attachment_data(&bytes, password.as_deref(), &attachment)?;
-            if ctx.cancelled() {
-                return Err(CANCELLED.to_string());
-            }
+            ctx.commit()?;
             ctx.progress(0.75);
             crate::doc::write_atomically(&path, &data)?;
             ctx.progress(1.0);
@@ -563,6 +579,14 @@ pub fn register_commands(ws: Workspace) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_nothing_opens_is_an_error() {
+        let run = |name: &str| std::process::Command::new(name).spawn().unwrap();
+        assert!(opened(&mut run("true")).is_ok());
+        assert!(opened(&mut run("false")).unwrap_err().contains("Save As"));
+    }
 
     #[test]
     fn programs_are_recognised_whatever_their_spelling() {

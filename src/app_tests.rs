@@ -816,6 +816,37 @@ fn a_cancelled_job_finishes_nothing_and_the_next_one_runs(cx: &mut TestAppContex
     assert_eq!(finished.get(), 1);
 }
 
+/// A file that is being written is written: "Cancelled" would be wrong.
+#[gpui::test]
+fn a_job_past_cancelling_ends_as_usual(cx: &mut TestAppContext) {
+    let q = start(cx, "job-commit");
+    let result = std::rc::Rc::new(RefCell::new(None));
+    for late in [true, false] {
+        let sink = result.clone();
+        // Cancelled from inside the work: just after, or just before it commits.
+        q.cx.update(|_, _| {
+            let work = move |ctx: &crate::jobs::JobCtx| {
+                if !late {
+                    crate::jobs::cancel();
+                }
+                ctx.commit()?;
+                if late {
+                    crate::jobs::cancel();
+                }
+                assert!(!ctx.cancelled());
+                Ok(crate::jobs::Outcome::toast("Written", json!(true)))
+            };
+            crate::jobs::run("Test", work, move |r| {
+                *sink.borrow_mut() = r.as_ref().ok().map(|o| o.value.clone());
+                r.map(|o| o.value)
+            })
+            .unwrap();
+        });
+        settle(q.cx);
+        assert_eq!(result.borrow_mut().take(), late.then(|| json!(true)));
+    }
+}
+
 #[gpui::test]
 fn a_job_that_fails_or_panics_says_so_and_frees_the_next(cx: &mut TestAppContext) {
     let q = start(cx, "job-fail");
@@ -939,6 +970,52 @@ fn an_edited_paragraph_that_cannot_be_applied_stays_open(cx: &mut TestAppContext
     q.cx.update(|_, _| crate::view::set_tool(Tool::Hand));
     assert_eq!(tool(), Tool::Hand);
     assert!(all_text(doc).contains("typed"));
+}
+
+/// What is typed and not applied yet is in the backup, and stays open.
+#[gpui::test]
+fn what_is_being_typed_is_backed_up(cx: &mut TestAppContext) {
+    let mut q = start(cx, "typing-backup");
+    let doc = q.open("field-guide.pdf");
+    let backup = |q: &mut Quire| {
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(61));
+        // The files are written on another thread.
+        q.cx.executor().allow_parking();
+        settle(q.cx);
+        let folder = q.dir.join("data/recovery");
+        let files = std::fs::read_dir(folder).into_iter().flatten().map(|e| e.unwrap().path());
+        files.filter(|p| p.extension().is_some_and(|e| e == "pdf")).collect::<Vec<_>>()
+    };
+    assert!(backup(&mut q).is_empty(), "nothing to keep");
+    q.run("edit.edit_text", json!({}));
+    let block = q.run("edit.text-blocks", json!({}))["blocks"][1].clone();
+    let rect: Vec<f32> =
+        block["view_rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let at = on_page(&mut q, doc, 0, rect[0] + 40., (rect[1] + rect[3]) / 2.);
+    click_at(&mut q, at, 1);
+    q.cx.simulate_input(" first");
+    settle(q.cx);
+    let files = backup(&mut q);
+    assert_eq!(files.len(), 1);
+    assert!(all_text(open(&files[0])).contains("first"));
+    assert!(!doc.dirty.get_untracked() && crate::edit_text::has_open_edit(doc), "still being typed");
+    q.cx.simulate_input(" more");
+    settle(q.cx);
+    assert_eq!(backup(&mut q), files, "in the same file");
+    assert!(all_text(open(&files[0])).contains("more"));
+    // Given up: there is nothing to restore any more.
+    q.run("edit.edit-text.cancel", json!({}));
+    assert!(backup(&mut q).is_empty());
+}
+
+#[gpui::test]
+fn a_copy_saved_elsewhere_is_among_the_recent_files(cx: &mut TestAppContext) {
+    let mut q = start(cx, "recent-copy");
+    q.open("form.pdf");
+    let to = q.dir.join("copy.pdf");
+    q.run("file.save-as", json!({ "path": to }));
+    assert!(crate::home::is_recent(&crate::files::real_path(&to).display().to_string()));
+    assert_eq!(crate::home::recent_paths().len(), 2);
 }
 
 #[gpui::test]
@@ -2872,6 +2949,130 @@ fn dropdowns_work_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(field(doc, "pick").picked, [2], "Escape chooses nothing");
 }
 
+/// A dropdown that allows it takes text that isn't among its options.
+#[gpui::test]
+fn a_dropdown_takes_other_text(cx: &mut TestAppContext) {
+    let mut q = start(cx, "dropdown-other");
+    let doc = q.open("field-guide.pdf");
+    let options = json!(["One", "Two"]);
+    let rect = json!([100, 200, 300, 220]);
+    q.run(
+        "form.add.combo",
+        json!({ "page": 1, "rect": rect, "name": "pick", "options": options, "editable": true }),
+    );
+    q.run("view.hand-tool", json!({}));
+    press_field(&mut q, doc, "pick").unwrap();
+    q.cx.simulate_input("Thirteen");
+    press(q.cx, "enter");
+    assert_eq!(field(doc, "pick").value, ["Thirteen"]);
+    assert!(!ripplet::testing::exists(q.cx, "form-dropdown"), "done");
+    // The arrows still choose, and an option typed out is that option.
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "down");
+    press(q.cx, "enter");
+    assert_eq!((field(doc, "pick").value, field(doc, "pick").picked), (vec!["One".to_string()], vec![0]));
+    press_field(&mut q, doc, "pick").unwrap();
+    press(q.cx, "ctrl-a");
+    q.cx.simulate_input("Two");
+    q.run("file.save-as", json!({ "path": q.dir.join("saved.pdf") }));
+    assert_eq!(field(doc, "pick").picked, [1], "applied before saving");
+}
+
+#[gpui::test]
+fn a_signature_field_is_signed_by_pressing_it(cx: &mut TestAppContext) {
+    let mut q = start(cx, "press-signature");
+    let doc = q.open("field-guide.pdf");
+    q.run("form.add.signature", json!({ "page": 2, "rect": [100, 200, 300, 260], "name": "here" }));
+    press_field(&mut q, doc, "here").unwrap();
+    assert!(ripplet::testing::exists(q.cx, "sign-confirm"));
+}
+
+/// What a page's crop hides is found, and gone after redacting.
+#[gpui::test]
+fn text_outside_the_crop_is_redacted_too(cx: &mut TestAppContext) {
+    let mut q = start(cx, "redact-cropped");
+    let doc = q.open("field-guide.pdf");
+    let count = |doc: Doc| all_text(doc).matches("still water").count();
+    assert_eq!(count(doc), 1);
+    let box_ = crate::doc::with_document(doc.id, |d| d.page_boxes()[1][0]).unwrap();
+    // Only the bottom of the page is left to see.
+    let height = box_[3] - box_[1];
+    q.run("page.boxes", json!({ "page": 2, "box": "crop", "margins": [20, 0, 0, height * 0.7] }));
+    assert_eq!(count(doc), 0, "hidden");
+    let found = q.run("redact.search", json!({ "text": "still water" }));
+    assert_eq!(found["marked"], 1, "{found}");
+    q.run("redact.apply", json!({}));
+    q.run("page.boxes", json!({ "page": 2, "box": "crop", "remove": true }));
+    let text = all_text(doc);
+    assert!(!text.contains("still water") && text.contains("bobs up"), "{text}");
+}
+
+/// Print, Export and the page dialogs read "1-3" alike, and as the page box
+/// does.
+#[gpui::test]
+fn page_ranges_mean_the_same_everywhere(cx: &mut TestAppContext) {
+    use crate::doc::{page_range_text, parse_page_list, parse_page_range_text};
+    let mut q = start(cx, "page-ranges");
+    let doc = q.open("field-guide.pdf");
+    // i, ii, 1, 2, 3, 4
+    q.run("page.number", json!({ "from": 1, "to": 2, "style": "lower_roman" }));
+    q.run("page.number", json!({ "from": 3, "to": 6, "style": "decimal" }));
+    let pages = doc.pages.get_untracked();
+    let read = |text: &str| parse_page_range_text(&pages, text).unwrap();
+    assert_eq!(read("1-3"), [2, 3, 4]);
+    assert_eq!(read("(1)-(3)"), [0, 1, 2]);
+    assert_eq!(read("ii-2, last"), [1, 2, 3, 5]);
+    assert_eq!(read("3-1"), [2, 3, 4]);
+    assert_eq!(parse_page_list(&pages, "2, i").unwrap(), [3, 0], "printed in this order");
+    assert!(parse_page_range_text(&pages, "9").is_err());
+    for chosen in [vec![0], vec![0, 1, 2], vec![0, 2, 3, 5], (0..6).collect()] {
+        let text = page_range_text(&pages, &chosen);
+        assert_eq!(read(&text), chosen, "{text}");
+    }
+    assert_eq!(page_range_text(&pages, &[1, 2, 3, 5]), "ii-2, 4");
+    // The same number twice names the first; the other is named by its place.
+    q.run("page.number", json!({ "from": 1, "to": 2, "style": "decimal" }));
+    let pages = doc.pages.get_untracked();
+    let text = page_range_text(&pages, &[2, 3]);
+    assert_eq!(text, "(3)-(4)");
+    assert_eq!(parse_page_range_text(&pages, &text).unwrap(), [2, 3]);
+}
+
+#[gpui::test]
+fn each_page_box_shows_its_own_numbers(cx: &mut TestAppContext) {
+    let mut q = start(cx, "page-boxes");
+    let doc = q.open("field-guide.pdf");
+    let media = crate::doc::with_document(doc.id, |d| d.page_boxes()[0][0]).unwrap();
+    q.run("page.boxes", json!({ "page": 1, "box": "crop", "margins": [10, 20, 30, 40] }));
+    q.run("page.boxes", json!({ "page": 1, "box": "trim", "margins": [50, 60, 70, 80] }));
+    let crop = [media[0] + 10., media[1] + 20., media[2] - 30., media[3] - 40.];
+    let trim = [media[0] + 50., media[1] + 60., media[2] - 70., media[3] - 80.];
+    let near = |(margins, rect): ([f64; 4], [f64; 4]), m: [f64; 4], r: [f64; 4]| {
+        margins.iter().zip(m).chain(rect.iter().zip(r)).all(|(a, b)| (a - b).abs() < 0.02)
+    };
+    q.choose("page.boxes", Args::new()).unwrap();
+    assert!(near(crate::pageops::box_fields(), [10., 20., 30., 40.], crop));
+    q.cx.update(|_, _| crate::pageops::choose_trim());
+    settle(q.cx);
+    assert!(near(crate::pageops::box_fields(), [50., 60., 70., 80.], trim));
+}
+
+/// What a script asks for happens, or the console says that it doesn't.
+#[gpui::test]
+fn the_console_does_what_a_script_asks(cx: &mut TestAppContext) {
+    let mut q = start(cx, "script-asks");
+    let doc = q.open("form.pdf");
+    let name = doc.forms.with_untracked(|f| {
+        f.iter().find(|f| f.kind == crate::forms::FormKind::Text && !f.read_only).unwrap().name.clone()
+    });
+    let done = q.run("tools.js_console", json!({ "script": "this.zoom = 200;" }));
+    assert_eq!(done["requests"], json!(["zoom 200%"]));
+    assert_eq!(doc.zoom.get_untracked(), 2.);
+    q.run("tools.js_console", json!({ "script": format!("this.getField({name:?}).setFocus();") }));
+    let focused = crate::forms::focused_widget(doc).map(|(at, _)| doc.forms.get_untracked()[at].name.clone());
+    assert_eq!(focused, Some(name));
+}
+
 /// A large file is read in the background, once, and then shown.
 #[gpui::test]
 fn large_files_open_in_the_background(cx: &mut TestAppContext) {
@@ -2988,6 +3189,20 @@ fn fonts_in_a_quire_of_their_own(cx: &mut TestAppContext) {
         assert!(on_page.contains(first), "{script}, added: {on_page}");
         assert!(!on_page.contains('?'), "{script}: {on_page}");
     }
+
+    // A PDF made of text writes them too, on as many pages as it takes.
+    let text = q.dir.join("notes.txt");
+    let line = "Mixed: 日本語 안녕하세요 สวัสดี\nمرحبا بالعالم\n";
+    std::fs::write(&text, line.repeat(60)).unwrap();
+    q.run("create.file", json!({ "path": text }));
+    let made = q.ws.doc().unwrap();
+    assert!(made.id != doc.id && made.page_count() == 3, "{} pages", made.page_count());
+    let last = q.run("text.get", json!({ "page": 3 }))["text"].as_str().unwrap().to_string();
+    assert!(last.contains("日本語 안녕하세요") && last.contains("مرحبا") && !last.contains('?'), "{last}");
+    std::fs::write(&text, "A smile: 🙂 日本").unwrap();
+    assert!(q.try_run("create.file", json!({ "path": text })).unwrap_err().contains('🙂'));
+    q.ws.active.set(Some(doc.id));
+    settle(q.cx);
 
     // Changing a paragraph: some scripts can be, and the others say what can.
     q.run("edit.edit-block", json!({ "page": 1, "block": 1, "text": "안녕하세요" }));

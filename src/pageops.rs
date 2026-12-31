@@ -9,14 +9,14 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pdfcraft_engine::{BoxSpec, Edit, LabelStyle, PageBox, TabOrder};
+use pdfcraft_engine::{BoxSpec, Edit, LabelStyle, PageBox, Session, TabOrder};
 use ripplet::command::CommandResult;
 use ripplet::dialogs::OpenDialog;
 use ripplet::prelude::*;
 use ripplet::ui::{Variant, button};
 use serde_json::{Value, json};
 
-use crate::doc::{self, Doc, Workspace, with_document, with_session};
+use crate::doc::{self, Doc, Workspace, with_document};
 use crate::view::use_theme;
 
 /// A box on a page, in the order the engine lists them.
@@ -338,6 +338,13 @@ pub fn init() {
         replace_src_from: signal("1".to_string()),
         error: signal(String::new()),
     };
+    // Another box has other numbers.
+    effect(move || {
+        ui.box_kind.get();
+        if ui.boxes_open.get_untracked() {
+            untrack(|| show_box(ui));
+        }
+    });
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
 }
 
@@ -359,33 +366,6 @@ fn pages_json(pages: &[usize]) -> Vec<usize> {
 /// The 1-based pages selected or the current page.
 fn default_targets(doc: Doc) -> Vec<usize> {
     crate::organize::targets(doc)
-}
-
-fn range_text(pages: &[usize]) -> String {
-    if pages.is_empty() {
-        return String::new();
-    }
-    let mut sorted = pages.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut parts = Vec::new();
-    let mut start = sorted[0];
-    let mut end = start;
-    for &p in &sorted[1..] {
-        if p == end + 1 {
-            end = p;
-        } else {
-            parts.push(if start == end {
-                (start + 1).to_string()
-            } else {
-                format!("{}-{}", start + 1, end + 1)
-            });
-            start = p;
-            end = p;
-        }
-    }
-    parts.push(if start == end { (start + 1).to_string() } else { format!("{}-{}", start + 1, end + 1) });
-    parts.join(", ")
 }
 
 /// Parses a page range field; blank means all pages, as the field says.
@@ -693,41 +673,56 @@ fn command_crop(ws: Workspace, args: &Args) -> CommandResult {
 fn open_boxes(doc: Doc, kind: BoxKind, mode: Option<BoxMode>) {
     let Some(ui) = try_ui() else { return };
     let pages = default_targets(doc);
-    let range = range_text(&pages);
-    let current = doc.current.get_untracked();
-    let all = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
-    let boxes = all.get(current).copied().unwrap_or([[0.0; 4]; 5]);
-    let media = boxes[0];
-    let chosen = boxes[kind.index()];
-    let margins = if kind == BoxKind::Media {
-        [0.0; 4]
-    } else {
-        [
-            (chosen[0] - media[0]).max(0.0),
-            (chosen[1] - media[1]).max(0.0),
-            (media[2] - chosen[2]).max(0.0),
-            (media[3] - chosen[3]).max(0.0),
-        ]
-    };
-    let fmt = |v: f64| if (v - v.round()).abs() < 1e-6 { format!("{v:.0}") } else { format!("{v:.2}") };
+    let range = doc::page_range_text(&doc.pages.get_untracked(), &pages);
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
             ui.pages.set(range);
             ui.box_kind.set(kind);
             ui.box_mode.set(mode.unwrap_or(BoxMode::Margins));
-            ui.margin_left.set(fmt(margins[0]));
-            ui.margin_bottom.set(fmt(margins[1]));
-            ui.margin_right.set(fmt(margins[2]));
-            ui.margin_top.set(fmt(margins[3]));
-            ui.rect_x0.set(fmt(media[0]));
-            ui.rect_y0.set(fmt(media[1]));
-            ui.rect_x1.set(fmt(media[2]));
-            ui.rect_y1.set(fmt(media[3]));
             ui.error.set(String::new());
             ui.boxes_open.set(true);
         });
+        show_box(ui);
     });
+}
+
+/// Fills the margins and the rectangle with the chosen box of the page being
+/// read.
+fn show_box(ui: Ui) {
+    let Some(doc) = ui.doc.get_untracked() else { return };
+    let kind = ui.box_kind.get_untracked();
+    let all = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
+    let boxes = all.get(doc.current.get_untracked()).copied().unwrap_or([[0.0; 4]; 5]);
+    let (media, chosen) = (boxes[0], boxes[kind.index()]);
+    let margins = [chosen[0] - media[0], chosen[1] - media[1], media[2] - chosen[2], media[3] - chosen[3]];
+    let fmt = |v: f64| if (v - v.round()).abs() < 1e-6 { format!("{v:.0}") } else { format!("{v:.2}") };
+    let fields = [ui.margin_left, ui.margin_bottom, ui.margin_right, ui.margin_top];
+    let corners = [ui.rect_x0, ui.rect_y0, ui.rect_x1, ui.rect_y1];
+    batch(|| {
+        for (field, margin) in fields.iter().zip(margins) {
+            field.set(fmt(margin.max(0.0)));
+        }
+        for (field, corner) in corners.iter().zip(chosen) {
+            field.set(fmt(corner));
+        }
+    });
+}
+
+/// The margins and the rectangle the Set Page Boxes dialog shows.
+#[cfg(test)]
+pub fn box_fields() -> ([f64; 4], [f64; 4]) {
+    let ui = try_ui().unwrap();
+    let read = |fields: [Signal<String>; 4]| fields.map(|f| f.get_untracked().parse().unwrap());
+    (
+        read([ui.margin_left, ui.margin_bottom, ui.margin_right, ui.margin_top]),
+        read([ui.rect_x0, ui.rect_y0, ui.rect_x1, ui.rect_y1]),
+    )
+}
+
+#[cfg(test)]
+pub fn choose_trim() {
+    try_ui().unwrap().box_kind.set(BoxKind::Trim);
 }
 
 fn confirm_boxes(ui: Ui) {
@@ -1025,7 +1020,7 @@ fn open_number(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&targets));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &targets));
             ui.number_from.set(from.to_string());
             ui.number_to.set((to.max(from)).min(n).to_string());
             ui.number_style.set(NumberStyle::Decimal);
@@ -1274,7 +1269,7 @@ fn open_rotate(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&pages));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &pages));
             ui.rotate_choice.set(RotateChoice::Cw90);
             ui.rotate_orientation.set(OrientationChoice::Both);
             ui.rotate_subset.set(SubsetChoice::All);
@@ -1459,7 +1454,7 @@ fn open_properties(doc: Doc) {
     untrack(|| {
         batch(|| {
             ui.doc.set(Some(doc));
-            ui.pages.set(range_text(&pages));
+            ui.pages.set(doc::page_range_text(&doc.pages.get_untracked(), &pages));
             ui.tab_order.set(order);
             ui.error.set(String::new());
             ui.props_open.set(true);
@@ -1541,7 +1536,7 @@ fn read_replace_source(path: &std::path::Path) -> Result<(String, Arc<Vec<u8>>, 
     let name =
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     let bytes = Arc::new(bytes);
-    let pages = with_session(|s| s.page_count_of(&name, &bytes)).map_err(|e| e.to_string())?;
+    let pages = Session::new().page_count_of(&name, &bytes).map_err(|e| e.to_string())?;
     Ok((name, bytes, pages))
 }
 
@@ -1611,7 +1606,7 @@ pub fn watch_active(ws: Workspace) {
 fn open_replace_modal(doc: Doc, source: ReplaceSource, pages: Vec<usize>) {
     let Some(ui) = try_ui() else { return };
     let src_from = 1usize;
-    let range = range_text(&pages);
+    let range = doc::page_range_text(&doc.pages.get_untracked(), &pages);
     REPLACE.with(|slot| *slot.borrow_mut() = Some(source.clone()));
     untrack(|| {
         batch(|| {
@@ -1676,9 +1671,14 @@ fn command_replace(ws: Workspace, args: &Args) -> CommandResult {
     }
     spawn_local(async move {
         if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Replace Pages")).await
-            && let Some(path) = paths.first()
+            && let Some(path) = paths.into_iter().next()
         {
-            match read_replace_source(path) {
+            let from = path.clone();
+            let read = spawn_background(async move { read_replace_source(&from) }).await;
+            if !doc::still_open(doc) {
+                return;
+            }
+            match read {
                 Ok((name, bytes, source_pages)) => {
                     let source = ReplaceSource {
                         doc: doc.id,

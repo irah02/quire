@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::view::use_theme;
@@ -182,10 +182,22 @@ pub fn insert_blank(doc: Doc) -> Result<Value, String> {
 
 /// Reads `path` and inserts all of its pages after the selection.
 pub fn insert_from_file(doc: Doc, path: &Path) -> Result<Value, String> {
+    let (name, bytes) = read_source(path)?;
+    insert_bytes(doc, name, bytes)
+}
+
+/// [`insert_from_file`] that reads the file in the background: it may be
+/// large, or far away.
+pub async fn insert_read(doc: Doc, path: PathBuf) -> Result<(), String> {
+    let (name, bytes) = spawn_background(async move { read_source(&path) }).await?;
+    if crate::doc::still_open(doc) { insert_bytes(doc, name, bytes).map(|_| ()) } else { Ok(()) }
+}
+
+fn read_source(path: &Path) -> Result<(String, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
     let name =
         path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    insert_bytes(doc, name, bytes)
+    Ok((name, bytes))
 }
 
 /// Inserts pages from in-memory PDF bytes after the selection.

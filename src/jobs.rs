@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pdfcraft_engine::PreparedDocument;
@@ -83,7 +84,14 @@ impl Outcome {
 /// Cancellation and progress for the work a job runs.
 pub struct JobCtx {
     inner: Ctx,
+    stage: Arc<AtomicU8>,
 }
+
+/// It can still be cancelled.
+const OPEN: u8 = 0;
+const STOPPED: u8 = 1;
+/// Its result is being written or sent: it ends as if nobody had pressed Cancel.
+const COMMITTED: u8 = 2;
 
 enum Ctx {
     Sync,
@@ -92,20 +100,26 @@ enum Ctx {
 
 impl JobCtx {
     fn sync() -> Self {
-        JobCtx { inner: Ctx::Sync }
+        JobCtx { inner: Ctx::Sync, stage: Arc::default() }
     }
 
-    fn task(ctx: TaskCtx) -> Self {
-        JobCtx { inner: Ctx::Task(ctx) }
+    fn task(ctx: TaskCtx, stage: Arc<AtomicU8>) -> Self {
+        JobCtx { inner: Ctx::Task(ctx), stage }
+    }
+
+    /// Call right before writing or sending the result: from then on the job
+    /// can't be cancelled, so nobody is told "Cancelled" about a file that is
+    /// there. An error if it was cancelled before.
+    pub fn commit(&self) -> Result<(), String> {
+        let was = self.stage.compare_exchange(OPEN, COMMITTED, Ordering::SeqCst, Ordering::SeqCst);
+        if was == Err(STOPPED) { Err(CANCELLED.to_string()) } else { Ok(()) }
     }
 
     /// Whether the user cancelled the job. Work checks this between pages
     /// and files and stops early.
     pub fn cancelled(&self) -> bool {
-        match &self.inner {
-            Ctx::Sync => false,
-            Ctx::Task(ctx) => ctx.cancelled(),
-        }
+        self.stage.load(Ordering::SeqCst) == STOPPED
+            || matches!(&self.inner, Ctx::Task(ctx) if ctx.cancelled())
     }
 
     /// Reports progress in `0..=1`.
@@ -122,6 +136,7 @@ type Finish = Box<dyn FnOnce(Result<Outcome, String>) -> Result<Value, String>>;
 struct ActiveJob {
     handle: Rc<TaskHandle<Result<Outcome, String>>>,
     finish: Finish,
+    stage: Arc<AtomicU8>,
 }
 
 #[derive(Clone, Copy)]
@@ -158,7 +173,7 @@ pub fn init() {
             ui.active.set(false);
             ui.label.set(String::new());
         });
-        let ActiveJob { handle, finish } = job;
+        let ActiveJob { handle, finish, .. } = job;
         let result = match status {
             TaskStatus::Done => {
                 handle.result().unwrap_or_else(|| Err("The task returned no result".to_string()))
@@ -216,8 +231,10 @@ pub fn run(
     }
     let ui = UI.with(|slot| *slot.borrow()).ok_or_else(|| "The job system is not ready".to_string())?;
     let label = label.into();
+    let stage = Arc::new(AtomicU8::new(OPEN));
+    let seen = stage.clone();
     let handle = task(move |ctx: TaskCtx| {
-        let job_ctx = JobCtx::task(ctx);
+        let job_ctx = JobCtx::task(ctx, seen);
         let result = work(&job_ctx);
         if job_ctx.cancelled() || result.as_ref().err().is_some_and(|error| error == CANCELLED) {
             None
@@ -226,7 +243,7 @@ pub fn run(
         }
     });
     JOB.with(|slot| {
-        *slot.borrow_mut() = Some(ActiveJob { handle: Rc::new(handle), finish: Box::new(finish) });
+        *slot.borrow_mut() = Some(ActiveJob { handle: Rc::new(handle), finish: Box::new(finish), stage });
     });
     batch(|| {
         ui.label.set(label.clone());
@@ -241,14 +258,21 @@ pub fn progress() -> f32 {
     JOB.with(|slot| slot.borrow().as_ref().map_or(0.0, |job| job.handle.progress()))
 }
 
-/// Cancels the running job, if any.
+/// Cancels the running job, if any. One that is writing or sending its result
+/// goes on, and says what it did.
 pub fn cancel() {
     // Cancelling runs the completion watcher right away, and it takes the job
     // out of `JOB`: don't hold the borrow meanwhile.
-    let handle = JOB.with(|slot| slot.borrow().as_ref().map(|job| job.handle.clone()));
-    if let Some(handle) = handle {
-        handle.cancel();
+    let job = JOB.with(|slot| slot.borrow().as_ref().map(|job| (job.handle.clone(), job.stage.clone())));
+    let Some((handle, stage)) = job else { return };
+    if stage.compare_exchange(OPEN, STOPPED, Ordering::SeqCst, Ordering::SeqCst) == Err(COMMITTED) {
+        let shown = UI.with(|slot| *slot.borrow()).is_some_and(|ui| ui.active.get_untracked());
+        if shown {
+            toast::info("Too late to cancel: the result is being written");
+        }
+        return;
     }
+    handle.cancel();
 }
 
 /// Opens the job's new document (if it made one), shows its toast and returns

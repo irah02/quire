@@ -1039,7 +1039,18 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     config.hide_comments = false;
     let (source, _) =
         crate::doc::working_source(doc.id).ok_or_else(|| "The document is no longer open".to_string())?;
-    let infos = doc.pages.get_untracked().clone();
+    let mut infos = doc.pages.get_untracked().clone();
+    // What a page's crop hides is in the file too, and searched without it.
+    let hides = |b: &[[f64; 4]; 5]| {
+        let (media, crop) = (b[0], b[1]);
+        crop[0] > media[0] + 0.5
+            || crop[1] > media[1] + 0.5
+            || crop[2] < media[2] - 0.5
+            || crop[3] < media[3] - 0.5
+    };
+    let boxes = with_document(doc.id, |d| d.page_boxes()).unwrap_or_default();
+    let cropped: Vec<usize> = pages.iter().copied().filter(|&p| boxes.get(p).is_some_and(hides)).collect();
+    let whole = if cropped.is_empty() { None } else { Some(crate::doc::WorkerCopy::of(doc.id)?) };
     let slot: Arc<Mutex<(FoundMarks, Vec<usize>)>> = Arc::default();
     let slot_work = slot.clone();
     let slot_finish = slot.clone();
@@ -1047,6 +1058,16 @@ fn start_redact_search(ws: Workspace, doc: Doc, spec: SearchSpec, pages: Vec<usi
     jobs::run(
         "Finding text to redact…",
         move |ctx| {
+            let mut bytes = bytes;
+            if let Some(copy) = whole {
+                let (mut session, id) = copy.open()?;
+                let (which, spec) = (pdfcraft_engine::PageBox::Crop, pdfcraft_engine::BoxSpec::Remove);
+                let uncrop = Edit::SetPageBox { pages: cropped, which, spec };
+                session.apply(id, uncrop).map_err(|e| e.to_string())?;
+                let open = session.get(id).ok_or("The document is no longer open")?;
+                bytes = open.bytes.clone();
+                infos = Arc::new(crate::doc::page_infos(open));
+            }
             let mut renderer = PageRenderer::new(bytes, config);
             let total = pages.len().max(1);
             let mut found: FoundMarks = Vec::new();

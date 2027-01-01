@@ -3,7 +3,7 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
-## Unreleased
+## 0.6.1
 
 - **A hidden layer stays hidden after a page is deleted or a redaction applied.** With the next changes it could
   appear on the page, and another layer disappear.
@@ -12,6 +12,8 @@ window show.
 - The pictures of a research board whose saved state can't be read are kept with it. They were deleted after a day.
 - Closing Quire in the middle of background work, such as a search or the picture of a file just saved, can no
   longer make it crash on the way out.
+- In the bookmarks, the arrow keys go on from the collapsed chapter that hides the chosen bookmark, not from the top.
+- A research board keeps some of what is on it in sight when the window gets smaller.
 
 ## 0.6.0
 

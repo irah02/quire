@@ -128,15 +128,17 @@ input for each app. Numbers will differ on yours; `bench/` has the script.
 
 | | Quire 0.6.0 | PdfCraft 0.23.2 | Okular 26.08.3 |
 |---|---|---|---|
+| Made for | editing | editing | viewing |
 | Launch to a page with text on screen | 0.32 s | 0.31 s | 0.19 s |
 | Jump to the last page | 0.06 s | 0.09 s | 0.07 s (0.03–0.25) |
 | Memory after opening (PSS) | 180 MB | 273 MB | 123 MB |
 | 30 × Page Down: CPU used / page reached | 1.1 s / page 31 | 1.7 s / page 21 | 0.7 s / page 15 |
 | Blank pages seen while scrolling | 0 | 0 | 0 |
 
-Okular is the lightest and the first on screen. It glides to a far page instead of jumping, so its
-time varies. In PdfCraft and Okular, Page Down moves one screen rather than one page, so they covered
-fewer pages for their CPU time. Launch times are for the packaged apps (Quire's AppImage) with warm
+Quire and PdfCraft are full editors. Okular is a viewer: it adds comments, fills in forms and signs, but
+it isn't made for changing a PDF's text or pages. It is the lightest and the first on screen. It glides to
+a far page instead of jumping, so its time varies. In PdfCraft and Okular, Page Down moves one screen rather
+than one page, so they covered fewer pages for their CPU time. Launch times are for the packaged apps (Quire's AppImage) with warm
 caches, from 24 launches each, to within 20 ms. The other rows are medians of five runs.
 
 ## Download

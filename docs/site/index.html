@@ -79,7 +79,7 @@ ins{background:#c9f2d5;text-decoration:none}del{background:#ffd3d6;text-decorati
 .pal ul{list-style:none;padding:6px 0 0}.pal li{display:flex;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:6px;font-size:14px}.pal li:first-child{background:var(--tile)}.pal li span{color:var(--dim)}
 
 .big{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px;align-items:end}.big strong{font-weight:400;letter-spacing:-.04em;font-size:32px;line-height:1.1;display:block;margin-bottom:6px}.big div:first-child strong{font-size:clamp(64px,8.6vw,112px)}
-.bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
+.apps{margin-top:clamp(40px,6vw,72px);max-width:62ch}.apps+.bars{margin-top:32px}.bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:64px}.bars h3{margin-bottom:12px}
 .r{display:grid;grid-template-columns:84px minmax(0,1fr) 92px;gap:12px;align-items:center;font-size:15px;padding:5px 0}.r i{height:16px;border-radius:4px;background:var(--line);width:var(--v)}.r i{box-shadow:0 1px 0 #ffffff24 inset}.r.q i{background:linear-gradient(90deg,#075a4a,#12a86e 55%,#7df0b4);box-shadow:0 1px 0 #ffffff66 inset,0 0 26px #12a86e66}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
 .under{margin-top:24px;max-width:68ch}
 .aloud{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(24px,5vw,72px);align-items:center;background:var(--tile);border-radius:20px;padding:clamp(28px,5vw,72px)}
@@ -174,6 +174,7 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(84px,11vw,150px
 <section id="speed">
   <div class="head"><h2>1,276 pages, and no waiting</h2><p class="dim">That’s the length of the PDF we test with. Quire only draws the pages you’re looking at, so a long document feels like a short one.</p></div>
   <div class="big"><div><strong>0 blank</strong><span class="dim">pages seen, however far we scrolled or zoomed</span></div><div><strong>50 ms</strong><span class="dim">to show a page at the other end</span></div><div><strong>&lt; 1 ms</strong><span class="dim">of work for each frame while scrolling</span></div></div>
+  <p class="dim apps">Quire and PdfCraft are full editors. Okular is a viewer: it adds comments, fills in forms and signs, but it isn’t made for changing a PDF’s text or pages.</p>
   <div class="bars">
     <div><h3>Jump to the last page</h3><div class="r q"><span>Quire</span><i style="--v:67%"></i><span>0.06 s</span></div><div class="r"><span>Okular</span><i style="--v:81%"></i><span>0.07 s</span></div><div class="r"><span>PdfCraft</span><i style="--v:100%"></i><span>0.09 s</span></div></div>
     <div><h3>Memory with that PDF open</h3><div class="r"><span>Okular</span><i style="--v:45%"></i><span>123 MB</span></div><div class="r q"><span>Quire</span><i style="--v:66%"></i><span>180 MB</span></div><div class="r"><span>PdfCraft</span><i style="--v:100%"></i><span>273 MB</span></div></div>

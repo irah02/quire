@@ -509,6 +509,25 @@ fn the_picture_of_a_file_goes_as_soon_as_it_is_saved(cx: &mut TestAppContext) {
     assert!(!q.dir.join("data/covers").read_dir().is_ok_and(|mut d| d.next().is_some()));
 }
 
+/// Saved on the way out: its cover is waited for, or drawn, when Quire closes.
+#[gpui::test]
+fn closing_while_a_cover_is_made_does_no_harm(cx: &mut TestAppContext) {
+    for waited in [0, 1, 2, 3, 5, 8] {
+        let mut q = start(cx, &format!("cover-closing-{waited}"));
+        let doc = q.open("compare-old.pdf");
+        q.cx.update(|_, _| {
+            doc.apply(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            doc.save(None).unwrap();
+        });
+        for _ in 0..waited {
+            q.cx.executor().tick();
+        }
+        q.cx.update(|window, _| window.remove_window());
+        q.cx.executor().advance_clock(std::time::Duration::from_secs(5));
+        q.cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn nothing_is_copied_from_a_document_that_forbids_it(cx: &mut TestAppContext) {
     let mut q = start(cx, "no-copying");
@@ -1240,6 +1259,52 @@ fn every_command_on_a_commented_document(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_command_on_a_restricted_document(cx: &mut TestAppContext) {
     choose_everything(cx, Some("restricted.pdf"));
+}
+
+/// Runs every 20th command from `first` on and closes the window at once, or a few steps
+/// later: what is still at work in the background finds nothing of the app any more.
+/// Before a release, each command in turn: `QUIRE_CLOSING=12,1` does one from the 12th.
+fn close_after_every_command(cx: &mut TestAppContext, first: usize) {
+    let asked = std::env::var("QUIRE_CLOSING").ok();
+    let asked = asked.as_deref().and_then(|a| a.split_once(','));
+    let (first, count) = asked.map_or((first, usize::MAX), |(f, n)| (f.parse().unwrap(), n.parse().unwrap()));
+    let mut at = first;
+    for _ in 0..count {
+        for steps in [0, 1, 4] {
+            let mut q = start(cx, &format!("closing-{first}"));
+            let Some(id) = command::commands().get(at).map(|c| c.id.to_string()) else { return };
+            println!("{at} {id}, closed after {steps}");
+            // Once, past the timer that backs up unsaved work.
+            let backup = at == 0 && steps == 0;
+            if !backup {
+                // Without the pictures of recent files, which take long here.
+                DATA_DIR.with(|d| *d.borrow_mut() = None);
+            }
+            q.open("commented.pdf");
+            let _ = q.cx.update(|_, _| command::run(&id, Args::new()));
+            for _ in 0..steps {
+                q.cx.executor().tick();
+            }
+            if q.cx.windows().is_empty() {
+                continue;
+            }
+            q.cx.update(|window, _| window.remove_window());
+            let wait = if backup { 61 } else { 3 };
+            q.cx.executor().advance_clock(std::time::Duration::from_secs(wait));
+            q.cx.run_until_parked();
+        }
+        at += 20;
+    }
+}
+
+#[gpui::test]
+fn closing_after_a_command_a(cx: &mut TestAppContext) {
+    close_after_every_command(cx, 0);
+}
+
+#[gpui::test]
+fn closing_after_a_command_b(cx: &mut TestAppContext) {
+    close_after_every_command(cx, 10);
 }
 
 /// Commands, keys, clicks, drags, window sizes, and documents that open and close, in a

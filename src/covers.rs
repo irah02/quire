@@ -63,7 +63,9 @@ pub fn init(recent: Vec<String>) {
             recent.into_iter().filter_map(|p| Some((p.clone(), read(&dir, &p)?))).collect::<Vec<_>>()
         })
         .await;
-        covers.update(|c| c.extend(found));
+        if covers.is_alive() {
+            covers.update(|c| c.extend(found));
+        }
     })
     .detach();
 }
@@ -138,9 +140,11 @@ pub fn remember(doc: Doc, path: &Path) {
     let forget = {
         let (dir, path) = (dir.clone(), path.clone());
         move || {
-            covers.update(|c| {
-                c.remove(&path);
-            });
+            if covers.is_alive() {
+                covers.update(|c| {
+                    c.remove(&path);
+                });
+            }
             for part in PARTS {
                 let _ = std::fs::remove_file(dir.join(format!("{}{part}.png", file_stem(&path))));
             }
@@ -160,6 +164,10 @@ pub fn remember(doc: Doc, path: &Path) {
     forget();
     spawn_local(async move {
         sleep(Duration::from_millis(if cfg!(test) { 0 } else { 1200 })).await;
+        // Quire was closed meanwhile, and its lists are gone.
+        if !covers.is_alive() {
+            return;
+        }
         // A copy saved elsewhere isn't on the home screen.
         if !crate::home::is_recent(&path) {
             return;
@@ -181,6 +189,13 @@ pub fn remember(doc: Doc, path: &Path) {
             read(&dir, &to)
         })
         .await;
+        if !covers.is_alive() {
+            // What no recent file needs goes at the next start.
+            if file != doc::FileStamp::of(Path::new(&path)) {
+                forget();
+            }
+            return;
+        }
         // Cleared from the recent files in the meantime: leave nothing.
         if !crate::home::is_recent(&path) {
             keep_only(&crate::home::recent_paths());

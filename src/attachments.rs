@@ -371,14 +371,13 @@ fn prompt_save(ws: Workspace, doc: Doc, index: usize) {
         .or_else(crate::files::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
     let file_name = safe_name(&attachment.name);
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &file_name).await
             && let Err(error) = start_save(ws, doc, index, path)
         {
             toast::error(error);
         }
-    })
-    .detach();
+    });
 }
 
 /// The Attachments sidebar panel: embedded files with name, size, description

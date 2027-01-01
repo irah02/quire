@@ -1022,15 +1022,14 @@ fn adv_body(ui: Ui, ws: Workspace) -> impl IntoElement {
                 )
                 .child(button("adv-browse", "Browse…", Variant::Ghost).on_click(move |_, _, _| {
                     let ui = ui_browse;
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::directories().prompt("Choose folder")).await
                             && let Some(path) = paths.first()
                         {
                             ui.adv_folder.set(path.display().to_string());
                         }
-                    })
-                    .detach();
+                    });
                 })),
         ))
         .child(

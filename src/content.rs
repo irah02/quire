@@ -1417,7 +1417,7 @@ pub fn register_commands(ws: Workspace) {
                 }
                 let name = args.opt::<String>("name")?;
                 let description = args.opt::<String>("description")?;
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().prompt("Attach")).await
                     {
                         for path in paths {
@@ -1428,8 +1428,7 @@ pub fn register_commands(ws: Workspace) {
                             }
                         }
                     }
-                })
-                .detach();
+                });
                 Ok(json!({ "prompted": true }))
             }),
     );
@@ -1701,14 +1700,13 @@ fn image_body(ui: Ui) -> impl IntoElement {
     let ui_browse = ui;
     let browse = button("add-image-browse", "Browse…", Variant::Ghost).on_click(move |_, _, _| {
         let ui = ui_browse;
-        spawn_local(async move {
+        crate::work::spawn_here(async move {
             if let Some(paths) = dialogs::open(OpenDialog::files().prompt("Choose image")).await
                 && let Some(path) = paths.first()
             {
                 ui.image_path.set(path.display().to_string());
             }
-        })
-        .detach();
+        });
     });
     let file_control = div()
         .flex()

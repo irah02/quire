@@ -131,7 +131,7 @@ pub fn hush() {
     if SLIDING.replace(true) {
         return;
     }
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         loop {
             let left = LEFT.get();
             let target = if left > 0 && !s.hovered.get_untracked() { 0. } else { 1. };
@@ -145,8 +145,7 @@ pub fn hush() {
             }
             sleep(TICK).await;
         }
-    })
-    .detach();
+    });
 }
 
 /// The dock and the two pills, placed over the page view (which must be

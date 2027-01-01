@@ -184,15 +184,14 @@ fn directory_row(ui: Ui) -> impl IntoElement {
                 ))
                 .child(button("export-choose-dir", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
                     let dir = ui.dir;
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::directories().prompt("Choose Folder")).await
                             && let Some(path) = paths.first()
                         {
                             dir.set(path.display().to_string());
                         }
-                    })
-                    .detach();
+                    });
                 })),
         )
 }
@@ -1025,14 +1024,13 @@ fn register_office(
                     let folder = default_folder(doc);
                     let stem = file_stem(&doc.name.get_untracked());
                     let name = format!("{stem}.{}", kind.extension());
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(path) = crate::doc::ask_save(doc, &folder, &name).await
                             && let Err(error) = start_export_office(ws, doc, kind, path)
                         {
                             toast::error(error);
                         }
-                    })
-                    .detach();
+                    });
                     return Ok(json!({ "prompted": true }));
                 }
                 let stem = file_stem(&doc.name.get_untracked());

@@ -473,25 +473,23 @@ pub fn toggle_hand_tool() -> Tool {
 pub fn write_to_clipboard(text: String) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((_, app)) = win else { return };
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         app.update(|cx| {
             cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_string(text));
         });
-    })
-    .detach();
+    });
 }
 
 /// Writes a PNG image to the clipboard through the window's app handle.
 pub fn write_image_to_clipboard(png: Vec<u8>) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((_, app)) = win else { return };
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         app.update(|cx| {
             let image = ripplet::gpui::Image::from_bytes(ripplet::gpui::ImageFormat::Png, png);
             cx.write_to_clipboard(ripplet::gpui::ClipboardItem::new_image(&image));
         });
-    })
-    .detach();
+    });
 }
 
 /// Reads the system clipboard through the window's app handle, then calls
@@ -502,11 +500,10 @@ pub fn read_clipboard_then(f: impl FnOnce(Option<ripplet::gpui::ClipboardItem>) 
         f(None);
         return;
     };
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let item = app.update(|cx| cx.read_from_clipboard());
         f(item);
-    })
-    .detach();
+    });
 }
 
 /// Toggles light and dark themes, returning whether light is now on.
@@ -602,14 +599,13 @@ pub fn set_full_screen(on: bool) {
 fn apply_full_screen(on: bool) {
     let win = WINDOW.with(|w| w.borrow().clone());
     let Some((handle, mut app)) = win else { return };
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let _ = handle.update(&mut app, |_, window, _| {
             if window.is_fullscreen() != on {
                 window.toggle_fullscreen();
             }
         });
-    })
-    .detach();
+    });
 }
 
 /// The view state as automation JSON, with the document's position when one

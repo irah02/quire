@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind};
-use ripplet::prelude::{sleep, spawn_background, spawn_local};
+use ripplet::prelude::{sleep, spawn_background};
 
 use crate::doc::{Doc, with_session};
 
@@ -193,7 +193,7 @@ pub fn warm(doc: Doc, pages: &[usize]) {
         return;
     }
     let look = doc.look.get_untracked();
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         // Not for each page that is only scrolled past.
         sleep(Duration::from_millis(150)).await;
         let source = doc.look.is_alive().then(|| doc_source(doc.id)).flatten();
@@ -212,8 +212,7 @@ pub fn warm(doc: Doc, pages: &[usize]) {
         WARMING.with(|w| w.borrow_mut().remove(&doc.id));
         // Draws what is selected there, and looks at the pages in view now.
         crate::pages::redraw();
-    })
-    .detach();
+    });
 }
 
 /// Drops a closed document's text cache.

@@ -985,14 +985,13 @@ fn confirm_recognize(ws: Workspace, ui: Ui) {
         .to_string();
     let name = format!("{stem}_ocr.pdf");
     ui.recognize_open.set(false);
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_recognition(ws, doc, pages, settings, None, Some(path))
         {
             toast::error(e);
         }
-    })
-    .detach();
+    });
 }
 
 // ===========================================================================
@@ -1345,7 +1344,7 @@ fn batch_command(ws: Workspace, args: &Args) -> CommandResult {
     let has_paths = args.opt::<Value>("paths")?.is_some();
     let has_folder = args.opt::<String>("folder")?.is_some();
     if (!has_paths || !has_folder) && !command::from_automation() {
-        spawn_local(async move {
+        crate::work::spawn_here(async move {
             let Some(paths) =
                 ripplet::dialogs::open(ripplet::dialogs::OpenDialog::files().multiple().prompt("Recognize"))
                     .await
@@ -1363,8 +1362,7 @@ fn batch_command(ws: Workspace, args: &Args) -> CommandResult {
                 .with("paths", paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>())
                 .with("folder", folder.display().to_string());
             command::trigger("ocr.recognize_batch", args);
-        })
-        .detach();
+        });
         return Ok(json!({ "prompted": true }));
     }
     let paths: Vec<String> = args
@@ -2396,14 +2394,13 @@ fn verify_apply_editable(ws: Workspace, ui: Ui) {
         .to_string();
     let name = format!("{stem}_ocr.pdf");
     close_verify(ui);
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(e) = start_editable_pages(ws, doc, pages, path)
         {
             toast::error(e);
         }
-    })
-    .detach();
+    });
 }
 
 fn load_retained(doc: DocId, guard: OcrGuard, pages: Vec<OcrPage>, settings: OcrSettings) -> i64 {
@@ -3018,13 +3015,12 @@ fn recognize_dialog_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
                             .unwrap_or_else(|| PathBuf::from("."));
                         let (out, chosen) = (ui.rec_out, ui.rec_chosen);
-                        spawn_local(async move {
+                        crate::work::spawn_here(async move {
                             if let Some(path) = ripplet::dialogs::save(dir, Some("editable_ocr.pdf")).await {
                                 out.set(path.display().to_string());
                                 chosen.set(path.display().to_string());
                             }
-                        })
-                        .detach();
+                        });
                     }))
                     .into_any_element(),
             ))
@@ -3205,7 +3201,7 @@ fn verify_view(ui: Ui) -> Component {
                 next
             };
             let serial_worker = serial.clone();
-            spawn_local(async move {
+            crate::work::spawn_here(async move {
                 let bytes = source.bytes.clone();
                 let password = source.password.clone();
                 let rendered = spawn_background(async move {
@@ -3223,8 +3219,7 @@ fn verify_view(ui: Ui) -> Component {
                 if serial_worker.get() == generation {
                     preview.set(Some(rendered.map(Arc::<[u8]>::from)));
                 }
-            })
-            .detach();
+            });
         });
         move |window: &mut Window, _| {
             let t = use_theme();

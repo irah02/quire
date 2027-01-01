@@ -580,7 +580,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                     value["report_bytes"] = json!(html.len());
                     value["html"] = json!(html);
                 } else {
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         let dir = doc
                             .and_then(|d| d.path.get_untracked())
                             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
@@ -596,8 +596,7 @@ fn start_check(ws: Workspace, doc: Doc, options: Options, mode: CheckMode) -> Co
                                 }
                             }
                         }
-                    })
-                    .detach();
+                    });
                     value["prompted"] = json!(true);
                 }
             }
@@ -939,13 +938,12 @@ pub fn flash(doc: Doc, page: usize, rect: [f32; 4]) {
     let Some(ui) = try_ui() else { return };
     let flash = Some(Flash { doc: doc.id, page, rect });
     ui.flash.set(flash);
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         sleep(std::time::Duration::from_secs(5)).await;
         if ui.flash.is_alive() && ui.flash.get_untracked() == flash {
             ui.flash.set(None);
         }
-    })
-    .detach();
+    });
 }
 
 // ===========================================================================
@@ -2245,7 +2243,7 @@ fn report_from_cached(doc: Doc, report: &Report, path: Option<PathBuf>) -> Comma
         value["html"] = json!(html);
         return Ok(value);
     }
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let dir = doc
             .path
             .get_untracked()
@@ -2262,8 +2260,7 @@ fn report_from_cached(doc: Doc, report: &Report, path: Option<PathBuf>) -> Comma
                 }
             }
         }
-    })
-    .detach();
+    });
     value["prompted"] = json!(true);
     Ok(value)
 }

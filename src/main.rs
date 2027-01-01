@@ -84,6 +84,7 @@ mod update;
 mod view;
 mod viewer;
 mod wordcount;
+mod work;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -179,6 +180,7 @@ fn app(ws: Workspace, two_paged: bool, files: Arc<Vec<PathBuf>>) -> Component {
         {
             eprintln!("{error}");
         }
+        work::init();
         view::init(ws, window, cx);
         if two_paged {
             view::apply_two_paged();

@@ -730,7 +730,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                         ),
                     )
                     .child(button("sign-browse", "Browse…", Variant::Ghost).on_click(move |_, _, _| {
-                        spawn_local(async move {
+                        crate::work::spawn_here(async move {
                             if let Some(paths) =
                                 dialogs::open(OpenDialog::files().prompt("Choose Certificate")).await
                                 && let Some(path) = paths.first()
@@ -738,8 +738,7 @@ fn dialog_body(ui: Ui) -> impl IntoElement {
                                 ui.certificate.set(path.display().to_string());
                                 ui.error.set(String::new());
                             }
-                        })
-                        .detach();
+                        });
                     })),
             ),
         )
@@ -891,7 +890,7 @@ fn confirm_dialog(ui: Ui) {
     };
     ui.error.set(String::new());
     let target_doc = target.doc;
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let folder = doc
             .path
             .get_untracked()
@@ -906,8 +905,7 @@ fn confirm_dialog(ui: Ui) {
         if let Err(e) = start_signing_job(doc, request, Some(ui)) {
             untrack(|| ui.error.set(e));
         }
-    })
-    .detach();
+    });
 }
 
 // ===========================================================================

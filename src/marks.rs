@@ -1435,13 +1435,12 @@ fn bates_draft(ui: Ui, doc: Doc) -> Result<Draft, String> {
 /// Asks for a watermark's or background's picture file.
 fn choose_picture(ui: Ui, file: Signal<String>) {
     let Some(doc) = ui.doc.get_untracked() else { return };
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let options = ripplet::dialogs::OpenDialog::files().prompt("Choose");
         if let Some(path) = doc::ask_open(doc, options).await.and_then(|paths| paths.into_iter().next()) {
             file.set(path.display().to_string());
         }
-    })
-    .detach();
+    });
 }
 
 /// The numbering the dialog for several files describes.
@@ -2528,7 +2527,7 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                         .child(format!("Files ({})", files.len())),
                 )
                 .child(button("bf-browse", "Add files…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) = ripplet::dialogs::open(
                             ripplet::dialogs::OpenDialog::files().multiple().prompt("Add"),
                         )
@@ -2543,8 +2542,7 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                                 }
                             });
                         }
-                    })
-                    .detach();
+                    });
                 })),
         )
         .child(div().id("marks-bf-files-scroll").max_h(px(110.)).overflow_y_scroll().child(list))
@@ -2581,15 +2579,14 @@ fn bf_body(ui: Ui) -> impl IntoElement {
                     ),
                 )
                 .child(button("bf-folder-browse", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         let options = ripplet::dialogs::OpenDialog::directories().prompt("Choose");
                         if let Some(path) =
                             ripplet::dialogs::open(options).await.and_then(|paths| paths.into_iter().next())
                         {
                             ui.bf_folder.set(path.display().to_string());
                         }
-                    })
-                    .detach();
+                    });
                 })),
         ))
         .child(

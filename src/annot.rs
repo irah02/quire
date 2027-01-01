@@ -1524,7 +1524,7 @@ fn finish_draft(doc: Doc) -> Result<Option<Value>, String> {
             let at = view_point_to_user(&info, first);
             let page = draft.page;
             let look = doc.look.get_untracked();
-            spawn_local(async move {
+            crate::work::spawn_here(async move {
                 let Some(paths) =
                     crate::doc::ask_open(doc, ripplet::dialogs::OpenDialog::files().prompt("Attach File"))
                         .await
@@ -1539,8 +1539,7 @@ fn finish_draft(doc: Doc) -> Result<Option<Value>, String> {
                 if let Err(error) = attach_file(doc, page, at, path) {
                     toast::error(error);
                 }
-            })
-            .detach();
+            });
             Ok(None)
         }
         AnnotTool::Eraser => {
@@ -2437,14 +2436,13 @@ fn command_export(ws: Workspace, args: &Args) -> CommandResult {
         .rsplit_once('.')
         .map_or_else(|| doc.name.get_untracked(), |(stem, _)| stem.to_string());
     let name = format!("{stem}.{format_name}");
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await
             && let Err(error) = start_comment_export(ws, doc, Some(path), format, format_name)
         {
             toast::error(error);
         }
-    })
-    .detach();
+    });
     Ok(json!({ "prompted": true, "format": format_name }))
 }
 
@@ -2518,7 +2516,7 @@ fn command_import(ws: Workspace, args: &Args) -> CommandResult {
     if command::from_automation() {
         return Err("Pass path or paths to import comments from automation".to_string());
     }
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         if let Some(paths) = crate::doc::ask_open(
             doc,
             ripplet::dialogs::OpenDialog::files().multiple().prompt("Import Comments"),
@@ -2528,8 +2526,7 @@ fn command_import(ws: Workspace, args: &Args) -> CommandResult {
         {
             toast::error(error);
         }
-    })
-    .detach();
+    });
     Ok(json!({ "prompted": true }))
 }
 

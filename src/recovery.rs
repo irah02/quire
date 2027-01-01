@@ -202,7 +202,7 @@ pub fn init() {
 /// Starts the 60-second autosave timer. The files are written in the
 /// background: a large document must not stop the window every minute.
 pub fn start_autosave(ws: Workspace) {
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let mut failing = false;
         loop {
             sleep(AUTOSAVE_INTERVAL).await;
@@ -225,8 +225,7 @@ pub fn start_autosave(ws: Workspace) {
                 Err(_) => {}
             }
         }
-    })
-    .detach();
+    });
 }
 
 /// Writes current snapshots of every dirty open document and updates the

@@ -102,12 +102,11 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         Err(OpenFailure::Other(e)) => return Err(e),
                     }
                 }
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Open")).await {
                         open_paths(ws, paths);
                     }
-                })
-                .detach();
+                });
                 Ok(json!(null))
             }),
     );
@@ -173,14 +172,13 @@ pub fn register(ws: Workspace, side: Sidebar) {
                 if command::from_automation() {
                     return Err("missing argument `paths`: the PDF files to combine".to_string());
                 }
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     if let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Combine")).await
                         && let Err(e) = files::combine(ws, &paths)
                     {
                         toast::error(e);
                     }
-                })
-                .detach();
+                });
                 Ok(json!(null))
             }),
     );
@@ -208,12 +206,11 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         if command::from_automation() {
                             return Err(crate::overwrite::refusal(doc));
                         }
-                        spawn_local(async move {
+                        crate::work::spawn_here(async move {
                             if let Saved::Failed(e) = crate::overwrite::ask_and_save(doc).await {
                                 toast::error(e);
                             }
-                        })
-                        .detach();
+                        });
                         return Ok(json!({ "prompted": true }));
                     }
                     let path = doc.save(None)?;
@@ -246,15 +243,14 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         .or_else(files::home_dir)
                         .unwrap_or_else(|| PathBuf::from("."));
                     let name = doc.name.get_untracked();
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(path) = crate::doc::ask_save(doc, dir, &name).await {
                             match doc.save(Some(&path)) {
                                 Ok(p) => toast::success(format!("Saved {}", p.display())),
                                 Err(e) => toast::error(e),
                             };
                         }
-                    })
-                    .detach();
+                    });
                     Ok(json!(null))
                 })
             }),
@@ -494,7 +490,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                     if command::from_automation() {
                         return Err("missing argument `path`: the PDF to insert".to_string());
                     }
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) =
                             crate::doc::ask_open(doc, OpenDialog::files().prompt("Insert")).await
                             && let Some(path) = paths.into_iter().next()
@@ -502,8 +498,7 @@ pub fn register(ws: Workspace, side: Sidebar) {
                         {
                             toast::error(e);
                         }
-                    })
-                    .detach();
+                    });
                     Ok(json!(null))
                 })
             }),

@@ -10,6 +10,8 @@ window show.
 - Two Quires open at once no longer overwrite each other's research boards, recent files, pinned folders, reading
   places and action sequences: each takes over what was changed in the other when you turn to it.
 - The pictures of a research board whose saved state can't be read are kept with it. They were deleted after a day.
+- Closing Quire in the middle of background work, such as a search or the picture of a file just saved, can no
+  longer make it crash on the way out.
 
 ## 0.6.0
 

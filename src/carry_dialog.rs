@@ -611,7 +611,7 @@ fn others(ws: Workspace, doc: Doc) -> Vec<(Doc, PathBuf)> {
 }
 
 fn choose_file(ws: Workspace, doc: Doc, place_unsure: bool) {
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let dialog = ripplet::dialogs::OpenDialog::files().prompt("Choose the Older Version");
         if let Some(paths) = crate::doc::ask_open(doc, dialog).await
             && let Some(path) = paths.first()
@@ -619,8 +619,7 @@ fn choose_file(ws: Workspace, doc: Doc, place_unsure: bool) {
         {
             toast::error(error);
         }
-    })
-    .detach();
+    });
 }
 
 fn choose_body(ui: Ui) -> impl IntoElement {

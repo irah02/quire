@@ -985,7 +985,7 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
     if layout(doc).is_none() {
         doc.go_to.set(Some(page));
         // Just opened: once it is laid out, to the place itself.
-        spawn_local(async move {
+        crate::work::spawn_here(async move {
             for _ in 0..40 {
                 sleep(std::time::Duration::from_millis(50)).await;
                 if !doc.scroll.is_alive() {
@@ -995,8 +995,7 @@ pub fn reveal(doc: Doc, page: usize, rect_in_points: [f32; 4]) {
                     return reveal(doc, page, rect_in_points);
                 }
             }
-        })
-        .detach();
+        });
         return;
     }
     let Some((l, [x0, y0, x1, y1])) = place_of(doc, page, rect_in_points) else { return };
@@ -1158,7 +1157,7 @@ fn scroll_along(doc: Doc, l: &Layout, local: (f32, f32)) {
     if over == 0. || running {
         return;
     }
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         loop {
             sleep(std::time::Duration::from_millis(16)).await;
             let going = is_selecting() && DRAGGED.get() == Some(doc.id) && doc.scroll.is_alive();
@@ -1171,8 +1170,7 @@ fn scroll_along(doc: Doc, l: &Layout, local: (f32, f32)) {
             let (sx, sy) = doc.scroll.get_untracked();
             select_to(doc, &l, (local.0 + sx, local.1.clamp(0., l.viewport.1) + sy));
         }
-    })
-    .detach();
+    });
 }
 
 /// Space, held to pan, is no longer held.

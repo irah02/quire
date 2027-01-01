@@ -1228,7 +1228,7 @@ fn compare_view(ui: Ui) -> Component {
                 next
             };
             let serial_worker = serial.clone();
-            spawn_local(async move {
+            crate::work::spawn_here(async move {
                 let rendered = spawn_background(async move {
                     render_preview_images(&result, page, side, selected, show_text, show_visual)
                 })
@@ -1236,8 +1236,7 @@ fn compare_view(ui: Ui) -> Component {
                 if serial_worker.get() == generation {
                     preview.set_always(Some(rendered));
                 }
-            })
-            .detach();
+            });
         });
         move |window: &mut Window, _| {
             let t = use_theme();
@@ -1604,15 +1603,14 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                     ),
                 )
                 .child(button("compare-pick-old", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::files().prompt("Choose Older PDF")).await
                             && let Some(path) = paths.first()
                         {
                             ui.picker_old.set(path.display().to_string());
                         }
-                    })
-                    .detach();
+                    });
                 }))
                 .into_any_element(),
         ))
@@ -1631,15 +1629,14 @@ fn picker_body(ui: Ui, ws: Option<Workspace>) -> impl IntoElement {
                     ),
                 )
                 .child(button("compare-pick-new", "Choose…", Variant::Ghost).on_click(move |_, _, _| {
-                    spawn_local(async move {
+                    crate::work::spawn_here(async move {
                         if let Some(paths) =
                             dialogs::open(OpenDialog::files().prompt("Choose Newer PDF")).await
                             && let Some(path) = paths.first()
                         {
                             ui.picker_new.set(path.display().to_string());
                         }
-                    })
-                    .detach();
+                    });
                 }))
                 .into_any_element(),
         ))

@@ -508,13 +508,12 @@ pub fn bar(ws: Workspace) -> Component {
                     unfolded.set(true);
                     return;
                 }
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     sleep(FOLD).await;
                     if unfolded.is_alive() && !any_open.get_untracked() {
                         unfolded.set(false);
                     }
-                })
-                .detach();
+                });
             },
             false,
         );

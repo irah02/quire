@@ -493,7 +493,7 @@ fn run_from_ui(ui: Ui, action: Action) {
         None => return,
     };
     untrack(|| ui.open.set(false));
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let Some(input) = dialogs::open(OpenDialog::directories().prompt("Choose Folder of PDFs")).await
         else {
             return;
@@ -518,8 +518,7 @@ fn run_from_ui(ui: Ui, action: Action) {
         if let Err(e) = start_action(ws, action, files, output_dir) {
             toast::error(e);
         }
-    })
-    .detach();
+    });
 }
 
 /// The app's Action Wizard dialogs.

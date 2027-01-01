@@ -4280,7 +4280,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 if command::from_automation() {
                     return Err("Pass path or paths to import form data from automation".to_string());
                 }
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     if let Some(paths) = crate::doc::ask_open(doc, OpenDialog::files().multiple().prompt("Import data")).await {
                         match import_data_paths(doc, &paths) {
                             // It has said how many.
@@ -4288,8 +4288,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                             Err(err) => _ = toast::error(err),
                         }
                     }
-                })
-                .detach();
+                });
                 Ok(json!({ "prompted": true }))
             }),
     );
@@ -4335,15 +4334,14 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 let ext = data_format_name(format);
                 let dir = default_dir(Some(doc));
                 let name = format!("{}.{ext}", file_stem(&doc.name.get_untracked()));
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     if let Some(path) = crate::doc::ask_save(doc, &dir, &name).await {
                         let format = parse_data_format(None, Some(&path)).unwrap_or(format);
                         if let Err(err) = start_export_data(ws, doc, path, format, comments, fields) {
                             toast::error(err);
                         }
                     }
-                })
-                .detach();
+                });
                 Ok(json!({ "prompted": true, "format": data_format_name(format) }))
             }),
     );
@@ -4362,14 +4360,13 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 if !paths.is_empty() {
                     if output.is_none() && !command::from_automation() {
                         let dir = default_dir(ws.doc());
-                        spawn_local(async move {
+                        crate::work::spawn_here(async move {
                             if let Some(path) = dialogs::save(&dir, Some("report.csv")).await
                                 && let Err(err) = start_merge_data(ws, paths, Some(path))
                             {
                                 toast::error(err);
                             }
-                        })
-                        .detach();
+                        });
                         return Ok(json!({ "prompted": true }));
                     }
                     return start_merge_data(ws, paths, output);
@@ -4377,7 +4374,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                 if command::from_automation() {
                     return Err("Pass paths to merge data files from automation".to_string());
                 }
-                spawn_local(async move {
+                crate::work::spawn_here(async move {
                     let Some(paths) = dialogs::open(OpenDialog::files().multiple().prompt("Merge data")).await else {
                         return;
                     };
@@ -4387,8 +4384,7 @@ pub fn register_commands(ws: Workspace, side: Sidebar) {
                     {
                         toast::error(err);
                     }
-                })
-                .detach();
+                });
                 Ok(json!({ "prompted": true }))
             }),
     );

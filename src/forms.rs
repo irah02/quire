@@ -1022,7 +1022,7 @@ fn choose_picture(doc: Doc, name: String) {
         toast::error(reason);
         return;
     }
-    spawn_local(async move {
+    crate::work::spawn_here(async move {
         let options = ripplet::dialogs::OpenDialog::files().prompt("Choose Picture");
         let Some(path) = crate::doc::ask_open(doc, options).await.and_then(|p| p.into_iter().next()) else {
             return;
@@ -1032,8 +1032,7 @@ fn choose_picture(doc: Doc, name: String) {
         if let Err(e) = set {
             toast::error(e);
         }
-    })
-    .detach();
+    });
 }
 
 /// The value a click or Space on a check box or radio widget stores.

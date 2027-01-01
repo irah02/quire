@@ -368,14 +368,13 @@ fn end_frame(window: &mut Window) {
             && !SETTLE_TIMER.with(|t| t.replace(true))
         {
             // Look again once the zoom has settled.
-            spawn_local(async move {
+            crate::work::spawn_here(async move {
                 ripplet::sleep(left + Duration::from_millis(5)).await;
                 SETTLE_TIMER.with(|t| t.set(false));
                 if let Some(tick) = TICK.with(|t| t.get()) {
                     tick.update(|n| *n += 1);
                 }
-            })
-            .detach();
+            });
         }
         // Documents with nothing missing keep nothing queued.
         let idle: Vec<DocId> = c.queued.keys().filter(|d| !missing.contains_key(d)).copied().collect();
@@ -394,7 +393,7 @@ fn end_frame(window: &mut Window) {
         pending
     });
     if start_polling && !POLLING.with(|p| p.replace(true)) {
-        spawn_local(poll()).detach();
+        crate::work::spawn_here(poll());
     }
 }
 

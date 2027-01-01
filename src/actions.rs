@@ -94,7 +94,7 @@ pub fn init(ws: Workspace) {
     let ui = Ui {
         open: signal(false),
         selected: signal(None),
-        custom: persisted("action_sequences", Vec::<SavedAction>::new()),
+        custom: crate::shared::list::<SavedAction>("action_sequences"),
         editor_open: signal(false),
         edit_original: signal(None),
         edit_name: signal(String::new()),

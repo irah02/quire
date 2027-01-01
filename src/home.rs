@@ -78,12 +78,12 @@ fn try_state() -> Option<State> {
 /// Creates the home screen's persisted state. Call once in the app's root
 /// component setup, before opening any files.
 pub fn init() {
-    let recent = persisted("recent_files", Vec::<RecentEntry>::new());
+    let recent = crate::shared::list::<RecentEntry>("recent_files");
     // Quire 0.5 wrote paths on Windows in a longer form.
     if recent.with_untracked(|all| all.iter().any(|e| crate::files::plain_path(&e.path) != e.path)) {
         recent.update(|all| all.iter_mut().for_each(|e| e.path = crate::files::plain_path(&e.path)));
     }
-    let pinned = persisted("pinned_folders", Vec::<String>::new());
+    let pinned = crate::shared::list::<String>("pinned_folders");
     let state = State {
         recent,
         pinned,

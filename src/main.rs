@@ -72,6 +72,7 @@ mod scripts;
 mod search;
 mod security;
 mod selection;
+mod shared;
 mod sidebar;
 mod sign;
 mod snapshot;

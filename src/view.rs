@@ -321,8 +321,11 @@ pub fn init(ws: crate::doc::Workspace, window: &mut Window, cx: &mut ripplet::gp
         .detach();
         cx.observe_window_activation(window, |_: &mut (), window, _| {
             // The key's release goes to another window.
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                crate::shared::window_entered();
+            } else {
                 crate::viewer::let_go_of_space();
+                crate::shared::window_left();
             }
         })
         .detach();

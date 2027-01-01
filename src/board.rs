@@ -271,6 +271,7 @@ pub fn init(cx: &mut gpui::App) {
         area: signal(false),
     };
     BOARD.set(Some(b));
+    crate::shared::follow("boards", sheets, move |saved| take_over(b, saved));
     FOCUS.with(|f| *f.borrow_mut() = Some(cx.focus_handle().tab_stop(true)));
     // Opened or changed to another board: its cards, readably.
     effect(move || {
@@ -296,6 +297,32 @@ pub fn init(cx: &mut gpui::App) {
     }
 }
 
+/// The boards as another Quire changed them.
+fn take_over(b: Board, mut sheets: Vec<Sheet>) {
+    if sheets.is_empty() {
+        return;
+    }
+    let here = b.sheets.get_untracked();
+    // The note being written here stays, even if it was removed there.
+    if let Some(id) = b.editing.get_untracked()
+        && !sheets.iter().flat_map(|s| &s.cards).any(|c| c.id == id)
+        && let Some((sheet, card)) =
+            here.iter().find_map(|s| Some((s.id, s.cards.iter().find(|c| c.id == id)?.clone())))
+    {
+        let at = sheets.iter().position(|s| s.id == sheet).unwrap_or(0);
+        sheets[at].cards.push(card);
+    }
+    let current = b.current.get_untracked();
+    if !sheets.iter().any(|s| s.id == current) {
+        b.current.set(sheets[0].id);
+    }
+    b.sheets.set(sheets);
+    // Its steps would bring back what the boards were before.
+    b.history.clear();
+    let cards = b.cards();
+    b.selected.update(|ids| ids.retain(|id| cards.iter().any(|c| c.id == *id)));
+}
+
 fn used_pictures(sheets: &[Sheet]) -> HashSet<String> {
     let cards = sheets.iter().flat_map(|s| &s.cards);
     cards
@@ -306,9 +333,24 @@ fn used_pictures(sheets: &[Sheet]) -> HashSet<String> {
         .collect()
 }
 
+/// Whether boards that couldn't be read were set aside in the folder above:
+/// in the saved state, or with all of it.
+fn set_aside(folder: &Path) -> bool {
+    let Some(state) = folder.parent() else { return false };
+    let moved = |f: std::fs::DirEntry| f.file_name().to_string_lossy().contains(".unreadable-");
+    std::fs::read_dir(state).into_iter().flatten().flatten().any(moved)
+        || match std::fs::read_to_string(state.join("state.json")) {
+            Ok(state) => state.contains("\"boards~unreadable\""),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+}
+
 /// Removes pictures no board shows. Not new ones: another Quire may be
-/// adding them.
+/// adding them. And none at all if they may be of boards that were set aside.
 fn clean(folder: &Path, used: &HashSet<String>, age: Duration) {
+    if set_aside(folder) {
+        return;
+    }
     for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
         let old =
@@ -1848,7 +1890,8 @@ mod tests {
 
     #[test]
     fn unused_pictures_go_after_a_while() {
-        let folder = std::env::temp_dir().join(format!("quire-board-{}", std::process::id()));
+        let state = std::env::temp_dir().join(format!("quire-board-{}", std::process::id()));
+        let folder = state.join("board");
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["used.png", "unused.png", "other.txt"] {
             std::fs::write(folder.join(name), "").unwrap();
@@ -1856,9 +1899,18 @@ mod tests {
         let used = HashSet::from(["used.png".to_string()]);
         clean(&folder, &used, Duration::from_secs(3600));
         assert!(folder.join("unused.png").exists(), "it may be another Quire's");
+        // Nor those of boards that couldn't be read.
+        for (file, text) in [("state.json", r#"{"boards~unreadable": 1}"#), ("state.json.unreadable-7", "{")]
+        {
+            std::fs::write(state.join(file), text).unwrap();
+            clean(&folder, &used, Duration::ZERO);
+            assert!(folder.join("unused.png").exists(), "{file}");
+            std::fs::remove_file(state.join(file)).unwrap();
+        }
+        std::fs::write(state.join("state.json"), "{}").unwrap();
         clean(&folder, &used, Duration::ZERO);
         let left = |n: &str| folder.join(n).exists();
         assert!(left("used.png") && !left("unused.png") && left("other.txt"));
-        std::fs::remove_dir_all(folder).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
     }
 }

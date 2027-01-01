@@ -89,7 +89,7 @@ thread_local! {
 
 /// Call once in the app's root component setup.
 pub fn init(ws: Workspace) {
-    let places = persisted("reading_places", Vec::<Place>::new());
+    let places = crate::shared::list::<Place>("reading_places");
     // Quire 0.5 wrote paths on Windows in a longer form.
     if places.with_untracked(|all| all.iter().any(|p| plain_path(&p.path) != p.path)) {
         places.update(|all| all.iter_mut().for_each(|p| p.path = plain_path(&p.path)));

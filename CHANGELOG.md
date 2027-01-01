@@ -3,6 +3,14 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## Unreleased
+
+- **A hidden layer stays hidden after a page is deleted or a redaction applied.** With the next changes it could
+  appear on the page, and another layer disappear.
+- Two Quires open at once no longer overwrite each other's research boards, recent files, pinned folders, reading
+  places and action sequences: each takes over what was changed in the other when you turn to it.
+- The pictures of a research board whose saved state can't be read are kept with it. They were deleted after a day.
+
 ## 0.6.0
 
 ### Read Aloud

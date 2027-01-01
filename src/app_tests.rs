@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::doc::{Doc, Workspace};
 use crate::save_tests::{all_text, open};
 
+mod random;
+
 thread_local! {
     static DATA_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
@@ -49,7 +51,7 @@ fn start<'a>(cx: &'a mut TestAppContext, tag: &str) -> Quire<'a> {
 
 fn start_in(cx: &mut TestAppContext, dir: PathBuf) -> Quire<'_> {
     DATA_DIR.with(|d| *d.borrow_mut() = Some(dir.join("data")));
-    ripplet::persist::set_location(dir.join("state.json"));
+    ripplet::persist::set_location(dir.join("data/state.json"));
     let (root, ws) = ripplet::reactive::Root::new(Workspace::new);
     std::mem::forget(root);
     let cx = mount_app(cx, move || crate::app(ws, false, Arc::new(Vec::new())));
@@ -101,6 +103,10 @@ impl Quire<'_> {
 /// undo, or save and reopen changed it.
 fn contents(doc: Doc) -> Vec<(&'static str, String)> {
     let annotations = doc.annotations.get_untracked();
+    // Without their object numbers, which are others once the file is rewritten.
+    let layers = doc
+        .layers
+        .with_untracked(|l| l.iter().map(|l| (l.name.clone(), l.visible, l.initial)).collect::<Vec<_>>());
     let mut properties = (*doc.description.get_untracked()).clone();
     // Saving dates the file.
     (properties.modified, properties.modified_raw) = Default::default();
@@ -111,7 +117,7 @@ fn contents(doc: Doc) -> Vec<(&'static str, String)> {
         ("properties", format!("{properties:?}")),
         ("annotations", format!("{annotations:?}")),
         ("forms", format!("{:?}", doc.forms.get_untracked())),
-        ("layers", format!("{:?}", doc.layers.get_untracked())),
+        ("layers", format!("{layers:?}")),
         ("attachments", format!("{:?}", doc.attachments.get_untracked())),
     ]
 }
@@ -2075,8 +2081,45 @@ fn boards_are_kept_apart_and_across_starts(cx: &mut TestAppContext) {
     settle(q.cx);
     assert_eq!(card_texts(&mut q), ["On the second"]);
     q.cx.update(|_, _| ripplet::persist::flush());
-    let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
+    let saved = std::fs::read_to_string(q.dir.join("data/state.json")).unwrap();
     assert!(saved.contains("On the first") && saved.contains("Thesis"));
+}
+
+#[gpui::test]
+fn two_windows_keep_each_others_boards(cx: &mut TestAppContext) {
+    let mut q = start(cx, "boards-two");
+    let file = q.dir.join("data/state.json");
+    q.run("board.note", json!({ "text": "From here" }));
+    crate::shared::window_left();
+    // Another Quire adds a note and a board.
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut card = saved["boards"][0]["cards"][0].clone();
+    card["id"] = json!(2);
+    card["content"]["text"] = json!("From there");
+    saved["boards"][0]["cards"].as_array_mut().unwrap().push(card);
+    let sheet = json!({ "id": 2, "name": "Theirs", "cards": [] });
+    saved["pinned_folders"] = json!(["/theirs"]);
+    saved["boards"].as_array_mut().unwrap().push(sheet);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    q.cx.update(|_, _| crate::shared::window_entered());
+    settle(q.cx);
+    assert_eq!(card_texts(&mut q), ["From here", "From there"]);
+    assert_eq!(crate::home::pinned_folders(), ["/theirs"]);
+    // What is added now overwrites neither, and undoing it takes back only that.
+    q.run("board.note", json!({ "text": "Again from here" }));
+    click(q.cx, "board-undo");
+    click(q.cx, "board-undo");
+    settle(q.cx);
+    assert_eq!(card_texts(&mut q), ["From here", "From there"]);
+    q.cx.update(|_, _| ripplet::persist::flush());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("From there") && saved.contains("Theirs") && !saved.contains("Again"));
+    // Nothing is taken over while this one has something newer.
+    q.cx.update(|_, _| crate::shared::window_left());
+    q.run("board.note", json!({ "text": "By an agent" }));
+    std::fs::write(&file, saved).unwrap();
+    q.cx.update(|_, _| crate::shared::window_entered());
+    assert_eq!(card_texts(&mut q), ["From here", "From there", "By an agent"]);
 }
 
 #[gpui::test]
@@ -2510,7 +2553,7 @@ fn the_accent_colour_applies_at_once_and_is_remembered(cx: &mut TestAppContext) 
     assert_ne!(first, teal);
     q.cx.executor().advance_clock(std::time::Duration::from_secs(3));
     settle(q.cx);
-    let saved = std::fs::read_to_string(q.dir.join("state.json")).unwrap();
+    let saved = std::fs::read_to_string(q.dir.join("data/state.json")).unwrap();
     assert!(saved.contains("view_accent"), "{saved}");
 }
 

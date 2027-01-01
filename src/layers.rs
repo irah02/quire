@@ -6,18 +6,78 @@
 //! and renderer; [`Doc::sync`] mirrors the new state and a new `look` value makes
 //! the page cache request fresh rasters, so the page re-renders at once.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use pdfcraft_engine::Document;
+use pdfcraft_engine::{DocId, Document, Edit, Session};
 use pdfcraft_render::{LayerItem, LayerOp};
 use ripplet::command::{self, Command, Param};
 use ripplet::prelude::*;
 use ripplet::ui::icon_button;
 use serde_json::{Value, json};
 
-use crate::doc::{Doc, Workspace, with_session};
+use crate::doc::{Doc, Workspace, with_document, with_session};
 use crate::sidebar::{LAYERS, panel_frame};
 use crate::view::use_theme;
+
+thread_local! {
+    /// The files of documents with layers, as they were before the first change.
+    static UNCHANGED: RefCell<HashMap<DocId, Arc<Vec<u8>>>> = RefCell::new(HashMap::new());
+}
+
+pub fn forget(id: DocId) {
+    UNCHANGED.with_borrow_mut(|u| u.remove(&id));
+}
+
+/// Runs `change` so that every layer stays as shown or hidden as it was.
+///
+/// Once a page was deleted or a redaction applied, each change writes the file
+/// anew, with other object numbers, and the engine looks the layers up by the
+/// old ones: a hidden layer appeared and another went. They are found again by
+/// name, and those of one name by their order.
+pub fn keeping<R>(id: DocId, change: impl FnOnce(&mut Session) -> R) -> R {
+    let layers = |s: &Session| s.get(id).map(|d| d.info.layers.clone()).unwrap_or_default();
+    with_session(|s| {
+        let before = layers(s);
+        if let Some(d) = s.get(id).filter(|_| !before.is_empty()) {
+            UNCHANGED.with_borrow_mut(|u| {
+                u.entry(id).or_insert_with(|| d.bytes.clone());
+            });
+        }
+        let result = change(s);
+        let after = layers(s);
+        // With the same numbers, a script of the document may have turned them.
+        if before.iter().map(|l| l.id).eq(after.iter().map(|l| l.id)) {
+            return result;
+        }
+        for (i, layer) in after.iter().enumerate() {
+            let nth = after[..i].iter().filter(|l| l.name == layer.name).count();
+            if let Some(was) = before.iter().filter(|l| l.name == layer.name).nth(nth) {
+                // Twice: the engine passes the new numbers on only with a change.
+                s.set_layer_visible(id, i, !was.visible);
+                s.set_layer_visible(id, i, was.visible);
+            }
+        }
+        result
+    })
+}
+
+/// `edit`, so that the engine reads the layers again after it if the file is
+/// written anew. After a small edit it doesn't, and goes on with numbers that
+/// are now other objects'. After a batch of different kinds of edits it does,
+/// and an empty batch is another kind.
+pub fn whole(id: DocId, edit: Edit) -> Edit {
+    let rewritten = with_document(id, |d| {
+        UNCHANGED.with_borrow(|u| u.get(&id).is_some_and(|first| !d.bytes.starts_with(first)))
+    });
+    // Of a form's own scripts the engine takes no batch.
+    if rewritten != Some(true) || matches!(edit, Edit::XfaEvent { .. }) {
+        return edit;
+    }
+    let nothing = Edit::Batch { label: String::new(), edits: Vec::new() };
+    Edit::Batch { label: edit.label().to_string(), edits: vec![edit, nothing] }
+}
 
 /// One optional content group as the UI sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]

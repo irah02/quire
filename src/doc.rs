@@ -545,7 +545,8 @@ impl Doc {
         crate::font_files::ready();
         let rewrites = crate::font_files::rewrites(&edit);
         let before = self.look.get_untracked();
-        let result = with_session(|s| s.apply(self.id, edit)).map_err(|e| e.to_string());
+        let edit = crate::layers::whole(self.id, edit);
+        let result = crate::layers::keeping(self.id, |s| s.apply(self.id, edit)).map_err(|e| e.to_string());
         self.sync();
         if !moves {
             crate::pages::looked_like(self.id, before, self.look.get_untracked());
@@ -579,7 +580,8 @@ impl Doc {
     /// Reverses the last edit.
     pub fn undo(&self) -> Result<(), String> {
         crate::edit_text::commit_open(*self)?;
-        let result = with_session(|s| s.undo(self.id)).map(|_| ()).map_err(|e| e.to_string());
+        let result =
+            crate::layers::keeping(self.id, |s| s.undo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
         result
@@ -588,7 +590,8 @@ impl Doc {
     /// Re-applies the last undone edit.
     pub fn redo(&self) -> Result<(), String> {
         crate::edit_text::commit_open(*self)?;
-        let result = with_session(|s| s.redo(self.id)).map(|_| ()).map_err(|e| e.to_string());
+        let result =
+            crate::layers::keeping(self.id, |s| s.redo(self.id)).map(|_| ()).map_err(|e| e.to_string());
         self.selected_annot.set(None);
         self.sync();
         result
@@ -672,6 +675,7 @@ impl Doc {
         crate::recovery::forget(self.id);
         OWNERS.with(|o| o.borrow_mut().remove(&self.id));
         with_session(|s| s.close(self.id));
+        crate::layers::forget(self.id);
         crate::pages::forget(self.id);
         crate::find::forget(self.id);
         crate::text::forget(self.id);

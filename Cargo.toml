@@ -58,6 +58,10 @@ lopdf = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3
 vello_common = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
 vello_cpu = { git = "https://github.com/storytold/pdfcraft", rev = "5843caa8a9765ba3363d234b06f5d277772b8e27" }
 
+# Gives freed memory back to the system.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Headless windows, for the tests that run the whole app.
 ripplet = { version = "3.0.1", features = ["test-support"] }

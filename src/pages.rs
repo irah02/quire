@@ -15,7 +15,8 @@
 //!
 //! [`finish`], painted last in the window, sends the frame's missing images
 //! to the engine's render pool (replacing what's queued, so pages scrolled
-//! past are never rendered) and frees images no view used for a while.
+//! past are never rendered) and frees images no view used for a while. Once
+//! the same pages have been shown for [`RESTING`], only those close by stay.
 //!
 //! A poller on the UI thread collects finished pages while any are pending
 //! and bumps [`tick`], which re-renders the views that painted fallbacks.
@@ -47,8 +48,13 @@ use crate::doc::with_document;
 pub const MAX_PIXELS: f32 = 16.0e6;
 /// The edge in device pixels of a deep-zoom tile.
 const TILE: u32 = 1024;
-/// GPU memory kept for images no view used this frame.
-const SPARE_BYTES: usize = 384 << 20;
+/// Memory kept for images no view used this frame. They count twice, as the GPU
+/// has its own copy.
+const SPARE_BYTES: usize = 192 << 20;
+/// How long the same pages are shown until most of the spare images go.
+const RESTING: Duration = Duration::from_secs(30);
+/// While resting, pages this close to one that is shown keep their images.
+const CLOSE_BY: usize = 3;
 
 /// A tile in view (rotated) device pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -89,6 +95,11 @@ struct Cache {
     failed: HashSet<Key>,
     /// What's queued in each document's pool now.
     queued: HashMap<DocId, Vec<Key>>,
+    /// What this frame has asked for so far, and what the last one did.
+    asked: HashSet<Key>,
+    shown: HashSet<Key>,
+    /// When `shown` last changed, until the images it left behind are dropped.
+    moved: Option<std::time::Instant>,
     rendered: u64,
 }
 
@@ -98,6 +109,9 @@ impl Default for Cache {
             images: AsyncImages::new(SPARE_BYTES),
             failed: HashSet::new(),
             queued: HashMap::new(),
+            asked: HashSet::new(),
+            shown: HashSet::new(),
+            moved: None,
             rendered: 0,
         }
     }
@@ -126,6 +140,7 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
     static TICK: Cell<Option<Signal<u64>>> = const { Cell::new(None) };
     static POLLING: Cell<bool> = const { Cell::new(false) };
+    static RESTS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Creates the signal views read to hear about finished pages. Call once,
@@ -196,7 +211,11 @@ fn render_geometry(size_pt: (f32, f32), rotation: u16, wanted_w: f32) -> Geometr
 }
 
 fn want_key(key: Key) {
-    CACHE.with(|c| c.borrow_mut().images.want(key));
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.asked.insert(key);
+        c.images.want(key);
+    });
 }
 
 fn get_key(key: &Key) -> Option<Arc<RenderImage>> {
@@ -350,6 +369,11 @@ fn end_frame(window: &mut Window) {
         let mut c = c.borrow_mut();
         let c = &mut *c;
         let mut missing: HashMap<DocId, Vec<Key>> = HashMap::new();
+        let asked = std::mem::take(&mut c.asked);
+        if asked != c.shown {
+            c.shown = asked;
+            c.moved = Some(std::time::Instant::now());
+        }
         let settle = settling();
         let mut deferred = false;
         for key in c.images.finish(window) {
@@ -395,6 +419,49 @@ fn end_frame(window: &mut Window) {
     if start_polling && !POLLING.with(|p| p.replace(true)) {
         crate::work::spawn_here(poll());
     }
+    if CACHE.with(|c| c.borrow().moved.is_some()) && !RESTS.with(|r| r.replace(true)) {
+        crate::work::spawn_here(rest_when_still());
+    }
+}
+
+/// Waits until the same pages have been shown for a while, and drops the
+/// images they don't need.
+async fn rest_when_still() {
+    while let Some(moved) = CACHE.with(|c| c.borrow().moved) {
+        let left = RESTING.saturating_sub(moved.elapsed());
+        if left.is_zero() {
+            if rest() {
+                // They are freed at the end of a frame.
+                redraw();
+                sleep(Duration::from_millis(500)).await;
+                crate::memory::give_back();
+            }
+            break;
+        }
+        sleep(left).await;
+    }
+    RESTS.with(|r| r.set(false));
+}
+
+/// Drops the images of pages that are neither shown nor close by. Returns
+/// whether there were any.
+fn rest() -> bool {
+    CACHE.with(|c| {
+        let c = &mut *c.borrow_mut();
+        c.moved = None;
+        let before = c.images.usage().0;
+        let shown = &c.shown;
+        c.images.retain(|k| worth_keeping(k, shown));
+        c.images.usage().0 < before
+    })
+}
+
+fn worth_keeping(key: &Key, shown: &HashSet<Key>) -> bool {
+    shown.contains(key)
+        || key.tile.is_none()
+            && shown
+                .iter()
+                .any(|s| s.doc == key.doc && s.look == key.look && s.page.abs_diff(key.page) <= CLOSE_BY)
 }
 
 /// Maps a tile in view (rotated) pixels to the engine's unrotated tile.
@@ -703,6 +770,14 @@ pub fn forget(doc: DocId) {
         c.failed.retain(|k| k.doc != doc.0);
         c.queued.remove(&doc);
     });
+    if let Some(tick) = TICK.with(|t| t.get()).filter(|t| t.is_alive()) {
+        // In a moment, when the document and its images are gone.
+        ripplet::spawn_for(tick, async {
+            sleep(Duration::from_secs(1)).await;
+            crate::memory::give_back();
+        })
+        .detach();
+    }
 }
 
 /// (images cached, bytes, pages rendered so far): for the status bar and tests.
@@ -718,6 +793,39 @@ pub fn stats() -> (usize, usize, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resting_keeps_what_is_shown_and_close_by() {
+        let key = |doc, page, tile: bool| Key {
+            doc,
+            page,
+            look: 1,
+            rotation: 0,
+            engine: (1, 1),
+            scale: 0,
+            tile: tile.then_some(TileKey { x: 0, y: 0, w: 1, h: 1 }),
+        };
+        let all = [
+            key(1, 10, false),
+            key(1, 10, true),
+            key(1, 7, false),
+            key(1, 6, false),
+            key(1, 13, false),
+            key(1, 11, true),
+            key(2, 10, false),
+        ];
+        CACHE.with(|c| {
+            let c = &mut *c.borrow_mut();
+            for k in all {
+                c.images.insert(k, PixelBuffer::from_rgba(1, 1, vec![255; 4]).unwrap());
+            }
+            c.shown = HashSet::from([all[0], all[1]]);
+        });
+        assert!(rest());
+        let left: Vec<bool> = CACHE.with(|c| all.iter().map(|k| c.borrow().images.contains(k)).collect());
+        assert_eq!(left, [true, true, true, false, true, false, false]);
+        assert!(!rest(), "nothing more to drop");
+    }
 
     #[test]
     fn rotating_pixels_matches_quarter_turns() {

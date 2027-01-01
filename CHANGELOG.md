@@ -3,6 +3,11 @@
 Each release's section here is what its release page and Quire's own update
 window show.
 
+## Unreleased
+
+- On Linux, task managers such as btop show Quire as "quire". The AppImage was listed as "AppRun".
+- Quire needs less memory for long documents, and gives most of it back when you stay on a page or close the document.
+
 ## 0.6.1
 
 - **A hidden layer stays hidden after a page is deleted or a redaction applied.** With the next changes it could

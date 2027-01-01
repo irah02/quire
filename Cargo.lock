@@ -6927,6 +6927,7 @@ dependencies = [
  "craft-atomic",
  "embed-resource",
  "gpui",
+ "libc",
  "pdfcraft-annot",
  "pdfcraft-compare",
  "pdfcraft-cos",

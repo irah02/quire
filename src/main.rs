@@ -47,6 +47,7 @@ mod links;
 mod look;
 mod marks;
 mod measure;
+mod memory;
 mod menubar;
 mod ocr;
 mod ocr_files;
@@ -99,8 +100,19 @@ use ripplet::ui::icon_button;
 
 use crate::view::use_theme;
 
+/// Task managers show this name. In an AppImage it would be "AppRun", the file
+/// every AppImage starts.
+#[cfg(target_os = "linux")]
+fn name_the_process() {
+    // Only a name: Quire runs just as well without it.
+    let _ = std::fs::write("/proc/self/comm", "quire");
+}
+
 fn main() {
     bench::launched();
+    // Before any thread is started, as they take over the name.
+    #[cfg(target_os = "linux")]
+    name_the_process();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let two_paged = args.iter().any(|arg| arg == "--two-paged");
     let files: Arc<Vec<PathBuf>> =
